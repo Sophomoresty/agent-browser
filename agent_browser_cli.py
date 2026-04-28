@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fnmatch
 import json
 import os
 import re
@@ -444,13 +443,20 @@ def validate_site_adapter(site: dict[str, Any] | None, *, strict: bool = False) 
             content = file_path.read_text(encoding="utf-8")
         except Exception as exc:
             errors.append(f"cannot read adapter: {exc}")
+    body_ok = False
+    if content:
+        try:
+            site_js_function_expr(site_js_body(str(file_path)))
+            body_ok = True
+        except Exception as exc:
+            errors.append(f"adapter body is not executable by site runner: {exc}")
 
     check("name", bool(SITE_NAME_RE.match(name)), f"name must match platform/command: {name!r}")
     check("file_exists", file_path.exists(), f"file must exist: {file_path}")
     check("description", bool(str(site.get("description") or "").strip()), "description should be present", level="warning")
     check("domain", bool(str(site.get("domain") or "").strip()), "domain should be present for browser-backed adapter", level="warning")
     check("args_object", isinstance(args, dict), "args must normalize to an object")
-    check("body_function", bool(re.search(r"(async\s+function\s*\(|module\.exports\s*=|export\s+default\s+async\s+function)", content)), "adapter body should expose an async function")
+    check("body_function", body_ok, "adapter body should expose an executable function")
     check("read_only_declared", site.get("readOnly") is not None, "readOnly should be declared", level="warning")
     check("example", bool(str(site.get("example") or "").strip()), "example should be present", level="warning")
     if strict:
@@ -582,6 +588,21 @@ def site_js_body(file_path: str) -> str:
     return re.sub(r"/\*\s*@meta[\s\S]*?\*/", "", content).strip()
 
 
+def site_js_function_expr(js_body: str) -> str:
+    body = js_body.strip().rstrip(";").strip()
+    if not body:
+        raise ValueError("adapter body is empty")
+    export_default = re.match(r"^export\s+default\s+", body)
+    if export_default:
+        body = body[export_default.end():].strip()
+    module_exports = re.match(r"^module\.exports\s*=\s*", body)
+    if module_exports:
+        body = body[module_exports.end():].strip()
+    if not re.match(r"^(async\s+function(?:\s+[A-Za-z_$][\\w$]*)?\s*\(|function(?:\s+[A-Za-z_$][\\w$]*)?\s*\(|\(?\s*async\s*\(|\(?\s*\([^)]*\)\s*=>)", body, re.S):
+        raise ValueError("adapter body must be an async function, function, arrow function, export default function, or module.exports function")
+    return body
+
+
 def site_error_payload(site_name: str, error: str, *, hint: str = "", action: str = "") -> dict[str, Any]:
     return {
         "status": "error",
@@ -593,10 +614,11 @@ def site_error_payload(site_name: str, error: str, *, hint: str = "", action: st
     }
 
 
-def build_site_script(js_body: str, args: dict[str, str]) -> str:
+def build_site_script(js_body: str, args: dict[str, Any]) -> str:
+    function_expr = site_js_function_expr(js_body)
     return f"""
 (async () => {{
-  const __fn = ({js_body});
+  const __fn = ({function_expr});
   const __result = await __fn({json.dumps(args, ensure_ascii=False)});
   return JSON.stringify(__result === undefined ? null : __result);
 }})()
@@ -1086,6 +1108,17 @@ async function(args) { return {echo: args.query}; }
         tests.append({"name": "build_site_script", "passed": "demo" not in script and "JSON.stringify" in script and "hello" in script})
         validation = validate_site_adapter(meta)
         tests.append({"name": "validate_site_adapter", "passed": bool(validation.get("valid"))})
+        for wrapper, expected in [
+            ("module.exports = async function(args) { return args; }", "module.exports"),
+            ("export default async function(args) { return args; }", "export default"),
+            ("async (args) => args", "async arrow"),
+        ]:
+            try:
+                wrapped_script = build_site_script(wrapper, {"query": "hello"})
+                ok = "const __fn" in wrapped_script and expected not in wrapped_script
+            except Exception:
+                ok = False
+            tests.append({"name": f"build_site_script_{expected.replace(' ', '_')}", "passed": ok})
         scaffold = adapter_template("demo/search", domain="example.com", description="Search demo", arg_specs=["query:true:Search query"])
         scaffold_path = root / "demo" / "search.js"
         scaffold_path.write_text(scaffold, encoding="utf-8")
@@ -1213,7 +1246,10 @@ def cmd_site(args: argparse.Namespace) -> int:
             return fail("site test requires adapter name")
         name = rest[0]
         adapter_args = rest[1:]
-        site = find_site(name)
+        try:
+            site = resolve_site_target(name)
+        except Exception as exc:
+            return fail("site test target failed", details=str(exc))
         if not site:
             suggestions = [s["name"] for s in all_sites() if name in s["name"]][:8]
             return fail("site adapter not found", details={"name": name, "suggestions": suggestions, "action": "agent-browser-cli site update"})
@@ -1275,7 +1311,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
     self_tests = collect_self_tests()
     add("self_test", self_tests.get("failed") == 0, {"passed": self_tests.get("passed"), "failed": self_tests.get("failed")})
-    add("entrypoint_path", shutil.which(TOOL_NAME) == SELF or Path(SELF).exists(), {"which": shutil.which(TOOL_NAME), "expected": SELF})
+    resolved_entrypoint = shutil.which(TOOL_NAME)
+    add("entrypoint_path", resolved_entrypoint == SELF, {"which": resolved_entrypoint, "expected": SELF})
     add("source_repo", SOURCE_REPO.exists(), str(SOURCE_REPO))
     add("cli_only_no_mcp", True, "MCP intentionally excluded from public CLI workflow.")
     sites = all_sites()

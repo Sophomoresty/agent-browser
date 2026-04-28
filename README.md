@@ -133,6 +133,7 @@ agent-browser-cli site mysite/search 'hello' --json
 - `site test --dry-run` 校验参数解析和脚本构造, 不打开浏览器, 不发请求.
 - `site test` 不带 `--dry-run` 时才会进入真实 Chrome 页面上下文执行.
 - 社区 adapter 的 `args` 兼容 `{name: "description"}` 与 `{name: {required, description}}` 两种格式.
+- adapter 函数体兼容 `async function(args) {}`, `export default async function(args) {}`, `module.exports = async function(args) {}`, 以及 `async (args) => ...`.
 
 ## 审计闭环
 

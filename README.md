@@ -14,6 +14,7 @@
 make install-local
 command -v agent-browser-cli
 agent-browser-cli --json self-test
+agent-browser-cli --json audit --offline
 agent-browser-cli --json doctor
 ```
 
@@ -78,9 +79,13 @@ agent-browser-cli screenshot --save-path /absolute/path/page.png
 
 ```bash
 agent-browser-cli site update
+agent-browser-cli site dirs
 agent-browser-cli site list
 agent-browser-cli site search github
 agent-browser-cli site info github/repo
+agent-browser-cli site path github/repo
+agent-browser-cli site validate github/repo
+agent-browser-cli site validate all
 agent-browser-cli site github/repo epiral/bb-browser --json
 agent-browser-cli site recommend
 agent-browser-cli guide
@@ -105,6 +110,39 @@ async function(args) {
   return await resp.json();
 }
 ```
+
+## Adapter 生产, 验证, 测试
+
+本 CLI 内置 adapter authoring harness, 用来把网站能力稳定沉淀成私有 CLI.
+
+```bash
+agent-browser-cli site scaffold mysite/search \
+  --domain www.example.com \
+  --description 'Search example site' \
+  --arg query:true:'Search query'
+
+agent-browser-cli site validate mysite/search
+agent-browser-cli site test mysite/search 'hello' --dry-run
+agent-browser-cli site mysite/search 'hello' --json
+```
+
+约束:
+
+- 私有 adapter 写入 `/home/sophomores/.local/share/agent-browser-cli/sites/<platform>/<command>.js`.
+- `site validate` 做静态结构校验, 适合提交前和重构后批量跑.
+- `site test --dry-run` 校验参数解析和脚本构造, 不打开浏览器, 不发请求.
+- `site test` 不带 `--dry-run` 时才会进入真实 Chrome 页面上下文执行.
+- 社区 adapter 的 `args` 兼容 `{name: "description"}` 与 `{name: {required, description}}` 两种格式.
+
+## 审计闭环
+
+```bash
+agent-browser-cli --json audit --offline
+agent-browser-cli --json audit
+make audit
+```
+
+`audit --offline` 不连接真实 Chrome, 只检查 CLI contract, adapter index, adapter validation, README, companion skill, canonical memory. `audit` 会额外检查 daemon 和 tabs.
 
 ## 登录态 fetch
 

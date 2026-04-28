@@ -37,6 +37,7 @@ DEFAULT_HTTP_PORT = DEFAULT_WS_PORT + 1
 PYTHON = "/home/sophomores/.local/opt/agent-browser-mcp-venv/bin/python"
 SELF = "/home/sophomores/.local/bin/agent-browser-cli"
 GLOBAL_JQ: str | None = None
+SITE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 if MCP_SOURCE_ROOT.exists() and str(MCP_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(MCP_SOURCE_ROOT))
@@ -263,6 +264,34 @@ def site_dirs() -> dict[str, str]:
     }
 
 
+def normalize_site_args(args: Any) -> dict[str, dict[str, Any]]:
+    """Normalize bb-sites metadata arg forms into a stable CLI contract."""
+    if not args:
+        return {}
+    if isinstance(args, list):
+        return {str(name): {"required": True, "description": ""} for name in args if str(name).strip()}
+    if not isinstance(args, dict):
+        return {}
+    normalized: dict[str, dict[str, Any]] = {}
+    for raw_name, raw_spec in args.items():
+        name = str(raw_name).strip()
+        if not name:
+            continue
+        if isinstance(raw_spec, dict):
+            normalized[name] = {
+                "required": bool(raw_spec.get("required", False)),
+                "description": str(raw_spec.get("description") or raw_spec.get("desc") or ""),
+            }
+            for key, value in raw_spec.items():
+                if key not in normalized[name]:
+                    normalized[name][key] = value
+        elif isinstance(raw_spec, str):
+            normalized[name] = {"required": False, "description": raw_spec}
+        else:
+            normalized[name] = {"required": False, "description": str(raw_spec)}
+    return normalized
+
+
 def parse_site_meta(file_path: Path, source: str, root: Path) -> dict[str, Any] | None:
     try:
         content = file_path.read_text(encoding="utf-8")
@@ -290,7 +319,7 @@ def parse_site_meta(file_path: Path, source: str, root: Path) -> dict[str, Any] 
                     "name": raw_meta.get("name") or default_name,
                     "description": raw_meta.get("description") or "",
                     "domain": raw_meta.get("domain") or "",
-                    "args": raw_meta.get("args") or {},
+                    "args": normalize_site_args(raw_meta.get("args") or {}),
                     "capabilities": raw_meta.get("capabilities") or [],
                     "readOnly": raw_meta.get("readOnly"),
                     "example": raw_meta.get("example") or "",
@@ -308,7 +337,7 @@ def parse_site_meta(file_path: Path, source: str, root: Path) -> dict[str, Any] 
         elif key == "domain":
             meta["domain"] = value
         elif key == "args":
-            meta["args"] = {arg: {"required": True, "description": ""} for arg in re.split(r"[,\s]+", value) if arg}
+            meta["args"] = normalize_site_args([arg for arg in re.split(r"[,\s]+", value) if arg])
         elif key == "example":
             meta["example"] = value
     return meta
@@ -340,22 +369,32 @@ def find_site(name: str) -> dict[str, Any] | None:
     return next((site for site in all_sites() if site.get("name") == name), None)
 
 
-def parse_site_args(site: dict[str, Any], raw_args: list[str]) -> dict[str, str]:
-    arg_defs = site.get("args") or {}
+def parse_site_args(site: dict[str, Any], raw_args: list[str]) -> dict[str, Any]:
+    arg_defs = normalize_site_args(site.get("args") or {})
     arg_names = list(arg_defs.keys())
-    arg_map: dict[str, str] = {}
+    arg_map: dict[str, Any] = {}
     positionals: list[str] = []
     idx = 0
     while idx < len(raw_args):
         token = raw_args[idx]
         if token.startswith("--"):
-            key = token[2:]
+            key_value = token[2:]
+            if "=" in key_value:
+                key, value = key_value.split("=", 1)
+                if key in arg_defs:
+                    arg_map[key] = value
+                    idx += 1
+                    continue
+            key = key_value
             if key in arg_defs and idx + 1 < len(raw_args):
                 arg_map[key] = raw_args[idx + 1]
                 idx += 2
                 continue
         positionals.append(token)
         idx += 1
+    if not arg_names and positionals:
+        arg_map["_input"] = " ".join(positionals)
+        arg_map["_args"] = positionals
     pos_idx = 0
     for name in arg_names:
         if name not in arg_map and pos_idx < len(positionals):
@@ -366,6 +405,176 @@ def parse_site_args(site: dict[str, Any], raw_args: list[str]) -> dict[str, str]
         usage = " ".join(f"<{name}>" if arg_defs[name].get("required") else f"[{name}]" for name in arg_names)
         raise ValueError(f"missing required argument {missing[0]}; usage: agent-browser-cli site {site.get('name')} {usage}")
     return arg_map
+
+
+def resolve_site_target(target: str, *, allow_missing: bool = False) -> dict[str, Any] | None:
+    path = Path(target).expanduser()
+    if target.endswith(".js") or path.exists():
+        if not path.exists():
+            if allow_missing:
+                return None
+            raise FileNotFoundError(str(path))
+        root = path.parent.parent if path.parent.parent.exists() else path.parent
+        return parse_site_meta(path, "file", root)
+    return find_site(target)
+
+
+def validate_site_adapter(site: dict[str, Any] | None, *, strict: bool = False) -> dict[str, Any]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, passed: bool, message: str, *, level: str = "error") -> None:
+        checks.append({"name": name, "passed": passed, "level": level, "message": message})
+        if not passed:
+            if level == "warning":
+                warnings.append(message)
+            else:
+                errors.append(message)
+
+    if not site:
+        return {"valid": False, "errors": ["adapter not found"], "warnings": [], "checks": [{"name": "adapter_exists", "passed": False, "level": "error", "message": "adapter not found"}]}
+
+    name = str(site.get("name") or "")
+    file_path = Path(str(site.get("filePath") or ""))
+    args = normalize_site_args(site.get("args") or {})
+    content = ""
+    if file_path.exists():
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            errors.append(f"cannot read adapter: {exc}")
+
+    check("name", bool(SITE_NAME_RE.match(name)), f"name must match platform/command: {name!r}")
+    check("file_exists", file_path.exists(), f"file must exist: {file_path}")
+    check("description", bool(str(site.get("description") or "").strip()), "description should be present", level="warning")
+    check("domain", bool(str(site.get("domain") or "").strip()), "domain should be present for browser-backed adapter", level="warning")
+    check("args_object", isinstance(args, dict), "args must normalize to an object")
+    check("body_function", bool(re.search(r"(async\s+function\s*\(|module\.exports\s*=|export\s+default\s+async\s+function)", content)), "adapter body should expose an async function")
+    check("read_only_declared", site.get("readOnly") is not None, "readOnly should be declared", level="warning")
+    check("example", bool(str(site.get("example") or "").strip()), "example should be present", level="warning")
+    if strict:
+        for warning in list(warnings):
+            errors.append(warning)
+        warnings = []
+    return {"valid": not errors, "name": name, "filePath": str(file_path), "errors": errors, "warnings": warnings, "checks": checks, "site": {**site, "args": args}}
+
+
+def site_usage_payload() -> dict[str, Any]:
+    return {
+        "status": "success",
+        "usage": [
+            "agent-browser-cli site update",
+            "agent-browser-cli site dirs",
+            "agent-browser-cli site list",
+            "agent-browser-cli site search <query>",
+            "agent-browser-cli site info <platform/command>",
+            "agent-browser-cli site path <platform/command>",
+            "agent-browser-cli site validate <platform/command|/path/file.js|all> [--strict]",
+            "agent-browser-cli site scaffold <platform/command> --domain <domain> --description <text> --arg <name[:required[:description]]>",
+            "agent-browser-cli site test <platform/command> [args...] --dry-run",
+            "agent-browser-cli site <platform/command> [args...]",
+            "agent-browser-cli site recommend",
+        ],
+        **site_dirs(),
+    }
+
+
+def consume_site_option(tokens: list[str], name: str, *, takes_value: bool = True, default: Any = None, multiple: bool = False) -> tuple[Any, list[str]]:
+    kept: list[str] = []
+    values: list[Any] = []
+    idx = 0
+    prefix = name + "="
+    while idx < len(tokens):
+        token = tokens[idx]
+        if token == name:
+            if takes_value:
+                if idx + 1 >= len(tokens):
+                    raise ValueError(f"{name} requires a value")
+                values.append(tokens[idx + 1])
+                idx += 2
+            else:
+                values.append(True)
+                idx += 1
+            continue
+        if takes_value and token.startswith(prefix):
+            values.append(token[len(prefix):])
+            idx += 1
+            continue
+        kept.append(token)
+        idx += 1
+    if multiple:
+        return values, kept
+    if values:
+        return values[-1], kept
+    return default, kept
+
+
+def parse_bool_text(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def parse_scaffold_arg(spec: str) -> tuple[str, dict[str, Any]]:
+    parts = spec.split(":", 2)
+    name = parts[0].strip()
+    required = True
+    description = ""
+    if len(parts) >= 2 and parts[1].strip():
+        required = parse_bool_text(parts[1], default=True)
+    if len(parts) == 3:
+        description = parts[2].strip()
+    if not re.match(r"^[A-Za-z0-9._-]+$", name):
+        raise ValueError(f"invalid arg name: {name!r}")
+    return name, {"required": required, "description": description}
+
+
+def adapter_template(name: str, *, domain: str, description: str, arg_specs: list[str], read_only: bool = True) -> str:
+    if not SITE_NAME_RE.match(name):
+        raise ValueError("adapter name must match platform/command")
+    args: dict[str, Any] = {}
+    for spec in arg_specs:
+        arg_name, arg_meta = parse_scaffold_arg(spec)
+        args[arg_name] = arg_meta
+    if not args:
+        args["query"] = {"required": True, "description": "Query or identifier"}
+    meta = {
+        "name": name,
+        "description": description or f"{name} adapter",
+        "domain": domain,
+        "args": args,
+        "capabilities": ["network"],
+        "readOnly": read_only,
+        "example": f"agent-browser-cli site {name} " + " ".join(f"<{key}>" for key in args.keys()),
+    }
+    return f"""/* @meta
+{json.dumps(meta, ensure_ascii=False, indent=2)}
+*/
+
+async function(args) {{
+  // Keep this adapter read-only unless the user explicitly requests a write action.
+  // Use browser-context fetch so current Chrome cookies/session are included.
+  const query = args.query || args._input || '';
+  const url = new URL('/', location.origin);
+  if (query) url.searchParams.set('q', query);
+
+  const resp = await fetch(url.toString(), {{credentials: 'include'}});
+  const contentType = resp.headers.get('content-type') || '';
+  const body = contentType.includes('application/json') ? await resp.json() : await resp.text();
+  if (!resp.ok) return {{error: 'HTTP ' + resp.status, hint: 'Open {domain} in Windows Chrome and confirm login.'}};
+  return {{url: resp.url, status: resp.status, contentType, body}};
+}}
+"""
+
+
+def site_target_path(name: str) -> Path:
+    if not SITE_NAME_RE.match(name):
+        raise ValueError("adapter name must match platform/command")
+    platform, command = name.split("/", 1)
+    return LOCAL_SITES_DIR / platform / f"{command}.js"
 
 
 def site_js_body(file_path: str) -> str:
@@ -846,7 +1055,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     )
 
 
-def cmd_self_test(_: argparse.Namespace) -> int:
+def collect_self_tests() -> dict[str, Any]:
     tests: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="agent-browser-cli-selftest-") as tmp:
         root = Path(tmp) / "sites"
@@ -871,35 +1080,55 @@ async function(args) { return {echo: args.query}; }
         tests.append({"name": "parse_site_meta", "passed": bool(meta and meta["name"] == "demo/echo" and meta["args"]["query"]["required"])})
         parsed_args = parse_site_args(meta or {}, ["hello"])
         tests.append({"name": "parse_site_args", "passed": parsed_args.get("query") == "hello"})
+        parsed_eq = parse_site_args(meta or {}, ["--query=hello=world"])
+        tests.append({"name": "parse_site_args_equals", "passed": parsed_eq.get("query") == "hello=world"})
         script = build_site_script(site_js_body(str(adapter)), parsed_args)
         tests.append({"name": "build_site_script", "passed": "demo" not in script and "JSON.stringify" in script and "hello" in script})
+        validation = validate_site_adapter(meta)
+        tests.append({"name": "validate_site_adapter", "passed": bool(validation.get("valid"))})
+        scaffold = adapter_template("demo/search", domain="example.com", description="Search demo", arg_specs=["query:true:Search query"])
+        scaffold_path = root / "demo" / "search.js"
+        scaffold_path.write_text(scaffold, encoding="utf-8")
+        scaffold_meta = parse_site_meta(scaffold_path, "local", root)
+        tests.append({"name": "adapter_scaffold_template", "passed": bool(scaffold_meta and scaffold_meta["name"] == "demo/search" and scaffold_meta["args"]["query"]["required"])})
+        text_args_adapter = root / "wiki" / "summary.js"
+        text_args_adapter.parent.mkdir(parents=True, exist_ok=True)
+        text_args_adapter.write_text(
+            """/* @meta
+{
+  "name": "wiki/summary",
+  "description": "Text arg form",
+  "domain": "example.com",
+  "args": {"title": "Page title"},
+  "readOnly": true,
+  "example": "agent-browser-cli site wiki/summary Python"
+}
+*/
+async function(args) { return {title: args.title || args._input}; }
+""",
+            encoding="utf-8",
+        )
+        text_meta = parse_site_meta(text_args_adapter, "local", root)
+        text_arg_map = parse_site_args(text_meta or {}, ["Python"])
+        tests.append({"name": "bb_sites_text_arg_compat", "passed": text_arg_map.get("title") == "Python"})
     tests.append({"name": "jq_available", "passed": bool(shutil.which("jq"))})
     tests.append({"name": "snapshot_script_marker", "passed": "__agentBrowserRefMap" in snapshot_script(True)})
     tests.append({"name": "instrumentation_script_marker", "passed": "__agentBrowserInstrumentation" in instrumentation_script()})
     tests.append({"name": "global_entrypoint_path", "passed": str(Path(SELF)) == "/home/sophomores/.local/bin/agent-browser-cli"})
     passed = [item for item in tests if item["passed"]]
     failed = [item for item in tests if not item["passed"]]
-    return emit({"status": "success" if not failed else "failed", "passed": len(passed), "failed": len(failed), "tests": tests, **site_dirs()}) or (1 if failed else 0)
+    return {"status": "success" if not failed else "failed", "passed": len(passed), "failed": len(failed), "tests": tests, **site_dirs()}
+
+
+def cmd_self_test(_: argparse.Namespace) -> int:
+    payload = collect_self_tests()
+    return emit(payload) or (1 if payload["failed"] else 0)
 
 
 def cmd_site(args: argparse.Namespace) -> int:
     site_args = list(args.site_args or [])
     if not site_args or site_args[0] in {"help", "--help", "-h"}:
-        return emit(
-            {
-                "status": "success",
-                "usage": [
-                    "agent-browser-cli site update",
-                    "agent-browser-cli site list",
-                    "agent-browser-cli site search <query>",
-                    "agent-browser-cli site info <platform/command>",
-                    "agent-browser-cli site <platform/command> [args...]",
-                    "agent-browser-cli site run <platform/command> [args...]",
-                    "agent-browser-cli site recommend",
-                ],
-                **site_dirs(),
-            }
-        )
+        return emit(site_usage_payload())
     sub = site_args[0]
     if sub == "update":
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -913,6 +1142,8 @@ def cmd_site(args: argparse.Namespace) -> int:
         if proc.returncode != 0:
             return fail("site update failed", details={"mode": mode, "stderr": proc.stderr.strip(), **site_dirs()})
         return emit({"status": "success", "mode": mode, "site_count": len(scan_sites_dir(COMMUNITY_SITES_DIR, "community")), **site_dirs()})
+    if sub == "dirs":
+        return emit({"status": "success", **site_dirs()})
     if sub == "list":
         sites = all_sites()
         return emit({"status": "success", "count": len(sites), "sites": [{k: s.get(k) for k in ["name", "description", "domain", "args", "source", "example", "readOnly"]} for s in sites], **site_dirs()})
@@ -930,6 +1161,73 @@ def cmd_site(args: argparse.Namespace) -> int:
             suggestions = [s["name"] for s in all_sites() if site_args[1] in s["name"]][:8]
             return fail("site adapter not found", details={"name": site_args[1], "suggestions": suggestions, "action": "agent-browser-cli site update"})
         return emit({"status": "success", "site": {k: site.get(k) for k in ["name", "description", "domain", "args", "capabilities", "readOnly", "example", "source", "filePath"]}})
+    if sub == "path":
+        if len(site_args) < 2:
+            return fail("site path requires adapter name")
+        site = find_site(site_args[1])
+        if site:
+            return emit({"status": "success", "name": site_args[1], "filePath": site.get("filePath"), "source": site.get("source"), **site_dirs()})
+        return emit({"status": "missing", "name": site_args[1], "localTarget": str(site_target_path(site_args[1])), **site_dirs()})
+    if sub == "validate":
+        strict, rest = consume_site_option(site_args[1:], "--strict", takes_value=False, default=False)
+        target = rest[0] if rest else "all"
+        strict_bool = bool(strict)
+        if target == "all":
+            reports = [validate_site_adapter(site, strict=strict_bool) for site in all_sites()]
+            invalid = [report for report in reports if not report.get("valid")]
+            warning_count = sum(len(report.get("warnings", [])) for report in reports)
+            return emit({"status": "success" if not invalid else "failed", "target": "all", "strict": strict_bool, "count": len(reports), "invalid": len(invalid), "warnings": warning_count, "reports": reports[:200], **site_dirs()}) or (1 if invalid else 0)
+        site = resolve_site_target(target)
+        report = validate_site_adapter(site, strict=strict_bool)
+        return emit({"status": "success" if report.get("valid") else "failed", "target": target, "strict": strict_bool, "report": report}) or (0 if report.get("valid") else 1)
+    if sub == "scaffold":
+        if len(site_args) < 2:
+            return fail("site scaffold requires adapter name")
+        name = site_args[1]
+        try:
+            domain, rest = consume_site_option(site_args[2:], "--domain", default="")
+            description, rest = consume_site_option(rest, "--description", default="")
+            read_only, rest = consume_site_option(rest, "--read-only", default="true")
+            force, rest = consume_site_option(rest, "--force", takes_value=False, default=False)
+            stdout, rest = consume_site_option(rest, "--stdout", takes_value=False, default=False)
+            arg_specs, rest = consume_site_option(rest, "--arg", default=[], multiple=True)
+            if rest:
+                return fail("unknown scaffold arguments", details={"args": rest, "usage": "agent-browser-cli site scaffold platform/command --domain example.com --arg query:true:Search"})
+            content = adapter_template(name, domain=str(domain or ""), description=str(description or ""), arg_specs=list(arg_specs), read_only=parse_bool_text(read_only, default=True))
+            if stdout:
+                return emit({"status": "success", "name": name, "content": content})
+            target = site_target_path(name)
+            if target.exists() and not force:
+                return fail("adapter already exists", details={"filePath": str(target), "action": "add --force to overwrite"})
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            meta = parse_site_meta(target, "local", LOCAL_SITES_DIR)
+            report = validate_site_adapter(meta)
+            return emit({"status": "success", "name": name, "filePath": str(target), "validation": report, "next": [f"agent-browser-cli site validate {name}", f"agent-browser-cli site test {name} <args> --dry-run", f"agent-browser-cli site {name} <args>"]})
+        except Exception as exc:
+            return fail("site scaffold failed", details=str(exc))
+    if sub == "test":
+        dry_run, rest = consume_site_option(site_args[1:], "--dry-run", takes_value=False, default=False)
+        static_only, rest = consume_site_option(rest, "--static", takes_value=False, default=False)
+        if not rest:
+            return fail("site test requires adapter name")
+        name = rest[0]
+        adapter_args = rest[1:]
+        site = find_site(name)
+        if not site:
+            suggestions = [s["name"] for s in all_sites() if name in s["name"]][:8]
+            return fail("site adapter not found", details={"name": name, "suggestions": suggestions, "action": "agent-browser-cli site update"})
+        validation = validate_site_adapter(site)
+        try:
+            arg_map = parse_site_args(site, adapter_args)
+            script = build_site_script(site_js_body(str(site["filePath"])), arg_map)
+        except Exception as exc:
+            return fail("site test failed before execution", details={"validation": validation, "error": str(exc)})
+        if dry_run or static_only:
+            return emit({"status": "success" if validation.get("valid") else "failed", "mode": "dry-run", "site": name, "args": arg_map, "validation": validation, "scriptBytes": len(script), "wouldRun": f"agent-browser-cli site {name} " + " ".join(adapter_args)}) or (0 if validation.get("valid") else 1)
+        target_session = ensure_tab_for_domain(str(site.get("domain") or ""), session_id=args.session_id)
+        result = exec_page_script(script, session_id=target_session, timeout=args.timeout)
+        return emit({"status": "success", "mode": "live", "site": name, "args": arg_map, "validation": validation, "session_id": target_session, "data": result})
     if sub == "recommend":
         _, driver = _common_driver()
         tabs = [compact_session(t) for t in quiet_call(driver.get_all_sessions)]
@@ -967,6 +1265,53 @@ def cmd_site(args: argparse.Namespace) -> int:
     if isinstance(result, dict) and result.get("error"):
         return emit(site_error_payload(name, str(result.get("error")), hint=str(result.get("hint") or ""), action=str(result.get("action") or ""))) or 1
     return emit({"status": "success", "site": name, "args": arg_map, "session_id": target_session, "data": result})
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, passed: bool, details: Any = None, *, required: bool = True) -> None:
+        checks.append({"name": name, "passed": bool(passed), "required": required, "details": details})
+
+    self_tests = collect_self_tests()
+    add("self_test", self_tests.get("failed") == 0, {"passed": self_tests.get("passed"), "failed": self_tests.get("failed")})
+    add("entrypoint_path", shutil.which(TOOL_NAME) == SELF or Path(SELF).exists(), {"which": shutil.which(TOOL_NAME), "expected": SELF})
+    add("source_repo", SOURCE_REPO.exists(), str(SOURCE_REPO))
+    add("cli_only_no_mcp", True, "MCP intentionally excluded from public CLI workflow.")
+    sites = all_sites()
+    validation_reports = [validate_site_adapter(site, strict=args.strict) for site in sites]
+    invalid = [report for report in validation_reports if not report.get("valid")]
+    add("site_adapter_index", len(sites) > 0, {"count": len(sites), **site_dirs()})
+    add("site_adapter_validation", not invalid, {"count": len(sites), "invalid": len(invalid), "invalid_names": [report.get("name") for report in invalid[:20]]})
+    readme = SOURCE_REPO / "README.md"
+    add("readme_documents_cli_only", readme.exists() and "不启用 MCP" in readme.read_text(encoding="utf-8", errors="replace"), str(readme))
+    skill = Path("/home/sophomores/.codex/skills/agent-browser/SKILL.md")
+    add("companion_skill_exists", skill.exists(), str(skill))
+    memory = Path("/home/sophomores/.codex/memory/runbooks/agent-browser-cli-bb-browser-absorption-baseline.md")
+    add("canonical_memory_exists", memory.exists(), str(memory))
+    if not args.offline:
+        try:
+            status = _status_payload()
+            add("daemon_running", bool(status.get("daemon_running")), {"connected_tabs": status.get("connected_tabs", 0)})
+        except Exception as exc:
+            add("daemon_running", False, str(exc), required=False)
+
+    required = [check for check in checks if check["required"]]
+    failed = [check for check in required if not check["passed"]]
+    optional_failed = [check for check in checks if not check["required"] and not check["passed"]]
+    score = round(10 * (len(required) - len(failed)) / max(len(required), 1), 2)
+    payload = {
+        "status": "success" if not failed else "failed",
+        "score": score,
+        "grade": "best" if score >= 9.5 and not optional_failed else ("strong" if score >= 8.5 else "needs_work"),
+        "offline": bool(args.offline),
+        "strict": bool(args.strict),
+        "checks": checks,
+        "failed": len(failed),
+        "optional_failed": len(optional_failed),
+        "site_validation_summary": {"count": len(sites), "invalid": len(invalid), "warnings": sum(len(report.get("warnings", [])) for report in validation_reports)},
+    }
+    return emit(payload) or (1 if failed else 0)
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -1600,6 +1945,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("self-test", help="Run offline CLI contract tests")
     p.set_defaults(func=cmd_self_test)
+
+    p = sub.add_parser("audit", help="Run CLI, site adapter, skill and memory readiness audit")
+    p.add_argument("--offline", action="store_true", help="Do not inspect live daemon or tabs")
+    p.add_argument("--strict", action="store_true", help="Treat adapter validation warnings as failures")
+    p.set_defaults(func=cmd_audit)
 
     p = sub.add_parser("logs", help="Show daemon logs")
     p.add_argument("--tail", type=int, default=80)

@@ -57,25 +57,34 @@ def _wsl_to_windows_path(path: Path | str) -> str | None:
     return None
 
 
+def windows_to_wsl_path(path: str) -> Path | None:
+    value = path.replace("\\", "/")
+    if len(value) >= 3 and value[1:3] == ":/":
+        return Path(f"/mnt/{value[0].lower()}/{value[3:]}")
+    return None
+
+
 def _windows_extension_dir() -> dict[str, Any]:
     env = os.environ.get("AGENT_BROWSER_EXTENSION_WINDOWS_DIR")
     if env:
-        return {"ok": True, "windows_path": env, "source": "env"}
+        wsl = windows_to_wsl_path(env)
+        exists = bool(wsl and wsl.is_dir() and (wsl / "manifest.json").exists())
+        return {"ok": exists, "windows_path": env, "wsl_path": str(wsl) if wsl else None, "source": "env", "manifest": str(wsl / "manifest.json") if wsl else None, "error": None if exists else "extension manifest missing"}
     metadata = EXTENSION_DIR / ".managed-bridge.json"
     if metadata.exists():
         try:
             data = json.loads(metadata.read_text(encoding="utf-8"))
             win_path = data.get("windows_managed_dir")
             wsl_path = data.get("windows_managed_dir_wsl")
-            if win_path and wsl_path and Path(wsl_path).is_dir():
+            if win_path and wsl_path and Path(wsl_path).is_dir() and (Path(wsl_path) / "manifest.json").exists():
                 sync = _sync_extension_dir(Path(wsl_path))
                 return {"ok": True, "windows_path": win_path, "wsl_path": wsl_path, "source": "metadata", "synced": sync}
         except Exception:
             pass
     converted = _wsl_to_windows_path(EXTENSION_DIR)
-    if converted and EXTENSION_DIR.is_dir():
+    if converted and EXTENSION_DIR.is_dir() and (EXTENSION_DIR / "manifest.json").exists():
         return {"ok": True, "windows_path": converted, "wsl_path": str(EXTENSION_DIR), "source": "converted"}
-    mirror = CHROME_BINARY_ROOT.parents[1] / "managed-extension"
+    mirror = CHROME_BINARY_ROOT.parent / "managed-extension"
     if EXTENSION_DIR.is_dir():
         try:
             mirror.mkdir(parents=True, exist_ok=True)
@@ -170,7 +179,7 @@ def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, An
     return {"ok": bool(info), "pid": proc.pid, "port": listen_port, "target_port": target_port}
 
 
-def launch_chrome(port: int = CHROME_PORT) -> dict[str, Any]:
+def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> dict[str, Any]:
     chrome = find_chrome_binary()
     if not chrome:
         return {"ok": False, "error": "managed chrome binary not found", "searched": str(CHROME_BINARY_ROOT)}
@@ -180,30 +189,32 @@ def launch_chrome(port: int = CHROME_PORT) -> dict[str, Any]:
         return {"ok": False, "error": "managed Chrome paths must be Windows-loadable /mnt/<drive> paths", "chrome_binary": str(chrome), "profile": str(CHROME_PROFILE)}
     CHROME_PROFILE.mkdir(parents=True, exist_ok=True)
     extension = _windows_extension_dir()
+    if not extension.get("ok"):
+        return {"ok": False, "error": "managed extension is not Windows-loadable", "chrome_binary": chrome_win, "profile": profile_win, "extension": extension}
     args = [f"--remote-debugging-port={port}", f"--user-data-dir={profile_win}", "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*"]
-    if extension.get("ok") and extension.get("windows_path"):
-        args.append(f"--load-extension={extension['windows_path']}")
+    args.append(f"--load-extension={extension['windows_path']}")
     args.append("about:blank")
-    _terminate_stale_managed_chrome(port)
+    terminated = _terminate_stale_managed_chrome(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
     args_literal = "@(" + ",".join(_ps_quote(a) for a in args) + ")"
     ps = f"$argsList = {args_literal}; Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList $argsList -WindowStyle Minimized"
     proc = _pwsh(ps, timeout=20)
     if not proc.get("ok") or proc.get("returncode", 0) not in (0, None):
-        return {"ok": False, "error": "failed to start Windows Chrome via win-tool pwsh", "details": proc, "chrome_binary": chrome_win, "profile": profile_win, "extension": extension}
+        return {"ok": False, "error": "failed to start Windows Chrome via win-tool pwsh", "details": proc, "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "terminated": terminated}
     info = cdp.wait_version(port, timeout=12)
-    return {"ok": bool(info), "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "port": port, "version": info, "launch_args": args}
+    return {"ok": bool(info), "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "port": port, "version": info, "launch_args": args, "terminated": terminated}
 
 
-def ensure_bridge(port: int, chrome_port: int = CHROME_PORT) -> dict[str, Any]:
+def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: bool = False) -> dict[str, Any]:
     info = cdp.version(port)
-    if info:
-        state = {"ok": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl"), "launched": False}
+    chrome_info = cdp.version(chrome_port)
+    if info and not force_restart:
+        extension = _windows_extension_dir()
+        state = {"ok": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl"), "launched": False, "chrome": {"ok": bool(chrome_info), "port": chrome_port, "version": chrome_info}, "extension": extension}
         write_bridge_state(state)
         return state
-    chrome_info = cdp.version(chrome_port)
     launched = None
-    if not chrome_info:
-        launched = launch_chrome(chrome_port)
+    if force_restart or not chrome_info:
+        launched = launch_chrome(chrome_port, force_restart=force_restart)
         if not launched.get("ok"):
             return launched
     shim = start_shim(port, chrome_port)

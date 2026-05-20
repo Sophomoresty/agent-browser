@@ -12,7 +12,8 @@ from typing import Any
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import cdp
-from .config import USER_CHROME_COOKIES, WINDOWS_HOME
+from .config import LIVE_PORT, USER_CHROME_COOKIES, WINDOWS_HOME
+from . import live
 
 CHROME_EPOCH_DELTA = 11644473600
 
@@ -147,3 +148,48 @@ def write_cdp_cookies(cookies: list[dict[str, Any]], *, ws_url: str, timeout: fl
     if not result.get("ok"):
         return {"ok": False, "error": "Storage.setCookies failed", "details": result, "attempted": len(cookies)}
     return {"ok": True, "set": len(cookies), "response": result.get("response", {})}
+
+
+def _domain_from_url(url: str) -> str:
+    from urllib.parse import urlparse
+
+    return urlparse(url).hostname or ""
+
+
+def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 300) -> dict[str, Any]:
+    sessions = live.live_sessions(port)
+    if not sessions.get("ok"):
+        return {"ok": False, "error": "live_bridge_unavailable", "details": sessions}
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for sess in sessions.get("sessions", []):
+        url = sess.get("url") or ""
+        host = _domain_from_url(url)
+        if domain and domain.lstrip(".") not in host:
+            continue
+        result = live.live_execute(port, {"cmd": "cookies", "url": url}, session_id=str(sess.get("id")), timeout=10)
+        data = (result.get("result") or {}).get("data") if result.get("ok") else None
+        if not isinstance(data, list):
+            continue
+        for cookie in data:
+            key = (cookie.get("domain") or "", cookie.get("name") or "", cookie.get("path") or "/")
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append({
+                "host_key": cookie.get("domain") or host,
+                "name": cookie.get("name") or "",
+                "path": cookie.get("path") or "/",
+                "expires_utc": 0,
+                "secure": bool(cookie.get("secure")),
+                "httpOnly": bool(cookie.get("httpOnly")),
+                "sameSite": cookie.get("sameSite"),
+                "value": cookie.get("value", ""),
+                "decrypted": True,
+                "source_url": url,
+            })
+            if len(rows) >= limit:
+                break
+        if len(rows) >= limit:
+            break
+    return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": len(rows), "cookies": rows, "valuesIncluded": True, "masterKeyAvailable": None}

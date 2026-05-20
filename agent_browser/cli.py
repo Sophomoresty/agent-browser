@@ -6,13 +6,13 @@ import sys
 from pathlib import Path
 
 from .commands import core
-from .config import BRIDGE_PORT, CHROME_PORT, TOOL_NAME
+from .config import BRIDGE_PORT, CHROME_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
 
 NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "task", "observe",
-    "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session",
+    "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live",
 }
 
 
@@ -43,15 +43,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("self-test"); p.set_defaults(func=core.cmd_self_test)
     p = sub.add_parser("audit"); p.set_defaults(func=core.cmd_audit)
 
-    p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.set_defaults(func=core.cmd_bridge_up)
-    p = sub.add_parser("bridge-health"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_bridge_health)
+    p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.add_argument("--force-restart", action="store_true"); p.set_defaults(func=core.cmd_bridge_up)
+    p = sub.add_parser("bridge-health"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_bridge_health)
     p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
 
     p = sub.add_parser("tabs-cleanup"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
     p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
 
     for name in ("cookie-sync", "sync-user-session"):
-        p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(func=core.cmd_cookie_sync)
+        p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)
 
     p = sub.add_parser("download"); p.add_argument("url"); p.add_argument("-o", "--output"); p.add_argument("--filename"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=60.0); p.set_defaults(func=core.cmd_download)
 
@@ -65,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("act"); p.add_argument("action", nargs="?"); p.set_defaults(func=core.cmd_act)
     for name in ("open-and-scan", "page-fetch", "wait-page"):
         p = sub.add_parser(name); p.add_argument("url", nargs="?"); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("live")
+    live_sub = p.add_subparsers(dest="live_command", required=True)
+    lp = live_sub.add_parser("start"); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)
+    lp = live_sub.add_parser("sessions"); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)
+    lp = live_sub.add_parser("cookies"); lp.add_argument("--domain", default=None); lp.add_argument("--limit", type=int, default=300); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)
     return parser
 
 

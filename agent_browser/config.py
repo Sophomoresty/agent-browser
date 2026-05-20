@@ -5,12 +5,31 @@ from pathlib import Path
 
 TOOL_NAME = "agent-browser-cli"
 HOME = Path.home()
+
+
+def _infer_windows_home() -> Path:
+    explicit = os.environ.get("AGENT_BROWSER_WINDOWS_HOME")
+    if explicit:
+        return Path(explicit)
+    users_root = Path("/mnt/c/Users")
+    preferred = [os.environ.get("AGENT_BROWSER_WINDOWS_USER"), os.environ.get("USERNAME"), os.environ.get("USER"), HOME.name]
+    if users_root.is_dir():
+        entries = [p for p in users_root.iterdir() if p.is_dir()]
+        for name in preferred:
+            if not name:
+                continue
+            for entry in entries:
+                if entry.name.lower() == str(name).lower():
+                    return entry
+    return users_root / HOME.name
+
+
 STATE_DIR = Path(os.environ.get("AGENT_BROWSER_STATE_DIR", str(HOME / ".local/share/agent-browser-cli")))
 ARTIFACT_DIR = Path(os.environ.get("AGENT_BROWSER_ARTIFACT_DIR", str(HOME / ".local/share/codex-cli-artifacts/agent-browser")))
 BRIDGE_PORT = int(os.environ.get("AGENT_BROWSER_BRIDGE_PORT", "19222"))
 CHROME_PORT = int(os.environ.get("AGENT_BROWSER_CHROME_PORT", "19221"))
-WINDOWS_USER = os.environ.get("AGENT_BROWSER_WINDOWS_USER", "Sophomores")
-WINDOWS_HOME = Path(os.environ.get("AGENT_BROWSER_WINDOWS_HOME", f"/mnt/c/Users/{WINDOWS_USER}"))
+WINDOWS_HOME = _infer_windows_home()
+WINDOWS_USER = WINDOWS_HOME.name
 CHROME_BINARY_ROOT = Path(os.environ.get("AGENT_BROWSER_CHROME_BINARY_ROOT", str(WINDOWS_HOME / "AppData/Local/agent-browser-cli/chrome-for-testing")))
 CHROME_PROFILE = Path(os.environ.get("AGENT_BROWSER_CHROME_PROFILE", str(WINDOWS_HOME / "AppData/Local/CodexChrome")))
 EXTENSION_DIR = Path(os.environ.get("AGENT_BROWSER_EXTENSION_DIR", str(STATE_DIR / "managed-extension")))
@@ -19,6 +38,7 @@ OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 BINDINGS_FILE = STATE_DIR / "bindings.json"
 CDP_HTTP_PID_FILE = STATE_DIR / "cdp-http.pid"
 CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
+LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))
 USER_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_USER_CHROME_PROFILE", "Default")
 USER_CHROME_COOKIES = Path(os.environ.get("AGENT_BROWSER_USER_CHROME_COOKIES", str(WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data" / USER_CHROME_PROFILE / "Network/Cookies")))
 PYTHON = Path(os.environ.get("AGENT_BROWSER_PYTHON", str(HOME / ".local/opt/agent-browser-mcp-venv/bin/python")))

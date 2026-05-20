@@ -13,6 +13,7 @@ NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live",
+    "bridge-state", "chrome-state", "extension-path", "ext-path",
 }
 
 
@@ -45,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.add_argument("--force-restart", action="store_true"); p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_bridge_health)
+    p = sub.add_parser("bridge-state"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_bridge_state)
+    p = sub.add_parser("chrome-state"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_chrome_state)
+    p = sub.add_parser("extension-path", aliases=["ext-path"]); p.add_argument("--windows", action="store_true"); p.set_defaults(func=core.cmd_extension_path)
     p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
 
     p = sub.add_parser("tabs-cleanup"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
@@ -62,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.set_defaults(func=core.cmd_task)
 
     p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
-    p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("legacy_action", nargs="?"); p.set_defaults(func=core.cmd_act)
+    p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("--value", default=None); p.add_argument("legacy_action", nargs="?"); p.set_defaults(func=core.cmd_act)
     p = sub.add_parser("open-and-scan"); p.add_argument("url"); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("page-fetch"); p.add_argument("fetch_url"); p.add_argument("--url", dest="page_url", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=20.0); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("wait-page"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--until", choices=["load", "selector", "text", "network-idle"], default="load"); p.add_argument("--value", default=None); p.add_argument("--timeout", type=float, default=20.0); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_wait_page)

@@ -1,26 +1,22 @@
-PREFIX ?= /home/sophomores/.local
+PREFIX ?= $(HOME)/.local
 BIN := $(PREFIX)/bin/agent-browser-cli
-SRC := $(CURDIR)/agent_browser_cli.py
+PYTHON ?= python3
 
-.PHONY: install-local check self-test audit help
-
-help:
-	@printf '%s\n' 'make install-local  # register agent-browser-cli in ~/.local/bin'
-	@printf '%s\n' 'make check          # syntax check the CLI wrapper'
-	@printf '%s\n' 'make self-test      # run offline CLI contract tests'
-	@printf '%s\n' 'make audit          # run offline readiness audit'
+.PHONY: install-local check self-test audit health
 
 check:
-	/home/sophomores/.local/opt/agent-browser-mcp-venv/bin/python -m py_compile $(SRC)
+	$(PYTHON) -m py_compile agent_browser/*.py agent_browser/commands/*.py
 
 self-test: check
-	$(SRC) --json self-test
+	agent-browser-cli self-test --compact
 
 audit: check
-	$(SRC) --json audit --offline
+	agent-browser-cli audit --compact
+
+health: check
+	agent-browser-cli bridge-health --compact
 
 install-local: check
 	mkdir -p $(PREFIX)/bin
-	ln -sfn $(SRC) $(BIN)
-	chmod +x $(SRC)
-	@printf 'installed %s -> %s\n' '$(BIN)' '$(SRC)'
+	python -m pip install -e .
+	@command -v agent-browser-cli

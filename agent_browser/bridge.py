@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from . import cdp
-from .config import CDP_HTTP_PID_FILE, CDP_HTTP_SCRIPT, CHROME_BINARY_ROOT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, STATE_DIR
-from .state import write_bridge_state
+from .config import CDP_HTTP_PID_FILE, CDP_HTTP_SCRIPT, CHROME_BINARY_ROOT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, STATE_DIR, LIVE_PORT
+from .state import add_owned_tabs, write_bridge_state
 
 NODE_SHIM = r'''
 const http = require('http');
@@ -64,69 +64,112 @@ def windows_to_wsl_path(path: str) -> Path | None:
     return None
 
 
+def _chrome_arg_escape(value: str) -> str:
+    return value.replace('\\', '\\\\').replace('"', '\\"')
+
+
+def _extension_bridge_config(port: int = LIVE_PORT) -> str:
+    ws = f"ws://127.0.0.1:{port}"
+    probe = f"http://127.0.0.1:{port}"
+    config = {"label": "managed", "ws_url": ws, "probe_url": probe}
+    return "self.AGENT_BROWSER_BRIDGE_CONFIG = " + json.dumps(config, ensure_ascii=False, indent=2) + ";\n"
+
+
+def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT) -> dict[str, Any]:
+    patched: list[str] = []
+    try:
+        bg = directory / "background.js"
+        if bg.exists():
+            text = bg.read_text(encoding="utf-8")
+            ws = f"ws://127.0.0.1:{port}"
+            probe = f"http://127.0.0.1:{port}"
+            new = text.replace("ws://127.0.0.1:28765", ws).replace("http://127.0.0.1:28765", probe)
+            if new != text:
+                bg.write_text(new, encoding="utf-8")
+                patched.append("background.js")
+        cfg = directory / "bridge_config.js"
+        desired = _extension_bridge_config(port)
+        if not cfg.exists() or cfg.read_text(encoding="utf-8", errors="replace") != desired:
+            cfg.write_text(desired, encoding="utf-8")
+            patched.append("bridge_config.js")
+        return {"ok": True, "patched": patched, "port": port}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "patched": patched, "port": port}
+
 def _windows_extension_dir() -> dict[str, Any]:
     env = os.environ.get("AGENT_BROWSER_EXTENSION_WINDOWS_DIR")
     if env:
         wsl = windows_to_wsl_path(env)
+        sync = _sync_extension_dir(wsl) if wsl else {"ok": False, "error": "windows path is not drive-letter path"}
         exists = bool(wsl and wsl.is_dir() and (wsl / "manifest.json").exists())
-        return {"ok": exists, "windows_path": env, "wsl_path": str(wsl) if wsl else None, "source": "env", "manifest": str(wsl / "manifest.json") if wsl else None, "error": None if exists else "extension manifest missing"}
+        return {"ok": exists, "windows_path": env, "wsl_path": str(wsl) if wsl else None, "source": "env", "manifest": str(wsl / "manifest.json") if wsl else None, "synced": sync, "error": None if exists else "extension manifest missing"}
     metadata = EXTENSION_DIR / ".managed-bridge.json"
+    metadata_error = None
     if metadata.exists():
         try:
             data = json.loads(metadata.read_text(encoding="utf-8"))
             win_path = data.get("windows_managed_dir")
             wsl_path = data.get("windows_managed_dir_wsl")
-            if win_path and wsl_path and Path(wsl_path).is_dir() and (Path(wsl_path) / "manifest.json").exists():
-                sync = _sync_extension_dir(Path(wsl_path))
-                return {"ok": True, "windows_path": win_path, "wsl_path": wsl_path, "source": "metadata", "synced": sync}
-        except Exception:
-            pass
-    converted = _wsl_to_windows_path(EXTENSION_DIR)
-    if converted and EXTENSION_DIR.is_dir() and (EXTENSION_DIR / "manifest.json").exists():
-        return {"ok": True, "windows_path": converted, "wsl_path": str(EXTENSION_DIR), "source": "converted"}
+            if win_path and wsl_path:
+                dest = Path(wsl_path)
+                sync = _sync_extension_dir(dest)
+                exists = dest.is_dir() and (dest / "manifest.json").exists()
+                return {"ok": exists and bool(sync.get("ok")), "windows_path": win_path, "wsl_path": wsl_path, "source": "metadata", "manifest": str(dest / "manifest.json"), "synced": sync, "error": None if exists and sync.get("ok") else sync.get("error") or "extension manifest missing"}
+        except Exception as exc:
+            metadata_error = str(exc)
     mirror = CHROME_BINARY_ROOT.parent / "managed-extension"
     if EXTENSION_DIR.is_dir():
-        try:
-            mirror.mkdir(parents=True, exist_ok=True)
-            for item in EXTENSION_DIR.iterdir():
-                if item.name == ".managed-bridge.json":
-                    continue
-                dest = mirror / item.name
-                if item.is_file():
-                    shutil.copy2(item, dest)
-            converted_mirror = _wsl_to_windows_path(mirror)
-            if converted_mirror:
-                return {"ok": True, "windows_path": converted_mirror, "wsl_path": str(mirror), "source": "copied_mirror"}
-        except Exception as exc:
-            return {"ok": False, "error": f"extension mirror failed: {exc}", "source": str(EXTENSION_DIR)}
-    return {"ok": False, "error": "extension directory not loadable by Windows Chrome", "source": str(EXTENSION_DIR)}
+        sync = _sync_extension_dir(mirror)
+        converted_mirror = _wsl_to_windows_path(mirror)
+        exists = bool(converted_mirror and mirror.is_dir() and (mirror / "manifest.json").exists())
+        metadata.parent.mkdir(parents=True, exist_ok=True)
+        if converted_mirror:
+            metadata.write_text(json.dumps({
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "source_dir": str(EXTENSION_DIR),
+                "managed_dir": str(EXTENSION_DIR),
+                "windows_managed_dir": converted_mirror,
+                "windows_managed_dir_wsl": str(mirror),
+                "bridge": {"label": "managed", "ws_url": f"ws://127.0.0.1:{LIVE_PORT}", "probe_url": f"http://127.0.0.1:{LIVE_PORT}"},
+                "background_path": str(EXTENSION_DIR / "background.js"),
+            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return {"ok": exists and bool(sync.get("ok")), "windows_path": converted_mirror, "wsl_path": str(mirror), "source": "copied_mirror", "manifest": str(mirror / "manifest.json"), "synced": sync, "metadata_error": metadata_error, "error": None if exists and sync.get("ok") else sync.get("error") or "extension directory not loadable by Windows Chrome"}
+    return {"ok": False, "error": "extension source missing", "source": str(EXTENSION_DIR)}
 
 
-def _sync_extension_dir(destination: Path) -> dict[str, Any]:
+def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
+    if destination is None:
+        return {"ok": False, "error": "destination is not writable from WSL", "source": str(EXTENSION_DIR), "destination": None}
     if not EXTENSION_DIR.is_dir():
-        return {"ok": False, "error": "source extension missing", "source": str(EXTENSION_DIR)}
+        return {"ok": False, "error": "source extension missing", "source": str(EXTENSION_DIR), "destination": str(destination)}
     copied = 0
+    config = _patch_extension_runtime_config(EXTENSION_DIR)
     try:
         destination.mkdir(parents=True, exist_ok=True)
         for item in EXTENSION_DIR.iterdir():
-            if not item.is_file():
+            if item.name == ".managed-bridge.json" or not item.is_file():
                 continue
             shutil.copy2(item, destination / item.name)
             copied += 1
-        return {"ok": True, "copied": copied, "source": str(EXTENSION_DIR), "destination": str(destination)}
+        dest_config = _patch_extension_runtime_config(destination)
+        return {"ok": bool(config.get("ok") and dest_config.get("ok")), "copied": copied, "source": str(EXTENSION_DIR), "destination": str(destination), "config": config, "destinationConfig": dest_config}
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "source": str(EXTENSION_DIR), "destination": str(destination)}
+        return {"ok": False, "error": str(exc), "source": str(EXTENSION_DIR), "destination": str(destination), "config": config}
 
 
 def _pwsh(command: str, timeout: float = 20.0) -> dict[str, Any]:
+    cmd = ["win-tool", "pwsh", "--", "-NoLogo", "-NoProfile", "-Command", command]
     try:
-        proc = subprocess.run(["win-tool", "pwsh", "--", "-NoLogo", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     try:
         wrapper = json.loads(proc.stdout)
     except Exception:
         wrapper = {"ok": proc.returncode == 0, "stdout": proc.stdout, "stderr": proc.stderr, "returncode": proc.returncode}
+    wrapper.setdefault("returncode", proc.returncode)
+    wrapper.setdefault("stdout", proc.stdout)
+    wrapper.setdefault("stderr", proc.stderr)
     return wrapper
 
 
@@ -195,8 +238,8 @@ def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> di
     args.append(f"--load-extension={extension['windows_path']}")
     args.append("about:blank")
     terminated = _terminate_stale_managed_chrome(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
-    args_literal = "@(" + ",".join(_ps_quote(a) for a in args) + ")"
-    ps = f"$argsList = {args_literal}; Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList $argsList -WindowStyle Minimized"
+    args_literal = ",".join(f'"{_chrome_arg_escape(a)}"' for a in args)
+    ps = f"Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList {args_literal} -WindowStyle Minimized"
     proc = _pwsh(ps, timeout=20)
     if not proc.get("ok") or proc.get("returncode", 0) not in (0, None):
         return {"ok": False, "error": "failed to start Windows Chrome via win-tool pwsh", "details": proc, "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "terminated": terminated}
@@ -207,8 +250,8 @@ def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> di
 def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: bool = False) -> dict[str, Any]:
     info = cdp.version(port)
     chrome_info = cdp.version(chrome_port)
+    extension = _windows_extension_dir()
     if info and not force_restart:
-        extension = _windows_extension_dir()
         state = {"ok": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl"), "launched": False, "chrome": {"ok": bool(chrome_info), "port": chrome_port, "version": chrome_info}, "extension": extension}
         write_bridge_state(state)
         return state
@@ -217,8 +260,12 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
         launched = launch_chrome(chrome_port, force_restart=force_restart)
         if not launched.get("ok"):
             return launched
+        chrome_info = cdp.version(chrome_port)
     shim = start_shim(port, chrome_port)
     info = cdp.version(port)
-    state = {"ok": bool(info), "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": (info or {}).get("webSocketDebuggerUrl"), "chrome": launched or {"ok": True, "port": chrome_port}, "cdp_http": shim, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    tab = cdp.new_tab(port, "about:blank") if info and not cdp.tabs(port) else {"ok": False}
+    if tab.get("ok") and tab.get("tab", {}).get("id"):
+        add_owned_tabs([tab["tab"]["id"]])
+    state = {"ok": bool(info), "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": (info or {}).get("webSocketDebuggerUrl"), "chrome": launched or {"ok": bool(chrome_info), "port": chrome_port, "version": chrome_info}, "extension": extension, "cdp_http": shim, "bootstrap_tab": tab if tab.get("ok") else None, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     write_bridge_state(state)
     return state

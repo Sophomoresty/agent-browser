@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from agent_browser import bridge, cdp, live
-from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, CHROME_PORT, LIVE_PORT, STATE_DIR
+from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, CHROME_PORT, LIVE_PORT, STATE_DIR, EXTENSION_DIR, CHROME_PROFILE
 from agent_browser.cookies import live_cookie_rows, read_user_cookie_rows, rows_to_cdp_cookies, write_cdp_cookies
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, fail, make
-from agent_browser.state import add_owned_tabs, read_owned_tabs, write_owned_tabs, write_refs
+from agent_browser.state import add_owned_tabs, read_owned_tabs, read_refs, write_owned_tabs, write_refs
 
 
 def _select_tab(port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False) -> dict[str, Any]:
@@ -108,10 +108,36 @@ def _extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any
     return {"page": snapshot}
 
 
+def cmd_schema_list() -> list[str]:
+    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "extension-path", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "task open-observe", "task extract", "task download", "observe", "act", "open-and-scan", "page-fetch", "wait-page"]
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
-    commands = ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "task open-observe", "task extract", "task download", "observe", "act", "open-and-scan", "page-fetch", "wait-page"]
+    commands = cmd_schema_list()
     return emit(make(True, "schema", "agent-browser command schema", data={"commands": commands, "schema": "ab.envelope.v1"}), compact=args.compact)
 
+
+
+def cmd_extension_path(args: argparse.Namespace) -> int:
+    ext = bridge._windows_extension_dir()
+    data = {"sourcePath": str(EXTENSION_DIR), "windowsPath": ext.get("windows_path"), "wslPath": ext.get("wsl_path"), "manifest": ext.get("manifest"), "loadable": bool(ext.get("ok")), "details": ext}
+    return emit(make(bool(ext.get("ok")), "extension-path", "extension path resolved" if ext.get("ok") else "extension path unavailable", data=data, failure=None if ext.get("ok") else {"error_class": "extension_not_loadable", "symptoms": [ext.get("error", "")], "recovery": {"command": "agent-browser-cli bridge-up --force-restart --compact"}}), compact=args.compact)
+
+
+def cmd_bridge_state(args: argparse.Namespace) -> int:
+    from agent_browser.state import read_bridge_state
+    state = read_bridge_state()
+    ok = bool(state.get("ok")) and bool(cdp.version(args.port))
+    data = {"live": ok, "port": args.port, "browserUrl": state.get("browser_url"), "wsEndpoint": state.get("ws_endpoint"), "chrome": state.get("chrome"), "extension": state.get("extension"), "state": state}
+    return emit(make(ok, "bridge-state", "bridge state live" if ok else "bridge state stale or missing", data=data, next_command=None if ok else "agent-browser-cli bridge-up --compact"), compact=args.compact)
+
+
+def cmd_chrome_state(args: argparse.Namespace) -> int:
+    info = cdp.version(args.port)
+    tabs = cdp.tabs(args.port)
+    ext = bridge._windows_extension_dir()
+    data = {"ok": bool(info), "port": args.port, "devtools": info, "tabs": tabs[:50], "tabCount": len(tabs), "profile": str(CHROME_PROFILE), "extension": ext}
+    return emit(make(bool(info) and bool(ext.get("ok")), "chrome-state", "chrome state ready" if info else "chrome state unavailable", data=data, next_command=None if info else "agent-browser-cli bridge-up --compact"), compact=args.compact)
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     ext = bridge._windows_extension_dir()
@@ -126,7 +152,21 @@ def cmd_self_test(args: argparse.Namespace) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    return emit(make(True, "audit", "audit completed", data={"bridgeReady": bool(cdp.version(BRIDGE_PORT)), "lineLimitPolicy": "new package modules <800 lines", "legacySingleFile": "compat only"}), compact=args.compact)
+    root = Path(__file__).resolve().parents[2]
+    module_lines = {}
+    for path in (root / "agent_browser").rglob("*.py"):
+        if "__pycache__" not in path.parts:
+            module_lines[str(path.relative_to(root))] = len(path.read_text(encoding="utf-8").splitlines())
+    commands = cmd_schema_list()
+    checks = [
+        {"name": "bridge_ready", "ok": bool(cdp.version(BRIDGE_PORT))},
+        {"name": "module_line_limit", "ok": all(v < 800 for v in module_lines.values()), "max": max(module_lines.values() or [0])},
+        {"name": "extension_windows_loadable", "ok": bool(bridge._windows_extension_dir().get("ok"))},
+        {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list)},
+        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download"])},
+    ]
+    ok = all(c["ok"] for c in checks)
+    return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data={"checks": checks, "score": round(10 * sum(c["ok"] for c in checks) / len(checks), 2), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "legacySingleFile": "compat only"}), compact=args.compact)
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
@@ -200,7 +240,9 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
     summary["sourceMode"] = source
     if not args.execute:
         summary["note"] = "dry-run only; run --execute to write via CDP"
-        return emit(make(True, "cookie-sync", "cookie sync dry-run ready", data=summary, next_command=f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'} --execute --compact"), compact=args.compact)
+        next_command = f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'} --execute --compact" if rows.get("count", 0) > 0 else None
+        failure = None if rows.get("count", 0) > 0 else {"error_class": "auth_state_missing", "symptoms": ["no cookies found for requested domain"], "recovery": {"command": "agent-browser-cli open-and-scan https://<domain> --compact"}}
+        return emit(make(rows.get("count", 0) > 0, "cookie-sync", "cookie sync dry-run ready" if rows.get("count", 0) > 0 else "cookie sync dry-run found no cookies", data=summary, next_command=next_command, failure=failure), compact=args.compact)
     bridge_state = bridge.ensure_bridge(BRIDGE_PORT, chrome_port=CHROME_PORT)
     summary["bridgeReady"] = bool(bridge_state.get("ok"))
     if not bridge_state.get("ok") or not bridge_state.get("ws_endpoint"):
@@ -335,4 +377,47 @@ def cmd_wait_page(args: argparse.Namespace) -> int:
 
 
 def cmd_act(args: argparse.Namespace) -> int:
-    return emit(make(False, "act", "act requires legacy ref action selection", data={"action": args.action}, failure={"error_class": "action_needs_ref", "symptoms": ["use legacy click/fill or observe refs first"], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)
+    refs_state = read_refs()
+    ref = getattr(args, "ref", None)
+    action = getattr(args, "action", None) or getattr(args, "legacy_action", None)
+    target_id = refs_state.get("targetId")
+    refs = refs_state.get("refs") if isinstance(refs_state.get("refs"), list) else []
+    if not action or not ref or not target_id:
+        return emit(make(False, "act", "act needs action, ref, and fresh refs", data={"action": action, "ref": ref, "refsAvailable": bool(refs)}, failure={"error_class": "action_needs_ref", "symptoms": ["run observe --mode refs before act"], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
+    try:
+        idx = int(str(ref).lstrip("@")) - 1
+    except Exception:
+        idx = -1
+    if idx < 0 or idx >= len(refs):
+        return emit(make(False, "act", "ref not found", data={"action": action, "ref": ref, "refCount": len(refs)}, failure={"error_class": "ref_not_found", "symptoms": ["ref does not exist in latest observe refs"], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
+    value = getattr(args, "value", None)
+    payload = json.dumps({"idx": idx, "action": action, "value": value})
+    script = f"""
+(async (payload) => {{
+  const {{idx, action, value}} = payload;
+  const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick]')).slice(0, 80);
+  const e = nodes[idx];
+  if (!e) return {{ok:false, error:'ref_not_found'}};
+  e.scrollIntoView({{block:'center', inline:'center'}});
+  if (action === 'click') {{ e.click(); return {{ok:true, action, tag:e.tagName.toLowerCase(), url:location.href}}; }}
+  if (action === 'fill' || action === 'type') {{
+    if (!('value' in e)) return {{ok:false, error:'not_fillable', tag:e.tagName.toLowerCase()}};
+    e.focus(); e.value = value || ''; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}}));
+    return {{ok:true, action, tag:e.tagName.toLowerCase(), valueLength:String(value || '').length}};
+  }}
+  if (action === 'press') {{
+    e.focus();
+    e.dispatchEvent(new KeyboardEvent('keydown', {{key:value || 'Enter', bubbles:true}}));
+    e.dispatchEvent(new KeyboardEvent('keyup', {{key:value || 'Enter', bubbles:true}}));
+    return {{ok:true, action, key:value || 'Enter'}};
+  }}
+  if (action === 'scroll') {{ e.scrollIntoView({{block:'center', inline:'center'}}); return {{ok:true, action, tag:e.tagName.toLowerCase()}}; }}
+  if (action === 'get') return {{ok:true, action, text:(e.innerText || e.value || '').trim(), href:e.href || null, tag:e.tagName.toLowerCase()}};
+  return {{ok:false, error:'unsupported_action', supported:['click','fill','type','press','scroll','get']}};
+}})({payload})
+"""
+    result = cdp.eval_tab(BRIDGE_PORT, target_id, script, timeout=10)
+    data = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+    ok = isinstance(data, dict) and data.get("ok") is True
+    return emit(make(ok, "act", "action executed" if ok else "action failed", data={"targetId": target_id, "ref": ref, "action": action, "result": data, "raw": None if data else result}, failure=None if ok else {"error_class": (data or {}).get("error") if isinstance(data, dict) else "action_failed", "symptoms": [str((data or result).get("error", "")) if isinstance(data or result, dict) else "action failed"], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
+

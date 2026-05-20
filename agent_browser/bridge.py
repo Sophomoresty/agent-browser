@@ -331,8 +331,21 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
     info = cdp.version(port)
     chrome_info = cdp.version(chrome_port)
     extension = _windows_extension_dir()
+    def state_payload(*, launched: Any = None, shim: Any = None, tab: Any = None) -> dict[str, Any]:
+        browser_url = f"http://127.0.0.1:{port}"
+        ws_endpoint = (info or {}).get("webSocketDebuggerUrl")
+        chrome_payload = launched or {"ok": bool(chrome_info), "port": chrome_port, "version": chrome_info}
+        chrome_nested = dict(chrome_payload) if isinstance(chrome_payload, dict) else {"ok": bool(chrome_info), "value": chrome_payload}
+        chrome_nested["cdp_http"] = {"ok": bool(info), "port": port, "browser_url": browser_url, "ws_endpoint": ws_endpoint, "target_port": chrome_port}
+        chrome_nested["devtools"] = {"ok": bool(chrome_info), "port": chrome_port, "browser_url": f"http://127.0.0.1:{chrome_port}", "ws_endpoint": (chrome_info or {}).get("webSocketDebuggerUrl")}
+        state = {"ok": bool(info), "browser_url": browser_url, "ws_endpoint": ws_endpoint, "launched": bool(launched), "chrome": chrome_nested, "extension": extension, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if shim is not None:
+            state["cdp_http"] = shim
+        if tab is not None and tab.get("ok"):
+            state["bootstrap_tab"] = tab
+        return state
     if info and not force_restart:
-        state = {"ok": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl"), "launched": False, "chrome": {"ok": bool(chrome_info), "port": chrome_port, "version": chrome_info}, "extension": extension}
+        state = state_payload()
         write_bridge_state(state)
         return state
     launched = None
@@ -346,6 +359,6 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
     tab = cdp.new_tab(port, "about:blank") if info and not cdp.tabs(port) else {"ok": False}
     if tab.get("ok") and tab.get("tab", {}).get("id"):
         add_owned_tabs([tab["tab"]["id"]])
-    state = {"ok": bool(info), "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": (info or {}).get("webSocketDebuggerUrl"), "chrome": launched or {"ok": bool(chrome_info), "port": chrome_port, "version": chrome_info}, "extension": extension, "cdp_http": shim, "bootstrap_tab": tab if tab.get("ok") else None, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    state = state_payload(launched=launched, shim=shim, tab=tab)
     write_bridge_state(state)
     return state

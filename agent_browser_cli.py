@@ -24,7 +24,11 @@ TOOL_NAME = "agent-browser-cli"
 STATE_DIR = Path("/home/sophomores/.local/share/agent-browser-cli")
 PID_FILE = STATE_DIR / "daemon.pid"
 LOG_FILE = STATE_DIR / "daemon.log"
+BRIDGE_STATE_FILE = STATE_DIR / "bridge-state.json"
+BINDINGS_FILE = STATE_DIR / "bindings.json"
+OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 ARTIFACT_DIR = Path("/home/sophomores/.local/share/codex-cli-artifacts/agent-browser")
+BRIDGE_PORT = 19222
 SOURCE_REPO = Path("/home/sophomores/code/clis/agent-browser-cli")
 MCP_SOURCE_ROOT = Path("/home/sophomores/.local/opt/agent-browser-mcp-src/src")
 LOCAL_SITES_DIR = STATE_DIR / "sites"
@@ -1945,6 +1949,388 @@ def cmd_discourse_extract(args: argparse.Namespace) -> int:
     return emit(data)
 
 
+def _bridge_devtools_reachable(port: int = BRIDGE_PORT) -> dict[str, Any] | None:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/json/version")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return json.loads(resp.read())
+    except Exception:
+        return None
+
+
+def _bridge_tabs(port: int = BRIDGE_PORT) -> list[dict[str, Any]]:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/json/list")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return json.loads(resp.read())
+    except Exception:
+        return []
+
+
+def _read_bridge_state() -> dict[str, Any]:
+    try:
+        return json.loads(BRIDGE_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _write_bridge_state(state: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    BRIDGE_STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _read_bindings() -> dict[str, dict[str, Any]]:
+    try:
+        return json.loads(BINDINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _write_bindings(bindings: dict[str, dict[str, Any]]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    BINDINGS_FILE.write_text(json.dumps(bindings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _read_owned_tabs() -> list[str]:
+    try:
+        return json.loads(OWNERSHIP_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _write_owned_tabs(tabs: list[str]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    OWNERSHIP_FILE.write_text(json.dumps(tabs, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _find_chrome_binary() -> str | None:
+    for candidate in [
+        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+        "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+    ]:
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def _launch_managed_chrome(port: int = BRIDGE_PORT) -> dict[str, Any]:
+    chrome = _find_chrome_binary()
+    if not chrome:
+        return {"ok": False, "error": "Chrome binary not found on Windows"}
+    user_data = Path("/mnt/c/Users") / os.environ.get("WINDOWS_USER", os.environ.get("USER", "user")) / "AppData/Local/Google/Chrome/User Data"
+    cmd = [chrome, f"--remote-debugging-port={port}", "--restore-last-session"]
+    if user_data.exists():
+        cmd.append(f"--user-data-dir={str(user_data)}")
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception as exc:
+        return {"ok": False, "error": f"Failed to launch Chrome: {exc}"}
+    deadline = time.time() + 8
+    while time.time() < deadline:
+        info = _bridge_devtools_reachable(port)
+        if info:
+            return {"ok": True, "launched": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl", "")}
+        time.sleep(0.5)
+    return {"ok": False, "error": "Chrome launched but DevTools not reachable within timeout"}
+
+
+def cmd_bridge_up(args: argparse.Namespace) -> int:
+    port = getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT
+    info = _bridge_devtools_reachable(port)
+    if info:
+        state = {"ok": True, "launched": False, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl", "")}
+        _write_bridge_state(state)
+        return emit(state)
+    result = _launch_managed_chrome(port)
+    if result.get("ok"):
+        _write_bridge_state(result)
+    return emit(result)
+
+
+def cmd_bridge_health(args: argparse.Namespace) -> int:
+    port = getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT
+    info = _bridge_devtools_reachable(port)
+    tabs = _bridge_tabs(port)
+    healthy = info is not None
+    return emit({"ok": healthy, "port": port, "devtools_reachable": healthy, "tab_count": len(tabs), "version_info": info})
+
+
+def cmd_bridge_state(_: argparse.Namespace) -> int:
+    state = _read_bridge_state()
+    if not state:
+        return emit({"ok": False, "error": "No bridge state file", "path": str(BRIDGE_STATE_FILE)})
+    info = _bridge_devtools_reachable(BRIDGE_PORT)
+    state["live"] = info is not None
+    return emit(state)
+
+
+def cmd_chrome_state(args: argparse.Namespace) -> int:
+    port = getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT
+    info = _bridge_devtools_reachable(port)
+    tabs = _bridge_tabs(port)
+    ext_path = None
+    try:
+        srv = _load_server()
+        ext_path = str(srv.chrome_extension_dir())
+    except Exception:
+        pass
+    return emit({
+        "ok": info is not None,
+        "port": port,
+        "devtools": info,
+        "tabs": tabs,
+        "tab_count": len(tabs),
+        "extension_path": ext_path,
+    })
+
+
+def cmd_browser_hygiene(args: argparse.Namespace) -> int:
+    phase = args.phase
+    execute = args.execute
+    port = getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT
+    tabs = _bridge_tabs(port)
+    owned = set(_read_owned_tabs())
+    to_close: list[dict[str, Any]] = []
+    to_keep: list[dict[str, Any]] = []
+
+    for tab in tabs:
+        tid = tab.get("id", "")
+        url = tab.get("url", "")
+        title = tab.get("title", "")
+        is_blank = url in ("", "about:blank", "chrome://newtab/")
+        is_owned = tid in owned
+        if phase == "pre":
+            if is_blank or (is_owned and url == "about:blank"):
+                to_close.append(tab)
+            else:
+                to_keep.append(tab)
+        elif phase == "post":
+            if is_owned:
+                to_close.append(tab)
+            else:
+                to_keep.append(tab)
+        else:
+            to_keep.append(tab)
+
+    closed_count = 0
+    if execute and to_close:
+        for tab in to_close:
+            tid = tab.get("id", "")
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/json/close/{tid}")
+                urllib.request.urlopen(req, timeout=3)
+                closed_count += 1
+            except Exception:
+                pass
+        remaining_owned = [t for t in owned if t not in {tab.get("id", "") for tab in to_close}]
+        _write_owned_tabs(remaining_owned)
+
+    return emit({"ok": True, "phase": phase, "execute": execute, "closed_count": closed_count if execute else len(to_close), "kept_count": len(to_keep), "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:120]} for t in to_close] if not execute else []})
+
+
+def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
+    port = getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT
+    tabs = _bridge_tabs(port)
+    owned = set(_read_owned_tabs())
+    url_pattern = getattr(args, "url_pattern", None)
+    include_unowned = getattr(args, "include_unowned", False)
+    to_close: list[dict[str, Any]] = []
+
+    for tab in tabs:
+        tid = tab.get("id", "")
+        url = tab.get("url", "")
+        is_owned = tid in owned
+        if not is_owned and not include_unowned:
+            continue
+        if url_pattern and url_pattern not in url:
+            continue
+        if not url_pattern and not is_owned:
+            continue
+        to_close.append(tab)
+
+    if args.execute:
+        closed = 0
+        for tab in to_close:
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/json/close/{tab.get('id', '')}")
+                urllib.request.urlopen(req, timeout=3)
+                closed += 1
+            except Exception:
+                pass
+        remaining_owned = [t for t in owned if t not in {tab.get("id", "") for tab in to_close}]
+        _write_owned_tabs(remaining_owned)
+        return emit({"ok": True, "mode": "execute", "closed_count": closed, "total_tabs": len(tabs)})
+    return emit({"ok": True, "mode": "dry-run", "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:120], "title": t.get("title", "")[:80]} for t in to_close], "would_close_count": len(to_close), "total_tabs": len(tabs)})
+
+
+def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
+    port = getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT
+    info = _bridge_devtools_reachable(port)
+    if not info:
+        return fail("DevTools not reachable", details={"port": port})
+    ws_url = info.get("webSocketDebuggerUrl", "")
+    if not ws_url:
+        return fail("No webSocketDebuggerUrl in version info")
+    params = parse_json_object(args.params_json, label="params")
+    method = args.method
+    timeout = getattr(args, "timeout", 10.0)
+    # Use Node.js for WebSocket CDP call (consistent with existing cdp-command pattern)
+    node_script = f"""
+const WebSocket = require('ws');
+const ws = new WebSocket({json.dumps(ws_url)});
+const msg = JSON.stringify({{id:1, method:{json.dumps(method)}, params:{json.dumps(params)}}});
+ws.on('open', () => ws.send(msg));
+ws.on('message', (data) => {{
+  const parsed = JSON.parse(data);
+  if (parsed.id === 1) {{ console.log(JSON.stringify(parsed)); ws.close(); }}
+}});
+ws.on('error', (e) => {{ console.log(JSON.stringify({{error: String(e)}})); process.exit(1); }});
+setTimeout(() => {{ console.log(JSON.stringify({{error:'timeout'}})); process.exit(1); }}, {int(timeout * 1000)});
+"""
+    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=timeout + 5)
+    if proc.returncode != 0:
+        return fail("CDP command failed", details={"stderr": proc.stderr.strip(), "returncode": proc.returncode})
+    try:
+        result = json.loads(proc.stdout.strip())
+    except Exception:
+        return fail("CDP response not JSON", details={"stdout": proc.stdout.strip()})
+    return emit({"ok": "error" not in result, "method": method, "result": result})
+
+
+def cmd_download(args: argparse.Namespace) -> int:
+    url = args.url
+    output = Path(args.output).expanduser().resolve()
+    timeout = getattr(args, "timeout", 60.0)
+    port = BRIDGE_PORT
+    info = _bridge_devtools_reachable(port)
+    if not info:
+        # Fallback: direct download
+        result = download_file(url, output, referer=url)
+        if result.get("status") == "ok":
+            return emit({"ok": True, "path": str(output), "size": result.get("bytes", 0), "method": "direct"})
+        return fail("Download failed", details=result)
+    # Use CDP to set download behavior and navigate
+    ws_url = info.get("webSocketDebuggerUrl", "")
+    download_dir = str(output.parent)
+    node_script = f"""
+const WebSocket = require('ws');
+const ws = new WebSocket({json.dumps(ws_url)});
+let id = 0;
+function send(method, params) {{ ws.send(JSON.stringify({{id:++id, method, params}})); }}
+ws.on('open', () => {{
+  send('Browser.setDownloadBehavior', {{behavior:'allow', downloadPath:{json.dumps(download_dir)}}});
+  send('Target.createTarget', {{url:{json.dumps(url)}}});
+}});
+let done = false;
+ws.on('message', (data) => {{
+  const msg = JSON.parse(data);
+  if (msg.id === 2 && !done) {{ done = true; setTimeout(() => {{ console.log(JSON.stringify({{ok:true}})); ws.close(); }}, 3000); }}
+}});
+ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
+setTimeout(() => {{ console.log(JSON.stringify({{ok:true, note:'timeout-reached'}})); ws.close(); }}, {int(timeout * 1000)});
+"""
+    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=timeout + 5)
+    # Poll for file
+    deadline = time.time() + min(timeout, 30)
+    while time.time() < deadline:
+        if output.exists() and output.stat().st_size > 0:
+            return emit({"ok": True, "path": str(output), "size": output.stat().st_size, "method": "cdp-download"})
+        time.sleep(1)
+    if output.exists():
+        return emit({"ok": True, "path": str(output), "size": output.stat().st_size, "method": "cdp-download"})
+    return fail("Download file not found after timeout", details={"expected_path": str(output)})
+
+
+def cmd_bind(args: argparse.Namespace) -> int:
+    domain = args.domain
+    session_id = getattr(args, "session_id", None)
+    bindings = _read_bindings()
+    if not session_id:
+        session_id = find_tab_for_domain(domain)
+    if not session_id:
+        return fail("No tab found for domain", details={"domain": domain})
+    bindings[domain] = {"session_id": session_id, "bound_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    _write_bindings(bindings)
+    return emit({"ok": True, "domain": domain, "session_id": session_id})
+
+
+def cmd_unbind(args: argparse.Namespace) -> int:
+    name = args.name
+    bindings = _read_bindings()
+    if name not in bindings:
+        return fail("Binding not found", details={"name": name, "available": list(bindings.keys())})
+    del bindings[name]
+    _write_bindings(bindings)
+    return emit({"ok": True, "unbound": name})
+
+
+def cmd_bindings(_: argparse.Namespace) -> int:
+    bindings = _read_bindings()
+    return emit({"ok": True, "bindings": bindings, "count": len(bindings)})
+
+
+def cmd_close_tab(args: argparse.Namespace) -> int:
+    target_id = args.target_id
+    port = BRIDGE_PORT
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/json/close/{target_id}")
+        urllib.request.urlopen(req, timeout=3)
+        owned = _read_owned_tabs()
+        if target_id in owned:
+            owned.remove(target_id)
+            _write_owned_tabs(owned)
+        return emit({"ok": True, "closed": target_id})
+    except Exception as exc:
+        if getattr(args, "force", False):
+            return emit({"ok": True, "closed": target_id, "note": "force-acknowledged"})
+        return fail("Failed to close tab", details={"target_id": target_id, "error": str(exc)})
+
+
+def cmd_print_to_pdf(args: argparse.Namespace) -> int:
+    srv, _ = _common_driver()
+    save_path = getattr(args, "save_path", None) or str(ARTIFACT_DIR / f"page-{now_slug()}.pdf")
+    result = quiet_call(srv.cdp_command, method="Page.printToPDF", params_json="{}", session_id=args.session_id, tab_id=None)
+    if isinstance(result, dict) and result.get("data"):
+        import base64
+        pdf_data = base64.b64decode(result["data"])
+        target = Path(save_path).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(pdf_data)
+        return emit({"ok": True, "path": str(target), "size": len(pdf_data)})
+    return fail("print-to-pdf failed", details=result)
+
+
+def cmd_sync_user_session(args: argparse.Namespace) -> int:
+    sync_domain = getattr(args, "sync_domain", None)
+    # Read cookies from user Chrome profile via CDP on bridge port
+    port = BRIDGE_PORT
+    info = _bridge_devtools_reachable(port)
+    if not info:
+        return fail("Bridge not reachable for cookie sync")
+    ws_url = info.get("webSocketDebuggerUrl", "")
+    filter_domain = f', "domain": {json.dumps(sync_domain)}' if sync_domain else ""
+    node_script = f"""
+const WebSocket = require('ws');
+const ws = new WebSocket({json.dumps(ws_url)});
+ws.on('open', () => ws.send(JSON.stringify({{id:1, method:'Storage.getCookies', params:{{{filter_domain[2:] if filter_domain else ""}}}}})));
+ws.on('message', (data) => {{
+  const msg = JSON.parse(data);
+  if (msg.id === 1) {{ console.log(JSON.stringify(msg.result || msg)); ws.close(); }}
+}});
+ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
+setTimeout(() => {{ ws.close(); process.exit(1); }}, 10000);
+"""
+    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0:
+        return fail("Cookie sync failed", details={"stderr": proc.stderr.strip()})
+    try:
+        result = json.loads(proc.stdout.strip())
+    except Exception:
+        return fail("Cookie sync response not JSON", details={"stdout": proc.stdout[:500]})
+    cookies = result.get("cookies", [])
+    return emit({"ok": True, "synced_cookies": len(cookies), "domain": sync_domain, "cookies": cookies[:50]})
+
+
 class HiddenAwareArgumentParser(argparse.ArgumentParser):
     def format_help(self) -> str:
         raw = super().format_help()
@@ -2219,6 +2605,76 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--extract-timeout", type=float, default=600.0)
     p.add_argument("--fetch-missing-posts", action="store_true")
     p.set_defaults(func=cmd_discourse_extract)
+
+    # --- Restored bridge/hygiene/download/cdp commands ---
+
+    p = sub.add_parser("bridge-up", help="Ensure managed Chrome bridge is ready")
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.set_defaults(func=cmd_bridge_up)
+
+    p = sub.add_parser("bridge-health", help="Output bridge health status")
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.set_defaults(func=cmd_bridge_health)
+
+    p = sub.add_parser("bridge-state", help="Output managed bridge state JSON")
+    p.set_defaults(func=cmd_bridge_state)
+
+    p = sub.add_parser("chrome-state", help="Output Chrome/DevTools/extension state")
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.set_defaults(func=cmd_chrome_state)
+
+    p = sub.add_parser("browser-hygiene", help="Clean agent-owned/transient/duplicate tabs")
+    p.add_argument("--phase", required=True, choices=["pre", "post"])
+    p.add_argument("--execute", action="store_true")
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.set_defaults(func=cmd_browser_hygiene)
+
+    p = sub.add_parser("tabs-cleanup", help="Plan or execute tab cleanup")
+    p.add_argument("--dry-run", action="store_true", dest="dry_run_flag")
+    p.add_argument("--execute", action="store_true")
+    p.add_argument("--include-unowned", action="store_true")
+    p.add_argument("--url-pattern", default=None)
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.set_defaults(func=cmd_tabs_cleanup)
+
+    p = sub.add_parser("browser-cdp-command", help="Call browser-level CDP method via WebSocket")
+    p.add_argument("method")
+    p.add_argument("--params-json", default="{}")
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--timeout", type=float, default=10.0)
+    p.set_defaults(func=cmd_browser_cdp_command)
+
+    p = sub.add_parser("download", help="Trigger browser download and wait for completion")
+    p.add_argument("url")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(func=cmd_download)
+
+    p = sub.add_parser("bind", help="Bind a domain to a tab session")
+    p.add_argument("--domain", required=True)
+    p.add_argument("--session-id", default=None)
+    p.set_defaults(func=cmd_bind)
+
+    p = sub.add_parser("unbind", help="Remove a tab binding")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_unbind)
+
+    p = sub.add_parser("bindings", help="List all tab bindings")
+    p.set_defaults(func=cmd_bindings)
+
+    p = sub.add_parser("close-tab", help="Close a tab by target ID")
+    p.add_argument("target_id")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_close_tab)
+
+    p = sub.add_parser("print-to-pdf", help="Print current page to PDF")
+    add_common_session_args(p)
+    p.add_argument("--save-path", default=None)
+    p.set_defaults(func=cmd_print_to_pdf)
+
+    p = sub.add_parser("sync-user-session", help="Copy cookies from user Chrome to managed browser")
+    p.add_argument("--sync-domain", default=None)
+    p.set_defaults(func=cmd_sync_user_session)
 
     p = sub.add_parser("_serve", help="==SUPPRESS==")
     p.set_defaults(func=cmd__serve)

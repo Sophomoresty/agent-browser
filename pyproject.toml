@@ -12,4 +12,4 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["agent_browser", "agent_browser.commands"]
+packages = ["agent_browser", "agent_browser.commands", "agent_browser.runtime"]

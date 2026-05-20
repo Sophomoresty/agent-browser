@@ -477,7 +477,7 @@ async function(args) { return {title: args.title || args._input}; }
     tests.append({"name": "jq_available", "passed": bool(shutil.which("jq"))})
     tests.append({"name": "snapshot_script_marker", "passed": "__agentBrowserRefMap" in snapshot_script(True)})
     tests.append({"name": "instrumentation_script_marker", "passed": "__agentBrowserInstrumentation" in instrumentation_script()})
-    tests.append({"name": "global_entrypoint_path", "passed": str(Path(SELF)) == "/home/sophomores/.local/bin/agent-browser-cli"})
+    tests.append({"name": "global_entrypoint_path", "passed": str(Path(SELF)) == str(Path.home() / ".local/bin/agent-browser-cli")})
     passed = [item for item in tests if item["passed"]]
     failed = [item for item in tests if not item["passed"]]
     return {"status": "success" if not failed else "failed", "passed": len(passed), "failed": len(failed), "tests": tests, **site_dirs()}
@@ -649,9 +649,9 @@ def cmd_audit(args: argparse.Namespace) -> int:
     add("site_adapter_validation", not invalid, {"count": len(sites), "invalid": len(invalid), "invalid_names": [report.get("name") for report in invalid[:20]]})
     readme = SOURCE_REPO / "README.md"
     add("readme_documents_cli_only", readme.exists() and "不启用 MCP" in readme.read_text(encoding="utf-8", errors="replace"), str(readme))
-    skill = Path("/home/sophomores/.codex/skills/agent-browser/SKILL.md")
+    skill = Path.home() / ".codex/skills/agent-browser/SKILL.md"
     add("companion_skill_exists", skill.exists(), str(skill))
-    memory = Path("/home/sophomores/.codex/memory/runbooks/agent-browser-cli-bb-browser-absorption-baseline.md")
+    memory = Path.home() / ".codex/memory/runbooks/agent-browser-cli-bb-browser-absorption-baseline.md"
     add("canonical_memory_exists", memory.exists(), str(memory))
     if not args.offline:
         try:

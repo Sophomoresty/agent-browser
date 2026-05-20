@@ -268,6 +268,22 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
     return emit(make(True, "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data=data), compact=args.compact)
 
 
+def cmd_list_tabs(args: argparse.Namespace) -> int:
+    tabs = cdp.tabs(getattr(args, "port", BRIDGE_PORT))
+    compact_tabs = [{"id": tab.get("id"), "type": tab.get("type"), "title": tab.get("title"), "url": tab.get("url"), "attached": tab.get("attached")} for tab in tabs[:100]]
+    return emit(make(True, "list-tabs", "tabs listed", data={"count": len(tabs), "tabs": compact_tabs}), compact=args.compact)
+
+def cmd_open_tab(args: argparse.Namespace) -> int:
+    result = cdp.new_tab(getattr(args, "port", BRIDGE_PORT), getattr(args, "url", "about:blank"))
+    tab = result.get("tab") if isinstance(result, dict) else None
+    if result.get("ok") and isinstance(tab, dict) and tab.get("id"):
+        add_owned_tabs([tab["id"]])
+    return emit(make(bool(result.get("ok")), "open-new-tab", "tab opened" if result.get("ok") else "tab open failed", data=result, failure=None if result.get("ok") else {"error_class": "tab_open_failed", "symptoms": [result.get("error", "")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)
+
+def cmd_close_tab(args: argparse.Namespace) -> int:
+    ok = cdp.close_tab(getattr(args, "port", BRIDGE_PORT), getattr(args, "target_id", ""))
+    return emit(make(ok, "close-tab", "tab closed" if ok else "tab close failed", data={"targetId": getattr(args, "target_id", "")}, failure=None if ok else {"error_class": "tab_no_match", "symptoms": [getattr(args, "target_id", "")], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+
 def cmd_cookie_sync(args: argparse.Namespace) -> int:
     source = "sqlite"
     rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit) if args.source in {"auto", "live"} else {"ok": False}
@@ -435,7 +451,7 @@ def cmd_wait_page(args: argparse.Namespace) -> int:
 def cmd_act(args: argparse.Namespace) -> int:
     refs_state = read_refs()
     ref = getattr(args, "ref", None)
-    action = getattr(args, "action", None) or getattr(args, "legacy_action", None)
+    action = getattr(args, "action", None) or getattr(args, "positional_action", None)
     target_id = refs_state.get("targetId")
     refs = refs_state.get("refs") if isinstance(refs_state.get("refs"), list) else []
     if not action or not ref or not target_id:

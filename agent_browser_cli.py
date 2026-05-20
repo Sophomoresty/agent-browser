@@ -11,8 +11,18 @@ def _load_namespace() -> dict[str, object]:
     if _NAMESPACE is not None:
         return _NAMESPACE
     root = Path(__file__).resolve().parent
-    parts = sorted((root / "vendor" / "legacy_ab_parts").glob("part_*.py"))
-    ns: dict[str, object] = {"__name__": "agent_browser_legacy_split", "__file__": str(Path(__file__).resolve()), "__package__": ""}
+    runtime_root = root / "agent_browser" / "runtime"
+    module_order = (
+        "runtime_site_core.py",
+        "instrumentation_daemon_site.py",
+        "page_bridge_commands.py",
+        "tasks_parser_entrypoint.py",
+    )
+    parts = [runtime_root / name for name in module_order]
+    missing = [str(part) for part in parts if not part.exists()]
+    if missing:
+        raise RuntimeError(f"missing agent-browser runtime modules: {missing}")
+    ns: dict[str, object] = {"__name__": "agent_browser_runtime", "__file__": str(Path(__file__).resolve()), "__package__": ""}
     for part in parts:
         exec(compile(part.read_text(encoding="utf-8"), str(part), "exec"), ns)
     _NAMESPACE = ns

@@ -1,5 +1,3 @@
-#!/home/sophomores/.local/opt/agent-browser-mcp-venv/bin/python
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,9 @@ from typing import Any
 
 TOOL_NAME = "agent-browser-cli"
 
-STATE_DIR = Path("/home/sophomores/.local/share/agent-browser-cli")
+HOME = Path.home()
+
+STATE_DIR = Path(os.environ.get("AGENT_BROWSER_STATE_DIR", str(HOME / ".local/share/agent-browser-cli")))
 
 PID_FILE = STATE_DIR / "daemon.pid"
 
@@ -50,13 +50,13 @@ BINDINGS_FILE = STATE_DIR / "bindings.json"
 
 OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 
-ARTIFACT_DIR = Path("/home/sophomores/.local/share/codex-cli-artifacts/agent-browser")
+ARTIFACT_DIR = Path(os.environ.get("AGENT_BROWSER_ARTIFACT_DIR", str(HOME / ".local/share/codex-cli-artifacts/agent-browser")))
 
-BRIDGE_PORT = 19222
+BRIDGE_PORT = int(os.environ.get("AGENT_BROWSER_BRIDGE_PORT", "19222"))
 
-SOURCE_REPO = Path("/home/sophomores/code/clis/agent-browser-cli")
+SOURCE_REPO = Path(os.environ.get("AGENT_BROWSER_SOURCE_REPO", str(HOME / "code/clis/agent-browser-cli")))
 
-MCP_SOURCE_ROOT = Path("/home/sophomores/.local/opt/agent-browser-mcp-src/src")
+MCP_SOURCE_ROOT = Path(os.environ.get("AGENT_BROWSER_MCP_SOURCE_ROOT", str(HOME / ".local/opt/agent-browser-mcp-src/src")))
 
 LOCAL_SITES_DIR = STATE_DIR / "sites"
 
@@ -66,13 +66,13 @@ COMMUNITY_SITES_REPO = "https://github.com/epiral/bb-sites.git"
 
 DEFAULT_HOST = "127.0.0.1"
 
-DEFAULT_WS_PORT = 18765
+DEFAULT_WS_PORT = int(os.environ.get("AGENT_BROWSER_WS_PORT", "18765"))
 
-DEFAULT_HTTP_PORT = DEFAULT_WS_PORT + 1
+DEFAULT_HTTP_PORT = int(os.environ.get("AGENT_BROWSER_HTTP_PORT", str(DEFAULT_WS_PORT + 1)))
 
-PYTHON = "/home/sophomores/.local/opt/agent-browser-mcp-venv/bin/python"
+PYTHON = os.environ.get("AGENT_BROWSER_PYTHON", str(HOME / ".local/opt/agent-browser-mcp-venv/bin/python"))
 
-SELF = "/home/sophomores/.local/bin/agent-browser-cli"
+SELF = os.environ.get("AGENT_BROWSER_SELF", str(HOME / ".local/bin/agent-browser-cli"))
 
 GLOBAL_JQ: str | None = None
 
@@ -208,7 +208,7 @@ def extract_global_flags(argv: list[str]) -> list[str]:
     idx = 1
     while idx < len(argv):
         arg = argv[idx]
-        if arg == "--json":
+        if arg in {"--json", "--compact"}:
             idx += 1
             continue
         if arg == "--jq":

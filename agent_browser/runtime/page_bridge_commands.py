@@ -567,13 +567,35 @@ def _write_owned_tabs(tabs: list[str]) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     OWNERSHIP_FILE.write_text(json.dumps(tabs, ensure_ascii=False) + "\n", encoding="utf-8")
 
-MANAGED_CHROME_BINARY = "/mnt/c/Users/Sophomores/AppData/Local/agent-browser-cli/chrome-for-testing/148.0.7778.97/chrome-win64/chrome.exe"
+def _infer_windows_home_path() -> Path:
+    explicit = os.environ.get("AGENT_BROWSER_WINDOWS_HOME")
+    if explicit:
+        return Path(explicit)
+    users_root = Path("/mnt/c/Users")
+    preferred = [os.environ.get("AGENT_BROWSER_WINDOWS_USER"), os.environ.get("USERNAME"), os.environ.get("USER"), Path.home().name]
+    if users_root.is_dir():
+        entries = [p for p in users_root.iterdir() if p.is_dir()]
+        for name in preferred:
+            if not name:
+                continue
+            for entry in entries:
+                if entry.name.lower() == str(name).lower():
+                    return entry
+    return users_root / Path.home().name
 
-MANAGED_CHROME_PROFILE = "/mnt/c/Users/Sophomores/AppData/Local/CodexChrome"
+def _latest_chrome_binary(root: Path) -> str:
+    candidates = sorted(root.glob("*/chrome-win64/chrome.exe"), reverse=True) if root.exists() else []
+    return str(candidates[0]) if candidates else str(root / "chrome.exe")
 
-MANAGED_CHROME_EXTENSION = "/home/sophomores/.local/share/agent-browser-cli/managed-extension"
+_WINDOWS_HOME = _infer_windows_home_path()
+_MANAGED_CHROME_ROOT = Path(os.environ.get("AGENT_BROWSER_CHROME_BINARY_ROOT", str(_WINDOWS_HOME / "AppData/Local/agent-browser-cli/chrome-for-testing")))
+MANAGED_CHROME_BINARY = os.environ.get("AGENT_BROWSER_CHROME_BINARY", _latest_chrome_binary(_MANAGED_CHROME_ROOT))
 
-MANAGED_CHROME_PORT = 19221
+MANAGED_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_CHROME_PROFILE", str(_WINDOWS_HOME / "AppData/Local/CodexChrome"))
+
+MANAGED_CHROME_EXTENSION = os.environ.get("AGENT_BROWSER_EXTENSION_DIR", str(Path.home() / ".local/share/agent-browser-cli/managed-extension"))
+
+MANAGED_CHROME_PORT = int(os.environ.get("AGENT_BROWSER_CHROME_PORT", "19221"))
 
 def _find_chrome_binary() -> str | None:
     state = _read_bridge_state()

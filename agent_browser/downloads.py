@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import time
 import urllib.request
+import base64
+from urllib.parse import unquote_to_bytes
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,11 @@ def wait_stable(path: Path, timeout: float = 60.0) -> bool:
 def direct_download(url: str, output: Path) -> dict[str, Any]:
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
+        if url.startswith("data:"):
+            header, _, payload = url.partition(",")
+            raw = base64.b64decode(payload) if ";base64" in header else unquote_to_bytes(payload)
+            output.write_bytes(raw)
+            return {"ok": True, "path": str(output), "size": output.stat().st_size, "method": "direct-data-url"}
         req = urllib.request.Request(url, headers={"User-Agent": "agent-browser-cli/0.4"})
         with urllib.request.urlopen(req, timeout=60) as resp:
             output.write_bytes(resp.read())
@@ -39,6 +46,8 @@ def direct_download(url: str, output: Path) -> dict[str, Any]:
 
 
 def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0) -> dict[str, Any]:
+    if url.startswith("data:"):
+        return direct_download(url, output)
     info = cdp.version(port)
     if not info or not info.get("webSocketDebuggerUrl"):
         return direct_download(url, output)

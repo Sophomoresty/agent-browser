@@ -11,7 +11,10 @@ from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from . import cdp
 from .config import USER_CHROME_COOKIES, WINDOWS_HOME
+
+CHROME_EPOCH_DELTA = 11644473600
 
 
 def _domain_clause(domain: str | None) -> tuple[str, tuple[Any, ...]]:
@@ -106,3 +109,41 @@ def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, inclu
     finally:
         tmp_path.unlink(missing_ok=True)
     return {"ok": True, "domain": domain, "source": str(source), "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": bool(master_key) if include_values else None}
+
+
+def _chrome_expires_to_unix(value: int | float | None) -> float | None:
+    if not value or value <= 0:
+        return None
+    return float(value) / 1_000_000 - CHROME_EPOCH_DELTA
+
+
+def rows_to_cdp_cookies(rows: list[dict[str, Any]], *, limit: int = 300) -> list[dict[str, Any]]:
+    cookies: list[dict[str, Any]] = []
+    for row in rows:
+        value = row.get("value")
+        if value is None:
+            continue
+        item: dict[str, Any] = {
+            "name": row.get("name") or "",
+            "value": value,
+            "domain": row.get("host_key") or "",
+            "path": row.get("path") or "/",
+            "secure": bool(row.get("secure")),
+            "httpOnly": bool(row.get("httpOnly")),
+        }
+        expires = _chrome_expires_to_unix(row.get("expires_utc"))
+        if expires is not None:
+            item["expires"] = expires
+        cookies.append(item)
+        if len(cookies) >= limit:
+            break
+    return cookies
+
+
+def write_cdp_cookies(cookies: list[dict[str, Any]], *, ws_url: str, timeout: float = 15.0) -> dict[str, Any]:
+    if not cookies:
+        return {"ok": False, "error": "no_decryptable_cookies"}
+    result = cdp.node_cdp_call(ws_url, "Storage.setCookies", {"cookies": cookies}, timeout=timeout)
+    if not result.get("ok"):
+        return {"ok": False, "error": "Storage.setCookies failed", "details": result, "attempted": len(cookies)}
+    return {"ok": True, "set": len(cookies), "response": result.get("response", {})}

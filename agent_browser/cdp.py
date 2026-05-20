@@ -41,10 +41,11 @@ def node_cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None
 const WebSocket = require('ws');
 const ws = new WebSocket({json.dumps(ws_url)});
 const msg = JSON.stringify({{id:1, method:{json.dumps(method)}, params:{json.dumps(params or {})}}});
+let done = false;
 ws.on('open', () => ws.send(msg));
-ws.on('message', (data) => {{ const parsed = JSON.parse(data); if (parsed.id === 1) {{ console.log(JSON.stringify(parsed)); ws.close(); }} }});
+ws.on('message', (data) => {{ const parsed = JSON.parse(data); if (parsed.id === 1) {{ done = true; console.log(JSON.stringify(parsed)); ws.close(); setTimeout(() => process.exit(0), 20); }} }});
 ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
-setTimeout(() => {{ console.log(JSON.stringify({{error:'timeout'}})); process.exit(1); }}, {int(timeout * 1000)});
+setTimeout(() => {{ if (!done) {{ console.log(JSON.stringify({{error:'timeout'}})); process.exit(1); }} }}, {int(timeout * 1000)});
 """
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=timeout + 5)
     if proc.returncode != 0:

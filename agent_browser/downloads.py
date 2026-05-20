@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 import urllib.request
 import base64
+import hashlib
 from urllib.parse import unquote_to_bytes
 from pathlib import Path
 from typing import Any
@@ -36,21 +37,35 @@ def direct_download(url: str, output: Path) -> dict[str, Any]:
             header, _, payload = url.partition(",")
             raw = base64.b64decode(payload) if ";base64" in header else unquote_to_bytes(payload)
             output.write_bytes(raw)
-            return {"ok": True, "path": str(output), "size": output.stat().st_size, "method": "direct-data-url"}
+            return _landed(output, "direct-data-url")
         req = urllib.request.Request(url, headers={"User-Agent": "agent-browser-cli/0.4"})
         with urllib.request.urlopen(req, timeout=60) as resp:
             output.write_bytes(resp.read())
-        return {"ok": True, "path": str(output), "size": output.stat().st_size, "method": "direct"}
+        return _landed(output, "direct")
     except Exception as exc:
         return {"ok": False, "error": str(exc), "path": str(output)}
 
 
-def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0) -> dict[str, Any]:
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _landed(path: Path, method: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": True, "path": str(path), "size": path.stat().st_size, "sha256": file_sha256(path), "method": method, **extra}
+
+
+def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0, allow_direct: bool = False) -> dict[str, Any]:
     if url.startswith("data:"):
         return direct_download(url, output)
     info = cdp.version(port)
     if not info or not info.get("webSocketDebuggerUrl"):
-        return direct_download(url, output)
+        if allow_direct:
+            return direct_download(url, output)
+        return {"ok": False, "error": "bridge_not_ready", "expected_path": str(output), "recovery": "agent-browser-cli bridge-up --compact"}
     output.parent.mkdir(parents=True, exist_ok=True)
     res = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(output.parent)}, timeout=10)
     if not res.get("ok"):
@@ -58,13 +73,13 @@ def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout
     cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.createTarget", {"url": url}, timeout=10)
     ok = wait_stable(output, timeout=timeout)
     if ok:
-        return {"ok": True, "path": str(output), "size": output.stat().st_size, "method": "cdp"}
+        return _landed(output, "cdp")
     candidates = sorted(output.parent.glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
     for candidate in candidates[:5]:
         if candidate.is_file() and not candidate.name.endswith(".crdownload") and wait_stable(candidate, timeout=2):
             if candidate != output and not output.exists():
                 candidate.rename(output)
-            return {"ok": True, "path": str(output), "size": output.stat().st_size, "method": "cdp", "landed_as": candidate.name}
+            return _landed(output, "cdp", landed_as=candidate.name)
     return {"ok": False, "error": "download_not_landed", "expected_path": str(output)}
 
 

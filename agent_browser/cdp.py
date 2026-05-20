@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -28,12 +29,34 @@ def tabs(port: int) -> list[dict[str, Any]]:
         return []
 
 
+def new_tab(port: int, url: str = "about:blank") -> dict[str, Any]:
+    quoted = urllib.parse.quote(url, safe="")
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/json/new?{quoted}", method="PUT")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read())
+            return {"ok": True, "tab": data}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def close_tab(port: int, target_id: str) -> bool:
     try:
         urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/json/close/{target_id}"), timeout=3)
         return True
     except Exception:
         return False
+
+
+def tab_cdp_call(port: int, target_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
+    tab = next((t for t in tabs(port) if t.get("id") == target_id), None)
+    if not tab or not tab.get("webSocketDebuggerUrl"):
+        return {"ok": False, "error": "tab_not_found", "targetId": target_id}
+    return node_cdp_call(tab["webSocketDebuggerUrl"], method, params or {}, timeout=timeout)
+
+
+def eval_tab(port: int, target_id: str, expression: str, *, timeout: float = 10.0, await_promise: bool = True) -> dict[str, Any]:
+    return tab_cdp_call(port, target_id, "Runtime.evaluate", {"expression": expression, "awaitPromise": await_promise, "returnByValue": True}, timeout=timeout)
 
 
 def node_cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:

@@ -36,6 +36,7 @@ EXTENSION_DIR = Path(os.environ.get("AGENT_BROWSER_EXTENSION_DIR", str(STATE_DIR
 BRIDGE_STATE_FILE = STATE_DIR / "bridge-state.json"
 OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 BINDINGS_FILE = STATE_DIR / "bindings.json"
+REFS_FILE = STATE_DIR / "observe-refs.json"
 CDP_HTTP_PID_FILE = STATE_DIR / "cdp-http.pid"
 CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
 LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))

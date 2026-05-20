@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .config import BINDINGS_FILE, BRIDGE_STATE_FILE, OWNERSHIP_FILE, STATE_DIR
+from .config import BINDINGS_FILE, BRIDGE_STATE_FILE, OWNERSHIP_FILE, REFS_FILE, STATE_DIR
 
 
 def read_json(path, default):
@@ -34,9 +34,23 @@ def write_owned_tabs(value: list[str]) -> None:
     write_json(OWNERSHIP_FILE, value)
 
 
+def add_owned_tabs(values: list[str]) -> None:
+    current = read_owned_tabs()
+    merged = list(dict.fromkeys([*current, *[v for v in values if v]]))
+    write_owned_tabs(merged)
+
+
 def read_bindings() -> dict[str, Any]:
     return read_json(BINDINGS_FILE, {})
 
 
 def write_bindings(value: dict[str, Any]) -> None:
     write_json(BINDINGS_FILE, value)
+
+
+def read_refs() -> dict[str, Any]:
+    return read_json(REFS_FILE, {})
+
+
+def write_refs(value: dict[str, Any]) -> None:
+    write_json(REFS_FILE, value)

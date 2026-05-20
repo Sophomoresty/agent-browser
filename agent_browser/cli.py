@@ -53,18 +53,19 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("cookie-sync", "sync-user-session"):
         p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)
 
-    p = sub.add_parser("download"); p.add_argument("url"); p.add_argument("-o", "--output"); p.add_argument("--filename"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=60.0); p.set_defaults(func=core.cmd_download)
+    p = sub.add_parser("download"); p.add_argument("url"); p.add_argument("-o", "--output"); p.add_argument("--filename"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=60.0); p.add_argument("--allow-direct", action="store_true"); p.set_defaults(func=core.cmd_download)
 
     p = sub.add_parser("task")
     task_sub = p.add_subparsers(dest="task_command", required=True)
-    td = task_sub.add_parser("download"); td.add_argument("url"); td.add_argument("--out-dir", required=True); td.add_argument("--filename", default="download.bin"); td.add_argument("-o", "--output"); td.add_argument("--port", type=int, default=BRIDGE_PORT); td.add_argument("--timeout", type=float, default=60.0); td.set_defaults(func=core.cmd_task)
-    for name in ("open-observe", "extract"):
-        tp = task_sub.add_parser(name); tp.add_argument("url", nargs="?"); tp.set_defaults(func=core.cmd_task)
+    td = task_sub.add_parser("download"); td.add_argument("url"); td.add_argument("--out-dir", required=True); td.add_argument("--filename", default="download.bin"); td.add_argument("-o", "--output"); td.add_argument("--port", type=int, default=BRIDGE_PORT); td.add_argument("--timeout", type=float, default=60.0); td.add_argument("--allow-direct", action="store_true"); td.set_defaults(func=core.cmd_task)
+    tp = task_sub.add_parser("open-observe"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
+    tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.set_defaults(func=core.cmd_task)
 
-    p = sub.add_parser("observe"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=20); p.set_defaults(func=core.cmd_observe)
-    p = sub.add_parser("act"); p.add_argument("action", nargs="?"); p.set_defaults(func=core.cmd_act)
-    for name in ("open-and-scan", "page-fetch", "wait-page"):
-        p = sub.add_parser(name); p.add_argument("url", nargs="?"); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("legacy_action", nargs="?"); p.set_defaults(func=core.cmd_act)
+    p = sub.add_parser("open-and-scan"); p.add_argument("url"); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("page-fetch"); p.add_argument("fetch_url"); p.add_argument("--url", dest="page_url", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=20.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("wait-page"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--until", choices=["load", "selector", "text", "network-idle"], default="load"); p.add_argument("--value", default=None); p.add_argument("--timeout", type=float, default=20.0); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_wait_page)
     p = sub.add_parser("live")
     live_sub = p.add_subparsers(dest="live_command", required=True)
     lp = live_sub.add_parser("start"); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)

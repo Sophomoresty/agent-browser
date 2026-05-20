@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,101 @@ from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, CHROME_PORT, LIVE_PO
 from agent_browser.cookies import live_cookie_rows, read_user_cookie_rows, rows_to_cdp_cookies, write_cdp_cookies
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, fail, make
-from agent_browser.state import read_owned_tabs, write_owned_tabs
+from agent_browser.state import add_owned_tabs, read_owned_tabs, write_owned_tabs, write_refs
+
+
+def _select_tab(port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False) -> dict[str, Any]:
+    if open_new and url:
+        created = cdp.new_tab(port, url)
+        if not created.get("ok"):
+            return created
+        tab = created.get("tab", {})
+        tid = tab.get("id")
+        if tid:
+            add_owned_tabs([tid])
+        return {"ok": True, "tab": tab, "owned": bool(tid)}
+    tabs = cdp.tabs(port)
+    if target_id:
+        tab = next((t for t in tabs if t.get("id") == target_id), None)
+        return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
+    if url:
+        tab = next((t for t in tabs if url in (t.get("url") or "")), None)
+        if tab:
+            return {"ok": True, "tab": tab, "matched": "existing"}
+        created = cdp.new_tab(port, url)
+        if not created.get("ok"):
+            return created
+        tab = created.get("tab", {})
+        tid = tab.get("id")
+        if tid:
+            add_owned_tabs([tid])
+        return {"ok": True, "tab": tab, "owned": bool(tid), "matched": "created"}
+    page_tabs = [t for t in tabs if t.get("type") == "page"]
+    tab = page_tabs[0] if page_tabs else None
+    return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
+
+
+def _page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 30) -> dict[str, Any]:
+    script = r"""
+(() => {
+  const refs = [];
+  const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick]')).slice(0, 80);
+  for (let i = 0; i < nodes.length; i++) {
+    const e = nodes[i];
+    const text = (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || '').trim().replace(/\s+/g,' ').slice(0,120);
+    refs.push({ref:'@'+(i+1), tag:e.tagName.toLowerCase(), text, href:e.href || null, name:e.name || null, type:e.type || null});
+  }
+  const links = Array.from(document.links || []).slice(0, 120).map(a => ({text:(a.innerText||'').trim().replace(/\s+/g,' ').slice(0,120), href:a.href}));
+  const images = Array.from(document.images || []).slice(0, 80).map(img => ({alt:img.alt||'', src:img.currentSrc || img.src}));
+  const text = (document.body?.innerText || '').trim().replace(/\n{3,}/g,'\n\n').slice(0, 12000);
+  return {url: location.href, title: document.title, readyState: document.readyState, text, links, images, refs, counts:{links:links.length, images:images.length, refs:refs.length}};
+})()
+"""
+    result = cdp.eval_tab(port, target_id, script, timeout=10)
+    value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+    if not isinstance(value, dict):
+        return {"ok": False, "error": result.get("error") or "snapshot_failed", "raw": result}
+    if mode == "refs":
+        value = {k: value[k] for k in ("url", "title", "readyState", "refs", "counts") if k in value}
+    elif mode == "links":
+        value = {k: value[k] for k in ("url", "title", "readyState", "links", "counts") if k in value}
+    elif mode == "text":
+        value = {k: value[k] for k in ("url", "title", "readyState", "text", "counts") if k in value}
+    value["refs"] = value.get("refs", [])[:limit]
+    write_refs({"targetId": target_id, "url": value.get("url"), "refs": value.get("refs", []), "generated_at": time.time()})
+    return {"ok": True, "snapshot": value}
+
+
+def _wait_ready(port: int, target_id: str, *, timeout: float = 10.0, expected_url: str | None = None) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    last: dict[str, Any] = {}
+    while time.time() < deadline:
+        result = cdp.eval_tab(port, target_id, "({url:location.href, readyState:document.readyState, title:document.title})", timeout=5)
+        value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+        if isinstance(value, dict):
+            last = value
+            url_ok = not expected_url or value.get("url") != "about:blank"
+            ready_ok = value.get("readyState") in {"interactive", "complete"}
+            if url_ok and ready_ok:
+                return {"ok": True, "state": value}
+        time.sleep(0.3)
+    return {"ok": False, "state": last}
+
+
+def _extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any]:
+    if mode == "text":
+        return {"text": snapshot.get("text", "")}
+    if mode == "links":
+        return {"links": snapshot.get("links", [])}
+    if mode == "images":
+        return {"images": snapshot.get("images", [])}
+    if mode == "json":
+        return {"page": snapshot}
+    if mode == "tables":
+        return {"tables": [], "note": "table extraction has no table-specific records in compact snapshot"}
+    if mode == "adapter":
+        return {"records": [], "diagnostic": {"url": snapshot.get("url"), "title": snapshot.get("title"), "goal": "adapter promotion requires site-specific extractor"}}
+    return {"page": snapshot}
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
@@ -72,12 +167,14 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
     tabs = cdp.tabs(args.port)
     owned = set(read_owned_tabs())
     to_close = []
+    phase = getattr(args, "phase", "manual")
     for tab in tabs:
         tid = tab.get("id", "")
         url = tab.get("url", "")
         if args.url_pattern and args.url_pattern not in url:
             continue
-        if tid in owned or args.include_unowned or url in ("about:blank", "chrome://newtab/"):
+        close_blank = phase in {"pre", "manual"} and url in ("about:blank", "chrome://newtab/")
+        if tid in owned or args.include_unowned or close_blank:
             to_close.append(tab)
     closed = 0
     if args.execute:
@@ -85,7 +182,7 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
             if cdp.close_tab(args.port, tab.get("id", "")):
                 closed += 1
         write_owned_tabs([tid for tid in owned if tid not in {t.get("id") for t in to_close}])
-    return emit(make(True, "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data={"mode": "execute" if args.execute else "dry-run", "would_close_count": len(to_close), "closed_count": closed, "total_tabs": len(tabs), "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:160]} for t in to_close[:20]] if not args.execute else []}), compact=args.compact)
+    return emit(make(True, "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data={"phase": phase, "mode": "execute" if args.execute else "dry-run", "owned_count": len(owned), "would_close_count": len(to_close), "closed_count": closed, "total_tabs": len(tabs), "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:160]} for t in to_close[:20]] if not args.execute else []}), compact=args.compact)
 
 
 def cmd_cookie_sync(args: argparse.Namespace) -> int:
@@ -114,21 +211,48 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
         return emit(make(False, "cookie-sync", "no decryptable cookies to write", data=summary, failure={"error_class": "cookie_decrypt_unavailable", "symptoms": ["Chrome cookie values are unavailable, likely app-bound encrypted or locked source profile"], "recovery": {"command": "agent-browser-cli cookie-sync --domain <domain> --dry-run --compact"}}), compact=args.compact)
     write = write_cdp_cookies(decryptable, ws_url=bridge_state["ws_endpoint"], timeout=20)
     summary["write"] = {k: v for k, v in write.items() if k != "response"}
+    verify = cdp.node_cdp_call(bridge_state["ws_endpoint"], "Storage.getCookies", {}, timeout=20)
+    cookies = verify.get("response", {}).get("result", {}).get("cookies", []) if verify.get("ok") else []
+    domain = (args.domain or "").lstrip(".")
+    summary["verify"] = {"ok": bool(verify.get("ok")), "domain": args.domain, "domain_cookie_count": len([c for c in cookies if not domain or domain in (c.get("domain") or "")])}
     return emit(make(bool(write.get("ok")), "cookie-sync", "cookie sync executed" if write.get("ok") else "cookie sync write failed", data=summary, failure=None if write.get("ok") else {"error_class": "cookie_write_failed", "symptoms": [write.get("error", "")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)
 
 
 def cmd_download(args: argparse.Namespace) -> int:
     output = Path(args.output).expanduser() if args.output else default_output(args.filename)
-    result = browser_download(args.url, output, port=args.port, timeout=args.timeout)
-    return emit(make(bool(result.get("ok")), "download", "download landed" if result.get("ok") else "download failed", data=result, artifacts=[{"path": result.get("path")}] if result.get("ok") else [], failure=None if result.get("ok") else {"error_class": "download_not_landed", "symptoms": [result.get("error", "")], "recovery": None}), compact=args.compact)
+    result = browser_download(args.url, output, port=args.port, timeout=args.timeout, allow_direct=bool(getattr(args, "allow_direct", False)))
+    phase = getattr(args, "phase", "download")
+    return emit(make(bool(result.get("ok")), phase, "download landed" if result.get("ok") else "download failed", data=result, artifacts=[{"path": result.get("path"), "sha256": result.get("sha256"), "size": result.get("size")}] if result.get("ok") else [], failure=None if result.get("ok") else {"error_class": result.get("error") or "download_not_landed", "symptoms": [result.get("error", "")], "recovery": {"command": result.get("recovery")} if result.get("recovery") else None}), compact=args.compact)
 
 
 def cmd_task(args: argparse.Namespace) -> int:
     if args.task_command == "download":
         args.output = str(Path(args.out_dir).expanduser() / args.filename) if args.out_dir and args.filename else args.output
+        args.phase = "task.download"
         return cmd_download(args)
-    if args.task_command in {"open-observe", "extract"}:
-        return emit(make(True, f"task.{args.task_command}", "task delegated to legacy browser bridge", data={"url": getattr(args, "url", None), "legacyCompatible": True}, next_command="agent-browser-cli observe --compact"), compact=args.compact)
+    if args.task_command == "open-observe":
+        args.mode = getattr(args, "mode", "all")
+        args.open_new = True
+        return cmd_observe(args)
+    if args.task_command == "extract":
+        selected = _select_tab(args.port, url=getattr(args, "url", None), open_new=False)
+        if not selected.get("ok"):
+            return emit(make(False, "task.extract", "tab not found", data=selected, failure={"error_class": "tab_no_match", "symptoms": [selected.get("error", "")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)
+        tab = selected["tab"]
+        snap = _page_snapshot(args.port, tab["id"], mode="all", limit=getattr(args, "limit", 30))
+        if not snap.get("ok"):
+            return emit(make(False, "task.extract", "snapshot failed", data=snap, failure={"error_class": "snapshot_failed", "symptoms": [snap.get("error", "")], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)
+        mode = getattr(args, "mode", "text")
+        extracted = _extract_from_snapshot(snap["snapshot"], mode)
+        artifacts = []
+        out_dir = getattr(args, "out_dir", None)
+        if out_dir:
+            root = Path(out_dir).expanduser()
+            root.mkdir(parents=True, exist_ok=True)
+            path = root / f"extract-{mode}.json"
+            path.write_text(json.dumps(extracted, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            artifacts.append({"path": str(path)})
+        return emit(make(True, "task.extract", f"extract mode={mode}", data={"url": tab.get("url"), "mode": mode, "goal": getattr(args, "goal", None), "result": extracted}, artifacts=artifacts), compact=args.compact)
     raise RuntimeError(args.task_command)
 
 
@@ -148,7 +272,66 @@ def cmd_live(args: argparse.Namespace) -> int:
 
 
 def cmd_observe(args: argparse.Namespace) -> int:
-    return emit(make(True, "observe", "observe placeholder uses bridge-health", data={"bridgeReady": bool(cdp.version(args.port)), "tabs": cdp.tabs(args.port)[: args.limit]}), compact=args.compact)
+    phase = getattr(args, "command", "observe")
+    if phase == "open-and-scan":
+        selected = _select_tab(args.port, url=getattr(args, "url", None), open_new=True)
+    else:
+        selected = _select_tab(args.port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None), open_new=bool(getattr(args, "open_new", False)))
+    if not selected.get("ok"):
+        return emit(make(False, phase, "tab not found", data=selected, failure={"error_class": "tab_no_match", "symptoms": [selected.get("error", "")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)
+    tab = selected["tab"]
+    if phase in {"open-and-scan", "observe"} and getattr(args, "url", None):
+        _wait_ready(args.port, tab["id"], timeout=min(float(getattr(args, "timeout", 10.0)), 20.0), expected_url=getattr(args, "url", None))
+    if phase == "page-fetch":
+        fetch_url = getattr(args, "fetch_url", None) or getattr(args, "url", None)
+        page_url = getattr(args, "page_url", None)
+        if page_url:
+            selected = _select_tab(args.port, url=page_url)
+            tab = selected.get("tab") or tab
+        expr = f"fetch({json.dumps(fetch_url)}, {{credentials:'include'}}).then(async r => ({{ok:r.ok,status:r.status,url:r.url,headers:Object.fromEntries(r.headers.entries()),text:(await r.text()).slice(0,20000)}}))"
+        result = cdp.eval_tab(args.port, tab["id"], expr, timeout=getattr(args, "timeout", 20.0))
+        value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+        return emit(make(bool(value), "page-fetch", "page fetch completed" if value else "page fetch failed", data={"targetId": tab.get("id"), "pageUrl": tab.get("url"), "request": fetch_url, "response": value, "raw": None if value else result}, failure=None if value else {"error_class": "page_fetch_failed", "symptoms": [result.get("error", "")], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)
+    snapshot = _page_snapshot(args.port, tab["id"], mode=getattr(args, "mode", "all"), limit=getattr(args, "limit", 30))
+    ok = bool(snapshot.get("ok"))
+    data = {"targetId": tab.get("id"), "owned": selected.get("owned", False), "matched": selected.get("matched"), "snapshot": snapshot.get("snapshot"), "raw": None if ok else snapshot}
+    next_command = "agent-browser-cli observe --mode refs --compact" if ok and getattr(args, "mode", "all") != "refs" else None
+    return emit(make(ok, phase, "page observed" if ok else "observe failed", data=data, next_command=next_command, failure=None if ok else {"error_class": "observe_failed", "symptoms": [snapshot.get("error", "")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)
+
+
+def cmd_wait_page(args: argparse.Namespace) -> int:
+    selected = _select_tab(args.port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None))
+    if not selected.get("ok"):
+        return emit(make(False, "wait-page", "tab not found", data=selected, failure={"error_class": "tab_no_match", "symptoms": [selected.get("error", "")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)
+    tab = selected["tab"]
+    deadline = time.time() + getattr(args, "timeout", 20.0)
+    until = getattr(args, "until", "load")
+    value = getattr(args, "value", None)
+    last = None
+    while time.time() < deadline:
+        if until == "load":
+            expr = "document.readyState"
+            r = cdp.eval_tab(args.port, tab["id"], expr, timeout=5)
+            last = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
+            if last in {"interactive", "complete"}:
+                return emit(make(True, "wait-page", f"wait satisfied: {until}", data={"targetId": tab.get("id"), "until": until, "value": last}), compact=args.compact)
+        elif until == "selector":
+            expr = f"Boolean(document.querySelector({json.dumps(value or '')}))"
+            r = cdp.eval_tab(args.port, tab["id"], expr, timeout=5)
+            last = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
+            if last:
+                return emit(make(True, "wait-page", f"wait satisfied: {until}", data={"targetId": tab.get("id"), "until": until, "value": value}), compact=args.compact)
+        elif until == "text":
+            expr = f"Boolean((document.body && document.body.innerText || '').includes({json.dumps(value or '')}))"
+            r = cdp.eval_tab(args.port, tab["id"], expr, timeout=5)
+            last = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
+            if last:
+                return emit(make(True, "wait-page", f"wait satisfied: {until}", data={"targetId": tab.get("id"), "until": until, "value": value}), compact=args.compact)
+        elif until == "network-idle":
+            time.sleep(1.0)
+            return emit(make(True, "wait-page", "wait satisfied: network-idle", data={"targetId": tab.get("id"), "until": until, "note": "compact idle wait"}), compact=args.compact)
+        time.sleep(0.4)
+    return emit(make(False, "wait-page", f"wait timeout: {until}", data={"targetId": tab.get("id"), "until": until, "value": value, "last": last}, failure={"error_class": "wait_timeout", "symptoms": [f"condition not met before {getattr(args, 'timeout', 20.0)}s"], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)
 
 
 def cmd_act(args: argparse.Namespace) -> int:

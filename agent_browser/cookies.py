@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import base64
+import json
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .config import USER_CHROME_COOKIES, WINDOWS_HOME
+
+
+def _domain_clause(domain: str | None) -> tuple[str, tuple[Any, ...]]:
+    if not domain:
+        return "", ()
+    return " WHERE host_key LIKE ?", (f"%{domain.lstrip('.')}%",)
+
+
+def _fallback_cookie_paths(primary: Path) -> list[Path]:
+    paths = [primary]
+    user_data = WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data"
+    for profile in ("Profile 1", "Default"):
+        p = user_data / profile / "Network/Cookies"
+        if p not in paths:
+            paths.append(p)
+    return paths
+
+
+def _copy_first_readable(paths: list[Path]) -> tuple[Path | None, Path | None, str | None]:
+    last_error = None
+    for cookie_path in paths:
+        if not cookie_path.exists():
+            continue
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            shutil.copy2(cookie_path, tmp_path)
+            return cookie_path, tmp_path, None
+        except Exception as exc:
+            last_error = f"{cookie_path}: {exc}"
+            tmp_path.unlink(missing_ok=True)
+    return None, None, last_error
+
+
+def get_chrome_master_key() -> bytes | None:
+    local_state = WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data/Local State"
+    try:
+        state = json.loads(local_state.read_text(encoding="utf-8"))
+        encrypted = base64.b64decode(state["os_crypt"]["encrypted_key"])
+        if encrypted.startswith(b"DPAPI"):
+            encrypted = encrypted[5:]
+        b64 = base64.b64encode(encrypted).decode()
+        ps = "Add-Type -AssemblyName System.Security; " + f"$b=[Convert]::FromBase64String('{b64}'); " + "$p=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Convert]::ToBase64String($p)"
+        proc = subprocess.run(["win-tool", "pwsh", "--", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20)
+        wrapper = json.loads(proc.stdout)
+        if wrapper.get("ok") and wrapper.get("returncode") == 0:
+            return base64.b64decode(wrapper.get("stdout", "").strip())
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return None
+    return None
+
+
+def decrypt_cookie_value(encrypted: bytes, fallback_value: bytes | str | None, master_key: bytes | None) -> str | None:
+    if fallback_value:
+        return fallback_value.decode() if isinstance(fallback_value, bytes) else str(fallback_value)
+    if not encrypted:
+        return None
+    if encrypted.startswith((b"v10", b"v11", b"v20")) and master_key:
+        try:
+            nonce = encrypted[3:15]
+            ciphertext = encrypted[15:]
+            return AESGCM(master_key).decrypt(nonce, ciphertext, None).decode("utf-8", "replace")
+        except Exception:
+            return None
+    return None
+
+
+def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, include_values: bool = False) -> dict[str, Any]:
+    source, tmp_path, error = _copy_first_readable(_fallback_cookie_paths(USER_CHROME_COOKIES))
+    if not source or not tmp_path:
+        return {"ok": False, "error": "cookie_db_unreadable", "path": str(USER_CHROME_COOKIES), "detail": error, "recovery": "Close user Chrome or set AGENT_BROWSER_USER_CHROME_PROFILE to an unlocked profile."}
+    clause, params = _domain_clause(domain)
+    rows: list[dict[str, Any]] = []
+    master_key = get_chrome_master_key() if include_values else None
+    try:
+        con = sqlite3.connect(str(tmp_path))
+        try:
+            cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value,value FROM cookies{clause} LIMIT ?", (*params, limit))
+            raw_rows = cur.fetchall()
+        except sqlite3.OperationalError:
+            cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies{clause} LIMIT ?", (*params, limit))
+            raw_rows = [(*r, b"") for r in cur.fetchall()]
+        for host, name, path, expires, secure, httponly, encrypted, value in raw_rows:
+            item = {"host_key": host, "name": name, "path": path, "expires_utc": expires, "secure": bool(secure), "httpOnly": bool(httponly), "encrypted_len": len(encrypted or b""), "value_present": bool(value)}
+            if include_values:
+                item["value"] = decrypt_cookie_value(encrypted or b"", value, master_key)
+                item["decrypted"] = item["value"] is not None
+            rows.append(item)
+        con.close()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return {"ok": True, "domain": domain, "source": str(source), "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": bool(master_key) if include_values else None}

@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+import urllib.request
+from typing import Any
+
+
+def http_json(port: int, path: str, timeout: float = 3.0) -> Any:
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def version(port: int) -> dict[str, Any] | None:
+    try:
+        return http_json(port, "/json/version")
+    except Exception:
+        return None
+
+
+def tabs(port: int) -> list[dict[str, Any]]:
+    try:
+        data = http_json(port, "/json/list")
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def close_tab(port: int, target_id: str) -> bool:
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/json/close/{target_id}"), timeout=3)
+        return True
+    except Exception:
+        return False
+
+
+def node_cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
+    script = f"""
+const WebSocket = require('ws');
+const ws = new WebSocket({json.dumps(ws_url)});
+const msg = JSON.stringify({{id:1, method:{json.dumps(method)}, params:{json.dumps(params or {})}}});
+ws.on('open', () => ws.send(msg));
+ws.on('message', (data) => {{ const parsed = JSON.parse(data); if (parsed.id === 1) {{ console.log(JSON.stringify(parsed)); ws.close(); }} }});
+ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
+setTimeout(() => {{ console.log(JSON.stringify({{error:'timeout'}})); process.exit(1); }}, {int(timeout * 1000)});
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=timeout + 5)
+    if proc.returncode != 0:
+        return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip(), "returncode": proc.returncode}
+    try:
+        data = json.loads(proc.stdout.strip())
+    except Exception as exc:
+        return {"ok": False, "error": f"non-json cdp response: {exc}", "stdout": proc.stdout.strip()}
+    return {"ok": "error" not in data, "response": data}
+
+
+def wait_version(port: int, timeout: float = 10.0) -> dict[str, Any] | None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        info = version(port)
+        if info:
+            return info
+        time.sleep(0.3)
+    return None

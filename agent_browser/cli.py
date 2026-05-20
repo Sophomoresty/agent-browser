@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import sys
+from pathlib import Path
+
+from .commands import core
+from .config import BRIDGE_PORT, CHROME_PORT, TOOL_NAME
+from .envelope import fail
+
+NEW_COMMANDS = {
+    "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
+    "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "task", "observe",
+    "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session",
+}
+
+
+def legacy_main(argv: list[str]) -> int:
+    path = Path(__file__).resolve().parent.parent / "agent_browser_cli.py"
+    spec = importlib.util.spec_from_file_location("agent_browser_legacy", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load legacy agent browser cli from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    old = sys.argv[:]
+    try:
+        sys.argv = [old[0], *argv]
+        return int(mod.main() or 0)
+    finally:
+        sys.argv = old
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
+    parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
+    parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("help"); p.set_defaults(func=core.cmd_schema)
+    p = sub.add_parser("schema"); p.set_defaults(func=core.cmd_schema)
+    p = sub.add_parser("doctor"); p.set_defaults(func=core.cmd_doctor)
+    p = sub.add_parser("self-test"); p.set_defaults(func=core.cmd_self_test)
+    p = sub.add_parser("audit"); p.set_defaults(func=core.cmd_audit)
+
+    p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.set_defaults(func=core.cmd_bridge_up)
+    p = sub.add_parser("bridge-health"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_bridge_health)
+    p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
+
+    p = sub.add_parser("tabs-cleanup"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
+    p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
+
+    for name in ("cookie-sync", "sync-user-session"):
+        p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(func=core.cmd_cookie_sync)
+
+    p = sub.add_parser("download"); p.add_argument("url"); p.add_argument("-o", "--output"); p.add_argument("--filename"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=60.0); p.set_defaults(func=core.cmd_download)
+
+    p = sub.add_parser("task")
+    task_sub = p.add_subparsers(dest="task_command", required=True)
+    td = task_sub.add_parser("download"); td.add_argument("url"); td.add_argument("--out-dir", required=True); td.add_argument("--filename", default="download.bin"); td.add_argument("-o", "--output"); td.add_argument("--port", type=int, default=BRIDGE_PORT); td.add_argument("--timeout", type=float, default=60.0); td.set_defaults(func=core.cmd_task)
+    for name in ("open-observe", "extract"):
+        tp = task_sub.add_parser(name); tp.add_argument("url", nargs="?"); tp.set_defaults(func=core.cmd_task)
+
+    p = sub.add_parser("observe"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=20); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("act"); p.add_argument("action", nargs="?"); p.set_defaults(func=core.cmd_act)
+    for name in ("open-and-scan", "page-fetch", "wait-page"):
+        p = sub.add_parser(name); p.add_argument("url", nargs="?"); p.set_defaults(func=core.cmd_observe)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    compact = "--compact" in argv
+    cleaned = [a for a in argv if a != "--compact"]
+    command = next((a for a in cleaned if not a.startswith("-")), None)
+    if command is None or command in {"-h", "--help"}:
+        parser = build_parser()
+        parser.print_help()
+        return 0
+    if command not in NEW_COMMANDS:
+        return legacy_main(argv)
+    parser = build_parser()
+    args = parser.parse_args(cleaned)
+    args.compact = compact or bool(getattr(args, "compact", False))
+    try:
+        return int(args.func(args) or 0)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        return fail(getattr(args, "command", "unknown"), str(exc), compact=args.compact)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

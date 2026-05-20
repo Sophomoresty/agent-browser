@@ -2040,35 +2040,55 @@ def _write_owned_tabs(tabs: list[str]) -> None:
     OWNERSHIP_FILE.write_text(json.dumps(tabs, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+MANAGED_CHROME_BINARY = "/mnt/c/Users/Sophomores/AppData/Local/agent-browser-cli/chrome-for-testing/148.0.7778.97/chrome-win64/chrome.exe"
+MANAGED_CHROME_PROFILE = "/mnt/c/Users/Sophomores/AppData/Local/CodexChrome"
+MANAGED_CHROME_EXTENSION = "/home/sophomores/.local/share/agent-browser-cli/managed-extension"
+MANAGED_CHROME_PORT = 19221
+
+
 def _find_chrome_binary() -> str | None:
-    for candidate in [
-        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
-        "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-    ]:
-        if Path(candidate).exists():
-            return candidate
+    state = _read_bridge_state()
+    if isinstance(state, dict):
+        chrome = state.get("chrome", {})
+        binary = chrome.get("chrome_binary", {})
+        if binary.get("exists") and binary.get("path"):
+            wsl_path = "/mnt/c" + str(binary["path"])[2:].replace("\\", "/")
+            if Path(wsl_path).exists():
+                return wsl_path
+    if Path(MANAGED_CHROME_BINARY).exists():
+        return MANAGED_CHROME_BINARY
     return None
 
 
 def _launch_managed_chrome(port: int = BRIDGE_PORT) -> dict[str, Any]:
     chrome = _find_chrome_binary()
     if not chrome:
-        return {"ok": False, "error": "Chrome binary not found on Windows"}
-    user_data = Path("/mnt/c/Users") / os.environ.get("WINDOWS_USER", os.environ.get("USER", "user")) / "AppData/Local/Google/Chrome/User Data"
-    cmd = [chrome, f"--remote-debugging-port={port}", "--restore-last-session"]
-    if user_data.exists():
-        cmd.append(f"--user-data-dir={str(user_data)}")
+        return {"ok": False, "error": "Managed Chrome for Testing binary not found", "expected": MANAGED_CHROME_BINARY}
+    profile = MANAGED_CHROME_PROFILE
+    extension = MANAGED_CHROME_EXTENSION
+    chrome_port = MANAGED_CHROME_PORT
+    cmd = [
+        chrome,
+        f"--remote-debugging-port={chrome_port}",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--remote-allow-origins=*",
+    ]
+    if Path(extension).is_dir():
+        cmd.append(f"--load-extension={extension}")
+    cmd.append("about:blank")
     try:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception as exc:
-        return {"ok": False, "error": f"Failed to launch Chrome: {exc}"}
-    deadline = time.time() + 8
+        return {"ok": False, "error": f"Failed to launch managed Chrome: {exc}"}
+    deadline = time.time() + 10
     while time.time() < deadline:
         info = _bridge_devtools_reachable(port)
         if info:
-            return {"ok": True, "launched": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl", "")}
+            return {"ok": True, "launched": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl", ""), "chrome_binary": chrome, "profile": profile, "isolated": True}
         time.sleep(0.5)
-    return {"ok": False, "error": "Chrome launched but DevTools not reachable within timeout"}
+    return {"ok": False, "error": "Managed Chrome launched but DevTools not reachable within timeout", "chrome_binary": chrome, "profile": profile}
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:

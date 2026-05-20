@@ -282,10 +282,12 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
     summary["sourceMode"] = source
     if not args.execute:
         summary["note"] = "dry-run only; run --execute to write via CDP"
+        summary["ready"] = rows.get("count", 0) > 0
+        summary["authState"] = "available" if summary["ready"] else "missing"
         all_flag = " --all" if getattr(args, "all_profiles", False) else ""
         next_command = f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'}{all_flag} --execute --compact" if rows.get("count", 0) > 0 else None
         failure = None if rows.get("count", 0) > 0 else {"error_class": "auth_state_missing", "symptoms": ["no cookies found for requested domain"], "recovery": {"command": "agent-browser-cli open-and-scan https://<domain> --compact"}}
-        return emit(make(rows.get("count", 0) > 0, "cookie-sync", "cookie sync dry-run ready" if rows.get("count", 0) > 0 else "cookie sync dry-run found no cookies", data=summary, next_command=next_command, failure=failure), compact=args.compact)
+        return emit(make(True, "cookie-sync", "cookie sync dry-run ready" if rows.get("count", 0) > 0 else "cookie sync dry-run found no cookies", data=summary, next_command=next_command, failure=failure, decision="continue" if rows.get("count", 0) > 0 else "recover"), compact=args.compact)
     bridge_state = bridge.ensure_bridge(BRIDGE_PORT, chrome_port=CHROME_PORT)
     summary["bridgeReady"] = bool(bridge_state.get("ok"))
     if not bridge_state.get("ok") or not bridge_state.get("ws_endpoint"):

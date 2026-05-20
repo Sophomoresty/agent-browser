@@ -70,6 +70,25 @@ def legacy_main(argv: list[str]) -> int:
         sys.argv = old
 
 
+def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--execute", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--include-unowned", action="store_true")
+    p.add_argument("--url-pattern", default="")
+    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--include-blank", dest="include_blank", action="store_true", default=True)
+    p.add_argument("--no-include-blank", dest="include_blank", action="store_false")
+    p.add_argument("--include-duplicates", dest="include_duplicates", action="store_true", default=True)
+    p.add_argument("--no-include-duplicates", dest="include_duplicates", action="store_false")
+    p.add_argument("--keep-active", dest="keep_active", action="store_true", default=True)
+    p.add_argument("--no-keep-active", dest="keep_active", action="store_false")
+    p.add_argument("--keep-bound", dest="keep_bound", action="store_true", default=True)
+    p.add_argument("--no-keep-bound", dest="keep_bound", action="store_false")
+    p.add_argument("--max-tabs", type=int, default=0)
+    p.add_argument("--min-agent-owned-age-seconds", type=float, default=0.0)
+    p.add_argument("--prune-stale-ownership", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
@@ -89,8 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("extension-path", aliases=["ext-path"]); p.add_argument("--windows", action="store_true"); p.set_defaults(func=core.cmd_extension_path)
     p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
 
-    p = sub.add_parser("tabs-cleanup"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
-    p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
+    p = sub.add_parser("tabs-cleanup"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)
+    p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)
 
     for name in ("cookie-sync", "sync-user-session"):
         p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--all", "--all-profiles", dest="all_profiles", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)

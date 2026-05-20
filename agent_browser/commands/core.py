@@ -207,24 +207,63 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
 
 def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
     tabs = cdp.tabs(args.port)
+    live_ids = {str(tab.get("id") or "") for tab in tabs if tab.get("id")}
+    page_tabs = [tab for tab in tabs if tab.get("type") == "page"]
+    page_ids = {str(tab.get("id") or "") for tab in page_tabs}
     owned = set(read_owned_tabs())
+    stale_owned = sorted(tid for tid in owned if tid not in live_ids)
     to_close = []
+    duplicate_urls: set[str] = set()
+    seen_urls: set[str] = set()
     phase = getattr(args, "phase", "manual")
-    for tab in tabs:
-        tid = tab.get("id", "")
-        url = tab.get("url", "")
+    include_blank = bool(getattr(args, "include_blank", True))
+    include_duplicates = bool(getattr(args, "include_duplicates", True))
+    max_tabs = int(getattr(args, "max_tabs", 0) or 0)
+    for index, tab in enumerate(tabs):
+        tid = str(tab.get("id") or "")
+        url = str(tab.get("url") or "")
         if args.url_pattern and args.url_pattern not in url:
             continue
-        close_blank = phase in {"pre", "manual"} and url in ("about:blank", "chrome://newtab/")
-        if tid in owned or args.include_unowned or close_blank:
+        is_blank = url in ("about:blank", "chrome://newtab/")
+        close_blank = include_blank and phase in {"pre", "manual"} and is_blank and len(page_tabs) > 1
+        close_duplicate = False
+        if include_duplicates and url and not is_blank and url in seen_urls:
+            close_duplicate = True
+            duplicate_urls.add(url)
+        seen_urls.add(url)
+        close_overflow = bool(max_tabs and index >= max_tabs and tab.get("type") == "page")
+        if tid in owned or args.include_unowned or close_blank or close_duplicate or close_overflow:
             to_close.append(tab)
+    created_keepalive = None
+    close_page_ids = {str(t.get("id") or "") for t in to_close if t.get("type") == "page"}
+    would_close_all_pages = bool(page_ids) and page_ids <= close_page_ids
     closed = 0
     if args.execute:
+        if would_close_all_pages:
+            created = cdp.new_tab(args.port, "about:blank")
+            created_keepalive = ((created.get("tab") or {}) if created.get("ok") else {}).get("id")
         for tab in to_close:
             if cdp.close_tab(args.port, tab.get("id", "")):
                 closed += 1
-        write_owned_tabs([tid for tid in owned if tid not in {t.get("id") for t in to_close}])
-    return emit(make(True, "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data={"phase": phase, "mode": "execute" if args.execute else "dry-run", "owned_count": len(owned), "would_close_count": len(to_close), "closed_count": closed, "total_tabs": len(tabs), "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:160]} for t in to_close[:20]] if not args.execute else []}), compact=args.compact)
+        closing_ids = {t.get("id") for t in to_close}
+        write_owned_tabs([tid for tid in owned if tid in live_ids and tid not in closing_ids])
+    mode = "execute" if args.execute else "dry-run"
+    data = {
+        "phase": phase,
+        "mode": mode,
+        "owned_count": len(owned),
+        "stale_owned_count": len(stale_owned),
+        "stale_owned": stale_owned[:20],
+        "duplicate_url_count": len(duplicate_urls),
+        "would_close_count": len(to_close),
+        "closed_count": closed,
+        "total_tabs": len(tabs),
+        "page_tabs": len(page_tabs),
+        "would_close_all_pages": would_close_all_pages,
+        "created_keepalive_tab": created_keepalive,
+        "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:160]} for t in to_close[:20]] if not args.execute else [],
+    }
+    return emit(make(True, "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data=data), compact=args.compact)
 
 
 def cmd_cookie_sync(args: argparse.Namespace) -> int:

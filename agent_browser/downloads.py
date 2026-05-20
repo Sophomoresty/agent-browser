@@ -132,6 +132,17 @@ def _browser_fetch_from_tab(url: str, output: Path, *, port: int, target_id: str
     return _landed(output, "browser-fetch", status=value.get("status"), source_url=value.get("url"), contentType=value.get("contentType"), contentDisposition=value.get("contentDisposition"))
 
 
+def _close_temp_target_safely(port: int, target_id: str) -> None:
+    try:
+        page_tabs = [tab for tab in cdp.tabs(port) if tab.get("type") == "page"]
+        others = [tab for tab in page_tabs if tab.get("id") != target_id]
+        if not others:
+            cdp.new_tab(port, "about:blank")
+    except Exception:
+        pass
+    cdp.close_tab(port, target_id)
+
+
 def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0, allow_direct: bool = False) -> dict[str, Any]:
     if url.startswith("data:"):
         return direct_download(url, output)
@@ -151,23 +162,29 @@ def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout
         return {"ok": False, "error": "set download behavior failed", "details": res}
     created = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.createTarget", {"url": url}, timeout=10)
     target_id = created.get("response", {}).get("result", {}).get("targetId") if created.get("ok") else None
-    ok = wait_stable(expected, timeout=timeout)
-    if ok:
-        return _copy_or_move_landed(expected, output, method="cdp", downloadDir=download_dir_win)
-    candidates = sorted(Path(paths["download_dir"]).glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-    for candidate in candidates[:5]:
-        if candidate.is_file() and not candidate.name.endswith(".crdownload") and wait_stable(candidate, timeout=2):
-            return _copy_or_move_landed(candidate, output, method="cdp", downloadDir=download_dir_win)
-    if target_id:
-        fetched = _browser_fetch_from_tab(url, output, port=port, target_id=target_id, timeout=min(timeout, 60.0))
-        if fetched.get("ok"):
-            return fetched
-    if allow_direct:
-        direct = direct_download(url, output)
-        if direct.get("ok"):
-            direct["method"] = "direct-fallback"
-            return direct
-    return {"ok": False, "error": "download_not_landed", "expected_path": str(output), "download_dir": str(paths["download_dir"]), "download_dir_win": download_dir_win, "target_id": target_id}
+    try:
+        ok = wait_stable(expected, timeout=timeout)
+        if ok:
+            return _copy_or_move_landed(expected, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id)
+        candidates = sorted(Path(paths["download_dir"]).glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+        for candidate in candidates[:5]:
+            if candidate.is_file() and not candidate.name.endswith(".crdownload") and wait_stable(candidate, timeout=2):
+                return _copy_or_move_landed(candidate, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id)
+        if target_id:
+            fetched = _browser_fetch_from_tab(url, output, port=port, target_id=target_id, timeout=min(timeout, 60.0))
+            if fetched.get("ok"):
+                fetched["tempTargetId"] = target_id
+                return fetched
+        if allow_direct:
+            direct = direct_download(url, output)
+            if direct.get("ok"):
+                direct["method"] = "direct-fallback"
+                direct["tempTargetId"] = target_id
+                return direct
+        return {"ok": False, "error": "download_not_landed", "expected_path": str(output), "download_dir": str(paths["download_dir"]), "download_dir_win": download_dir_win, "target_id": target_id}
+    finally:
+        if target_id:
+            _close_temp_target_safely(port, str(target_id))
 
 
 def default_output(filename: str | None = None) -> Path:

@@ -120,7 +120,8 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 def cmd_extension_path(args: argparse.Namespace) -> int:
     ext = bridge._windows_extension_dir()
-    data = {"sourcePath": str(EXTENSION_DIR), "windowsPath": ext.get("windows_path"), "wslPath": ext.get("wsl_path"), "manifest": ext.get("manifest"), "loadable": bool(ext.get("ok")), "details": ext}
+    source_win = bridge._wsl_to_windows_path(EXTENSION_DIR)
+    data = {"sourcePath": str(EXTENSION_DIR), "sourceWindowsPath": source_win, "windowsPath": ext.get("windows_path"), "wslPath": ext.get("wsl_path"), "manifest": ext.get("manifest"), "loadable": bool(ext.get("ok")), "windowsLoadable": bool(ext.get("windows_path") and str(ext.get("windows_path"))[:1].isalpha() and ":\\" in str(ext.get("windows_path"))), "details": ext}
     return emit(make(bool(ext.get("ok")), "extension-path", "extension path resolved" if ext.get("ok") else "extension path unavailable", data=data, failure=None if ext.get("ok") else {"error_class": "extension_not_loadable", "symptoms": [ext.get("error", "")], "recovery": {"command": "agent-browser-cli bridge-up --force-restart --compact"}}), compact=args.compact)
 
 
@@ -137,7 +138,7 @@ def cmd_chrome_state(args: argparse.Namespace) -> int:
     tabs = cdp.tabs(args.port)
     ext = bridge._windows_extension_dir()
     launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
-    data = {"ok": bool(info), "port": args.port, "devtools": info, "tabs": tabs[:50], "tabCount": len(tabs), "profile": str(CHROME_PROFILE), "extension": ext, "launch": launch}
+    data = {"ok": bool(info), "port": args.port, "devtools": info, "tabs": tabs[:50], "tabCount": len(tabs), "profile": str(CHROME_PROFILE), "profileWindowsPath": bridge._wsl_to_windows_path(CHROME_PROFILE), "extension": ext, "launch": launch}
     return emit(make(bool(info) and bool(ext.get("ok")), "chrome-state", "chrome state ready" if info else "chrome state unavailable", data=data, next_command=None if info else "agent-browser-cli bridge-up --compact"), compact=args.compact)
 
 def cmd_doctor(args: argparse.Namespace) -> int:

@@ -83,6 +83,20 @@ def _wsl_access_path(path: Path | str) -> Path | None:
     return Path(s)
 
 
+def _windows_loadable_pair(value: Path | str | None) -> tuple[str | None, Path | None]:
+    """Return (windows_path, wsl_path) only for paths Windows Chrome can load."""
+    if value is None:
+        return None, None
+    s = str(value)
+    if _is_drive_path(s):
+        win = s.replace("/", "\\")
+        return win, windows_to_wsl_path(win)
+    win = _wsl_to_windows_path(s)
+    if win:
+        return win, Path(s)
+    return None, None
+
+
 def _chrome_arg_escape(value: str) -> str:
     return value.replace('\\', '\\\\').replace('"', '\\"')
 
@@ -129,24 +143,31 @@ def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT) -> d
 def _windows_extension_dir() -> dict[str, Any]:
     env = os.environ.get("AGENT_BROWSER_EXTENSION_WINDOWS_DIR")
     if env:
-        wsl = windows_to_wsl_path(env)
-        sync = _sync_extension_dir(wsl) if wsl else {"ok": False, "error": "windows path is not drive-letter path"}
+        win, wsl = _windows_loadable_pair(env)
+        if not win or not wsl:
+            return _extension_mirror_dir(metadata_error="AGENT_BROWSER_EXTENSION_WINDOWS_DIR is not Windows-loadable; using managed mirror")
+        sync = _sync_extension_dir(wsl)
         exists = bool(wsl and wsl.is_dir() and (wsl / "manifest.json").exists())
-        return {"ok": exists, "windows_path": env, "wsl_path": str(wsl) if wsl else None, "source": "env", "manifest": str(wsl / "manifest.json") if wsl else None, "synced": sync, "error": None if exists else "extension manifest missing"}
+        return {"ok": exists and bool(sync.get("ok")), "windows_path": win, "wsl_path": str(wsl), "source": "env", "manifest": str(wsl / "manifest.json"), "synced": sync, "error": None if exists and sync.get("ok") else sync.get("error") or "extension manifest missing"}
     metadata = EXTENSION_DIR / ".managed-bridge.json"
     metadata_error = None
     if metadata.exists():
         try:
             data = json.loads(metadata.read_text(encoding="utf-8"))
-            win_path = data.get("windows_managed_dir")
-            wsl_path = data.get("windows_managed_dir_wsl")
-            if win_path and wsl_path:
-                dest = Path(wsl_path)
+            win_path, win_wsl = _windows_loadable_pair(data.get("windows_managed_dir"))
+            meta_wsl = Path(data["windows_managed_dir_wsl"]) if data.get("windows_managed_dir_wsl") else None
+            dest = meta_wsl or win_wsl
+            if win_path and dest:
                 sync = _sync_extension_dir(dest)
                 exists = dest.is_dir() and (dest / "manifest.json").exists()
-                return {"ok": exists and bool(sync.get("ok")), "windows_path": win_path, "wsl_path": wsl_path, "source": "metadata", "manifest": str(dest / "manifest.json"), "synced": sync, "error": None if exists and sync.get("ok") else sync.get("error") or "extension manifest missing"}
+                return {"ok": exists and bool(sync.get("ok")), "windows_path": win_path, "wsl_path": str(dest), "source": "metadata", "manifest": str(dest / "manifest.json"), "synced": sync, "error": None if exists and sync.get("ok") else sync.get("error") or "extension manifest missing"}
+            metadata_error = "managed extension metadata did not contain a Windows-loadable path"
         except Exception as exc:
             metadata_error = str(exc)
+    return _extension_mirror_dir(metadata_error=metadata_error)
+
+
+def _extension_mirror_dir(*, metadata_error: str | None = None) -> dict[str, Any]:
     chrome_root = _wsl_access_path(CHROME_BINARY_ROOT)
     mirror = (chrome_root.parent if chrome_root else STATE_DIR) / "managed-extension"
     if EXTENSION_DIR.is_dir():
@@ -177,6 +198,9 @@ def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
     config = _patch_extension_runtime_config(EXTENSION_DIR)
     try:
         destination.mkdir(parents=True, exist_ok=True)
+        stale_metadata = destination / ".managed-bridge.json"
+        if stale_metadata.exists():
+            stale_metadata.unlink()
         for item in EXTENSION_DIR.iterdir():
             if item.name == ".managed-bridge.json" or not item.is_file():
                 continue

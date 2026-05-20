@@ -13,7 +13,7 @@ from .envelope import fail
 
 NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
-    "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "task", "observe",
+    "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live",
     "bridge-state", "chrome-state", "extension-path", "ext-path",
 }
@@ -115,10 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--all", "--all-profiles", dest="all_profiles", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)
 
     p = sub.add_parser("download"); p.add_argument("url"); p.add_argument("-o", "--output"); p.add_argument("--filename"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=60.0); p.add_argument("--allow-direct", action="store_true"); p.set_defaults(func=core.cmd_download)
+    p = sub.add_parser("upload"); p.add_argument("files", nargs="+"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--selector", default="input[type=file]"); p.add_argument("--open-new", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=15.0); p.set_defaults(func=core.cmd_task, task_command="upload")
 
     p = sub.add_parser("task")
     task_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="task_command", required=True)
     td = task_sub.add_parser("download"); td.add_argument("url"); td.add_argument("--out-dir", required=True); td.add_argument("--filename", default="download.bin"); td.add_argument("-o", "--output"); td.add_argument("--port", type=int, default=BRIDGE_PORT); td.add_argument("--timeout", type=float, default=60.0); td.add_argument("--allow-direct", action="store_true"); td.set_defaults(func=core.cmd_task)
+    tu = task_sub.add_parser("upload"); tu.add_argument("files", nargs="+"); tu.add_argument("--url", default=None); tu.add_argument("--target-id", default=None); tu.add_argument("--selector", default="input[type=file]"); tu.add_argument("--open-new", action="store_true"); tu.add_argument("--port", type=int, default=BRIDGE_PORT); tu.add_argument("--timeout", type=float, default=15.0); tu.set_defaults(func=core.cmd_task)
     tp = task_sub.add_parser("open-observe"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
     tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.set_defaults(func=core.cmd_task)
 

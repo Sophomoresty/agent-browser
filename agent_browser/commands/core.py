@@ -12,6 +12,7 @@ from agent_browser.cookies import live_cookie_rows, read_user_cookie_rows, rows_
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, fail, make
 from agent_browser.state import add_owned_tabs, read_owned_tabs, read_refs, write_owned_tabs, write_refs
+from agent_browser.uploads import set_file_input_files
 
 
 def _select_tab(port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False) -> dict[str, Any]:
@@ -109,7 +110,7 @@ def _extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any
 
 
 def cmd_schema_list() -> list[str]:
-    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "extension-path", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "task open-observe", "task extract", "task download", "observe", "act", "open-and-scan", "page-fetch", "wait-page"]
+    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "extension-path", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page"]
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
@@ -165,7 +166,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         {"name": "module_line_limit", "ok": all(v < 800 for v in module_lines.values()), "max": max(module_lines.values() or [0])},
         {"name": "extension_windows_loadable", "ok": bool(bridge._windows_extension_dir().get("ok"))},
         {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list)},
-        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download"])},
+        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload"])},
     ]
     ok = all(c["ok"] for c in checks)
     return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data={"checks": checks, "score": round(10 * sum(c["ok"] for c in checks) / len(checks), 2), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "legacySingleFile": "compat only"}), compact=args.compact)
@@ -317,6 +318,16 @@ def cmd_task(args: argparse.Namespace) -> int:
         args.output = str(Path(args.out_dir).expanduser() / args.filename) if args.out_dir and args.filename else args.output
         args.phase = "task.download"
         return cmd_download(args)
+    if args.task_command == "upload":
+        selected = _select_tab(args.port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None), open_new=bool(getattr(args, "open_new", False)))
+        if not selected.get("ok"):
+            return emit(make(False, "task.upload", "tab not found", data=selected, failure={"error_class": "tab_no_match", "symptoms": [selected.get("error", "")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)
+        tab = selected["tab"]
+        if getattr(args, "url", None):
+            _wait_ready(args.port, tab["id"], timeout=min(float(getattr(args, "timeout", 10.0)), 20.0), expected_url=getattr(args, "url", None))
+        result = set_file_input_files(args.port, tab["id"], list(getattr(args, "files", []) or []), selector=getattr(args, "selector", "input[type=file]"), timeout=float(getattr(args, "timeout", 15.0)))
+        ok = bool(result.get("ok"))
+        return emit(make(ok, "task.upload", "upload files attached" if ok else "upload failed", data={"targetId": tab.get("id"), "url": tab.get("url"), **result}, failure=None if ok else {"error_class": result.get("error") or "upload_failed", "symptoms": [str(result.get("error") or "upload failed")], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
     if args.task_command == "open-observe":
         args.mode = getattr(args, "mode", "all")
         args.open_new = True

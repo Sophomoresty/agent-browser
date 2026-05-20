@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import shutil
 import subprocess
@@ -42,14 +43,25 @@ server.listen(listenPort, '127.0.0.1');
 
 def find_chrome_binary() -> Path | None:
     env = os.environ.get("AGENT_BROWSER_CHROME_BINARY")
-    if env and Path(env).exists():
-        return Path(env)
-    candidates = sorted(CHROME_BINARY_ROOT.glob("*/chrome-win64/chrome.exe"), reverse=True)
+    if env:
+        path = _wsl_access_path(env)
+        if path and path.exists():
+            return path
+    root = _wsl_access_path(CHROME_BINARY_ROOT)
+    if not root:
+        return None
+    candidates = sorted(root.glob("*/chrome-win64/chrome.exe"), reverse=True)
     return candidates[0] if candidates else None
+
+
+def _is_drive_path(value: str) -> bool:
+    return bool(re.match(r"^[A-Za-z]:[\\/]", value))
 
 
 def _wsl_to_windows_path(path: Path | str) -> str | None:
     s = str(path)
+    if _is_drive_path(s):
+        return s.replace("/", "\\")
     if s.startswith("/mnt/") and len(s) > 7 and s[6] == "/":
         drive = s[5].upper()
         rest = s[7:].replace("/", "\\")
@@ -62,6 +74,13 @@ def windows_to_wsl_path(path: str) -> Path | None:
     if len(value) >= 3 and value[1:3] == ":/":
         return Path(f"/mnt/{value[0].lower()}/{value[3:]}")
     return None
+
+
+def _wsl_access_path(path: Path | str) -> Path | None:
+    s = str(path)
+    if _is_drive_path(s):
+        return windows_to_wsl_path(s)
+    return Path(s)
 
 
 def _chrome_arg_escape(value: str) -> str:
@@ -83,7 +102,18 @@ def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT) -> d
             text = bg.read_text(encoding="utf-8")
             ws = f"ws://127.0.0.1:{port}"
             probe = f"http://127.0.0.1:{port}"
-            new = text.replace("ws://127.0.0.1:28765", ws).replace("http://127.0.0.1:28765", probe)
+            import_line = "try { importScripts('bridge_config.js'); } catch (e) { self.AGENT_BROWSER_BRIDGE_CONFIG = self.AGENT_BROWSER_BRIDGE_CONFIG || {}; }\n"
+            new = text
+            if "importScripts('bridge_config.js')" not in new:
+                new = import_line + new
+            ws_expr = f"(self.AGENT_BROWSER_BRIDGE_CONFIG && self.AGENT_BROWSER_BRIDGE_CONFIG.ws_url) || '{ws}'"
+            probe_expr = f"(self.AGENT_BROWSER_BRIDGE_CONFIG && self.AGENT_BROWSER_BRIDGE_CONFIG.probe_url) || '{probe}'"
+            new = re.sub(r"const\s+WS_URL\s*=\s*[^;]+;", f"const WS_URL = {ws_expr};", new)
+            new = re.sub(
+                r"await\s+fetch\(\s*(?:'http://127\.0\.0\.1:\d+'|\(self\.AGENT_BROWSER_BRIDGE_CONFIG\s*&&\s*self\.AGENT_BROWSER_BRIDGE_CONFIG\.probe_url\)\s*\|\|\s*'http://127\.0\.0\.1:\d+')\s*,\s*\{\s*signal:\s*ctrl\.signal\s*\}\s*\);",
+                f"await fetch({probe_expr}, {{ signal: ctrl.signal }});",
+                new,
+            )
             if new != text:
                 bg.write_text(new, encoding="utf-8")
                 patched.append("background.js")
@@ -117,7 +147,8 @@ def _windows_extension_dir() -> dict[str, Any]:
                 return {"ok": exists and bool(sync.get("ok")), "windows_path": win_path, "wsl_path": wsl_path, "source": "metadata", "manifest": str(dest / "manifest.json"), "synced": sync, "error": None if exists and sync.get("ok") else sync.get("error") or "extension manifest missing"}
         except Exception as exc:
             metadata_error = str(exc)
-    mirror = CHROME_BINARY_ROOT.parent / "managed-extension"
+    chrome_root = _wsl_access_path(CHROME_BINARY_ROOT)
+    mirror = (chrome_root.parent if chrome_root else STATE_DIR) / "managed-extension"
     if EXTENSION_DIR.is_dir():
         sync = _sync_extension_dir(mirror)
         converted_mirror = _wsl_to_windows_path(mirror)
@@ -177,6 +208,52 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _parse_arg(command_line: str, name: str) -> str | None:
+    match = re.search(rf"--{re.escape(name)}=(\"[^\"]+\"|\S+)", command_line)
+    if not match:
+        return None
+    return match.group(1).strip('"')
+
+
+def _is_windows_path(value: str | None) -> bool:
+    return bool(value and re.match(r"^[A-Za-z]:\\", value) and not value.startswith("/"))
+
+
+def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
+    pattern = f"*remote-debugging-port={port}*"
+    ps = (
+        "$item = Get-CimInstance Win32_Process | "
+        "Where-Object { $_.Name -eq 'chrome.exe' -and "
+        f"$_.CommandLine -like {_ps_quote(pattern)} -and "
+        "$_.CommandLine -like '*chrome-for-testing*' -and "
+        "$_.CommandLine -notlike '*--type=*' } | "
+        "Select-Object -First 1 ProcessId,CommandLine; "
+        "if ($null -eq $item) { [Console]::Out.Write('{}') } "
+        "else { $item | ConvertTo-Json -Compress }"
+    )
+    result = _pwsh(ps, timeout=12)
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or result.get("stderr") or "windows process query failed"}
+    try:
+        item = json.loads(str(result.get("stdout") or "{}"))
+    except Exception as exc:
+        return {"ok": False, "error": f"process query returned non-json: {exc}", "stdout": result.get("stdout")}
+    if not item:
+        return {"ok": False, "error": "managed Chrome process not found", "port": port}
+    cmdline = item.get("CommandLine") or ""
+    profile = _parse_arg(cmdline, "user-data-dir")
+    extension = _parse_arg(cmdline, "load-extension")
+    linux_paths = [p for p in ("/home/", "/mnt/") if p in cmdline]
+    doubled_drive_slash = bool(re.search(r"[A-Za-z]:\\\\", cmdline))
+    checks = [
+        {"name": "profile_arg_windows_path", "ok": _is_windows_path(profile), "value": profile},
+        {"name": "extension_arg_windows_path", "ok": _is_windows_path(extension), "value": extension},
+        {"name": "no_linux_path_in_launch_args", "ok": not linux_paths, "hits": linux_paths},
+        {"name": "no_double_escaped_drive_slash", "ok": not doubled_drive_slash},
+    ]
+    return {"ok": all(c["ok"] for c in checks), "port": port, "processId": item.get("ProcessId"), "profileArg": profile, "extensionArg": extension, "checks": checks, "commandLine": cmdline}
+
+
 def _terminate_stale_managed_chrome(port: int) -> dict[str, Any]:
     pattern = f"*remote-debugging-port={port}*"
     ps = (
@@ -230,7 +307,10 @@ def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> di
     profile_win = _wsl_to_windows_path(CHROME_PROFILE)
     if not chrome_win or not profile_win:
         return {"ok": False, "error": "managed Chrome paths must be Windows-loadable /mnt/<drive> paths", "chrome_binary": str(chrome), "profile": str(CHROME_PROFILE)}
-    CHROME_PROFILE.mkdir(parents=True, exist_ok=True)
+    profile_wsl = _wsl_access_path(CHROME_PROFILE)
+    if not profile_wsl:
+        return {"ok": False, "error": "managed Chrome profile path is not WSL-accessible", "profile": str(CHROME_PROFILE)}
+    profile_wsl.mkdir(parents=True, exist_ok=True)
     extension = _windows_extension_dir()
     if not extension.get("ok"):
         return {"ok": False, "error": "managed extension is not Windows-loadable", "chrome_binary": chrome_win, "profile": profile_win, "extension": extension}
@@ -238,7 +318,7 @@ def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> di
     args.append(f"--load-extension={extension['windows_path']}")
     args.append("about:blank")
     terminated = _terminate_stale_managed_chrome(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
-    args_literal = ",".join(f'"{_chrome_arg_escape(a)}"' for a in args)
+    args_literal = ",".join(_ps_quote(a) for a in args)
     ps = f"Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList {args_literal} -WindowStyle Minimized"
     proc = _pwsh(ps, timeout=20)
     if not proc.get("ok") or proc.get("returncode", 0) not in (0, None):

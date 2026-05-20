@@ -136,7 +136,8 @@ def cmd_chrome_state(args: argparse.Namespace) -> int:
     info = cdp.version(args.port)
     tabs = cdp.tabs(args.port)
     ext = bridge._windows_extension_dir()
-    data = {"ok": bool(info), "port": args.port, "devtools": info, "tabs": tabs[:50], "tabCount": len(tabs), "profile": str(CHROME_PROFILE), "extension": ext}
+    launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
+    data = {"ok": bool(info), "port": args.port, "devtools": info, "tabs": tabs[:50], "tabCount": len(tabs), "profile": str(CHROME_PROFILE), "extension": ext, "launch": launch}
     return emit(make(bool(info) and bool(ext.get("ok")), "chrome-state", "chrome state ready" if info else "chrome state unavailable", data=data, next_command=None if info else "agent-browser-cli bridge-up --compact"), compact=args.compact)
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -183,14 +184,15 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
     live_link = live.live_link_status(args.live_port)
     chrome_info = cdp.version(CHROME_PORT)
     ext = bridge._windows_extension_dir()
+    launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
     target_info = None
     ext_targets = []
     if info and info.get("webSocketDebuggerUrl"):
         target_info = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.getTargets", {}, timeout=10)
         target_infos = target_info.get("response", {}).get("result", {}).get("targetInfos", []) if target_info.get("ok") else []
         ext_targets = [t for t in target_infos if t.get("url", "").startswith("chrome-extension://") or t.get("type") in {"service_worker", "background_page"}]
-    ok = bool(info) and bool(chrome_info) and bool(ext.get("ok"))
-    data = {"port": args.port, "chrome_port": CHROME_PORT, "devtools_reachable": bool(info), "target_devtools_reachable": bool(chrome_info), "proxy_matches_target": bool(info and chrome_info and info.get("Browser") == chrome_info.get("Browser")), "tab_count": len(tabs), "version_info": info, "target_version_info": chrome_info, "managedExtension": ext, "extension_target_count": len(ext_targets), "extension_targets": ext_targets[:5], "target_probe": target_info, "live": live_state, "live_link": live_link}
+    ok = bool(info) and bool(chrome_info) and bool(ext.get("ok")) and bool(launch.get("ok"))
+    data = {"port": args.port, "chrome_port": CHROME_PORT, "devtools_reachable": bool(info), "target_devtools_reachable": bool(chrome_info), "proxy_matches_target": bool(info and chrome_info and info.get("Browser") == chrome_info.get("Browser")), "tab_count": len(tabs), "version_info": info, "target_version_info": chrome_info, "managedExtension": ext, "launch": launch, "extension_target_count": len(ext_targets), "extension_targets": ext_targets[:5], "target_probe": target_info, "live": live_state, "live_link": live_link}
     return emit(make(ok, "bridge-health", "bridge reachable" if ok else "bridge not ready", data=data, next_command=None if ok and live_state.get("ok") else "agent-browser-cli bridge-up --compact"), compact=args.compact)
 
 
@@ -420,4 +422,3 @@ def cmd_act(args: argparse.Namespace) -> int:
     data = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
     ok = isinstance(data, dict) and data.get("ok") is True
     return emit(make(ok, "act", "action executed" if ok else "action failed", data={"targetId": target_id, "ref": ref, "action": action, "result": data, "raw": None if data else result}, failure=None if ok else {"error_class": (data or {}).get("error") if isinstance(data, dict) else "action_failed", "symptoms": [str((data or result).get("error", "")) if isinstance(data or result, dict) else "action failed"], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
-

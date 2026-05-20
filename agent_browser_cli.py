@@ -40,22 +40,59 @@ DEFAULT_HTTP_PORT = DEFAULT_WS_PORT + 1
 PYTHON = "/home/sophomores/.local/opt/agent-browser-mcp-venv/bin/python"
 SELF = "/home/sophomores/.local/bin/agent-browser-cli"
 GLOBAL_JQ: str | None = None
+GLOBAL_COMMAND: str | None = None
 SITE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 if MCP_SOURCE_ROOT.exists() and str(MCP_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(MCP_SOURCE_ROOT))
 
 
+def _envelope(payload: Any) -> dict[str, Any]:
+    """Wrap raw payload in unified output envelope."""
+    if not isinstance(payload, dict):
+        payload = {"data": payload}
+    is_ok = payload.get("ok", payload.get("status") != "error" and "error" not in payload)
+    schema = f"ab.{GLOBAL_COMMAND or 'unknown'}.v1"
+    summary = ""
+    if isinstance(payload.get("error"), str):
+        summary = payload["error"]
+    elif isinstance(payload.get("status"), str):
+        summary = payload["status"]
+    artifacts = payload.pop("artifacts", {}) if isinstance(payload.get("artifacts"), dict) else {}
+    next_hint = payload.pop("next", None) if isinstance(payload.get("next"), (dict, list)) else None
+    failure = None
+    if not is_ok:
+        failure = {
+            "error_class": payload.get("error", "unknown"),
+            "symptoms": [payload.get("error", "")] if payload.get("error") else [],
+            "recovery": {"command": payload.get("action", "")} if payload.get("action") else None,
+        }
+    # Remove envelope-reserved keys from payload before merging
+    reserved = {"ok", "schema", "summary", "next", "artifacts", "failure"}
+    data = {k: v for k, v in payload.items() if k not in reserved}
+    envelope: dict[str, Any] = {
+        "ok": bool(is_ok),
+        "schema": schema,
+        "summary": summary[:200],
+        "next": next_hint,
+        "artifacts": artifacts,
+        "failure": failure,
+    }
+    envelope.update(data)
+    return envelope
+
+
 def emit(payload: Any) -> int:
-    raw = json.dumps(payload, ensure_ascii=False, indent=2)
+    wrapped = _envelope(payload)
+    raw = json.dumps(wrapped, ensure_ascii=False, indent=2)
     if GLOBAL_JQ:
         jq_bin = shutil.which("jq")
         if not jq_bin:
-            print(json.dumps({"status": "error", "error": "jq not found", "hint": "Install jq or omit --jq."}, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": False, "schema": "ab.jq.v1", "error": "jq not found", "hint": "Install jq or omit --jq."}, ensure_ascii=False, indent=2))
             return 1
         proc = subprocess.run([jq_bin, "-c", GLOBAL_JQ], input=raw, capture_output=True, text=True)
         if proc.returncode != 0:
-            print(json.dumps({"status": "error", "error": "jq failed", "jq": GLOBAL_JQ, "stderr": proc.stderr.strip()}, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": False, "schema": "ab.jq.v1", "error": "jq failed", "jq": GLOBAL_JQ, "stderr": proc.stderr.strip()}, ensure_ascii=False, indent=2))
             return proc.returncode or 1
         print(proc.stdout.rstrip())
         return 0
@@ -2683,9 +2720,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    global GLOBAL_COMMAND
     sys.argv = extract_global_flags(sys.argv)
     parser = build_parser()
     args = parser.parse_args()
+    GLOBAL_COMMAND = (args.command or "unknown").replace("_", "")
     try:
         return int(args.func(args) or 0)
     except KeyboardInterrupt:

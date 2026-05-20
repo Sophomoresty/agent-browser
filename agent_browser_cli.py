@@ -104,6 +104,8 @@ def fail(message: str, *, details: Any | None = None, exit_code: int = 1) -> int
     payload: dict[str, Any] = {"status": "error", "error": message}
     if details is not None:
         payload["details"] = details
+        if isinstance(details, dict) and details.get("action"):
+            payload["action"] = details["action"]
     emit(payload)
     return exit_code
 
@@ -2088,7 +2090,7 @@ def _launch_managed_chrome(port: int = BRIDGE_PORT) -> dict[str, Any]:
         if info:
             return {"ok": True, "launched": True, "browser_url": f"http://127.0.0.1:{port}", "ws_endpoint": info.get("webSocketDebuggerUrl", ""), "chrome_binary": chrome, "profile": profile, "isolated": True}
         time.sleep(0.5)
-    return {"ok": False, "error": "Managed Chrome launched but DevTools not reachable within timeout", "chrome_binary": chrome, "profile": profile}
+    return {"ok": False, "error": "Managed Chrome launched but DevTools not reachable within timeout", "chrome_binary": chrome, "profile": profile, "action": "agent-browser-cli bridge-health"}
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
@@ -2115,10 +2117,26 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
 def cmd_bridge_state(_: argparse.Namespace) -> int:
     state = _read_bridge_state()
     if not state:
-        return emit({"ok": False, "error": "No bridge state file", "path": str(BRIDGE_STATE_FILE)})
+        return emit({"ok": False, "error": "No bridge state file", "path": str(BRIDGE_STATE_FILE), "action": "agent-browser-cli bridge-up"})
     info = _bridge_devtools_reachable(BRIDGE_PORT)
-    state["live"] = info is not None
-    return emit(state)
+    live = info is not None
+    # Extract compact summary to avoid dumping 100KB+ state file
+    chrome = state.get("chrome", {})
+    compact = {
+        "ok": live,
+        "live": live,
+        "port": BRIDGE_PORT,
+        "chrome_binary": chrome.get("chrome_binary", {}).get("path", ""),
+        "chrome_version": chrome.get("chrome_binary", {}).get("version", ""),
+        "profile_dir": chrome.get("profile_dir", {}).get("windows_path", ""),
+        "devtools_ok": bool(chrome.get("devtools", {}).get("ok")),
+        "cdp_http_running": bool(chrome.get("cdp_http", {}).get("running")),
+        "state_file": str(BRIDGE_STATE_FILE),
+        "generated_at": state.get("generated_at", ""),
+    }
+    if not live:
+        compact["action"] = "agent-browser-cli bridge-up"
+    return emit(compact)
 
 
 def cmd_chrome_state(args: argparse.Namespace) -> int:
@@ -2359,17 +2377,27 @@ def cmd_print_to_pdf(args: argparse.Namespace) -> int:
 
 def cmd_sync_user_session(args: argparse.Namespace) -> int:
     sync_domain = getattr(args, "sync_domain", None)
-    # Read cookies from user Chrome profile via CDP on bridge port
     port = BRIDGE_PORT
     info = _bridge_devtools_reachable(port)
     if not info:
-        return fail("Bridge not reachable for cookie sync")
+        return fail("Bridge not reachable for cookie sync", details={"action": "agent-browser-cli bridge-up"})
     ws_url = info.get("webSocketDebuggerUrl", "")
-    filter_domain = f', "domain": {json.dumps(sync_domain)}' if sync_domain else ""
-    node_script = f"""
+    # Read cookies from user Chrome profile on DevTools port (19221)
+    user_chrome_port = MANAGED_CHROME_PORT
+    user_info = _bridge_devtools_reachable(user_chrome_port)
+    if not user_info:
+        # Fallback: read from managed Chrome itself (same-browser cookie export)
+        source_ws = ws_url
+        source_label = "managed-chrome"
+    else:
+        source_ws = user_info.get("webSocketDebuggerUrl", ws_url)
+        source_label = "user-chrome"
+    filter_expr = f'"domain": {json.dumps(sync_domain)}' if sync_domain else ""
+    # Step 1: Read cookies from source
+    read_script = f"""
 const WebSocket = require('ws');
-const ws = new WebSocket({json.dumps(ws_url)});
-ws.on('open', () => ws.send(JSON.stringify({{id:1, method:'Storage.getCookies', params:{{{filter_domain[2:] if filter_domain else ""}}}}})));
+const ws = new WebSocket({json.dumps(source_ws)});
+ws.on('open', () => ws.send(JSON.stringify({{id:1, method:'Storage.getCookies', params:{{{filter_expr}}}}})));
 ws.on('message', (data) => {{
   const msg = JSON.parse(data);
   if (msg.id === 1) {{ console.log(JSON.stringify(msg.result || msg)); ws.close(); }}
@@ -2377,15 +2405,35 @@ ws.on('message', (data) => {{
 ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
 setTimeout(() => {{ ws.close(); process.exit(1); }}, 10000);
 """
-    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15)
+    proc = subprocess.run(["node", "-e", read_script], capture_output=True, text=True, timeout=15)
     if proc.returncode != 0:
-        return fail("Cookie sync failed", details={"stderr": proc.stderr.strip()})
+        return fail("Cookie read failed", details={"stderr": proc.stderr.strip(), "source": source_label})
     try:
         result = json.loads(proc.stdout.strip())
     except Exception:
-        return fail("Cookie sync response not JSON", details={"stdout": proc.stdout[:500]})
+        return fail("Cookie read response not JSON", details={"stdout": proc.stdout[:500]})
     cookies = result.get("cookies", [])
-    return emit({"ok": True, "synced_cookies": len(cookies), "domain": sync_domain, "cookies": cookies[:50]})
+    if not cookies:
+        return emit({"ok": True, "synced_cookies": 0, "domain": sync_domain, "source": source_label, "note": "no cookies found"})
+    # Step 2: Write cookies to managed Chrome (if source was user Chrome)
+    if source_label == "user-chrome" and ws_url != source_ws:
+        cookie_params = json.dumps(cookies[:200], ensure_ascii=False)
+        write_script = f"""
+const WebSocket = require('ws');
+const ws = new WebSocket({json.dumps(ws_url)});
+const cookies = {cookie_params};
+ws.on('open', () => ws.send(JSON.stringify({{id:1, method:'Storage.setCookies', params:{{cookies}}}})));
+ws.on('message', (data) => {{
+  const msg = JSON.parse(data);
+  if (msg.id === 1) {{ console.log(JSON.stringify({{ok:true, set:cookies.length}})); ws.close(); }}
+}});
+ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
+setTimeout(() => {{ ws.close(); process.exit(1); }}, 10000);
+"""
+        write_proc = subprocess.run(["node", "-e", write_script], capture_output=True, text=True, timeout=15)
+        if write_proc.returncode != 0:
+            return fail("Cookie write to managed Chrome failed", details={"stderr": write_proc.stderr.strip()})
+    return emit({"ok": True, "synced_cookies": len(cookies), "domain": sync_domain, "source": source_label, "cookies": cookies[:20]})
 
 
 class HiddenAwareArgumentParser(argparse.ArgumentParser):

@@ -12,7 +12,7 @@ from typing import Any
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import cdp
-from .config import LIVE_PORT, USER_CHROME_COOKIES, WINDOWS_HOME
+from .config import LIVE_PORT, USER_CHROME_COOKIES, USER_CHROME_PROFILE, WINDOWS_HOME
 from . import live
 
 CHROME_EPOCH_DELTA = 11644473600
@@ -24,30 +24,43 @@ def _domain_clause(domain: str | None) -> tuple[str, tuple[Any, ...]]:
     return " WHERE host_key LIKE ?", (f"%{domain.lstrip('.')}%",)
 
 
-def _fallback_cookie_paths(primary: Path) -> list[Path]:
+def _fallback_cookie_paths(primary: Path, *, all_profiles: bool = False) -> list[Path]:
     paths = [primary]
     user_data = WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data"
-    for profile in ("Profile 1", "Default"):
+    profiles = ["Profile 1", "Default"]
+    if all_profiles and user_data.exists():
+        profiles.extend(p.name for p in sorted(user_data.iterdir()) if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile ")))
+    for profile in profiles:
         p = user_data / profile / "Network/Cookies"
         if p not in paths:
             paths.append(p)
     return paths
 
 
-def _copy_first_readable(paths: list[Path]) -> tuple[Path | None, Path | None, str | None]:
-    last_error = None
+def _copy_readable(paths: list[Path]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
     for cookie_path in paths:
+        item: dict[str, Any] = {"path": str(cookie_path), "exists": cookie_path.exists(), "ok": False}
         if not cookie_path.exists():
+            rows.append(item)
             continue
         with tempfile.NamedTemporaryFile(delete=False) as tmp:
             tmp_path = Path(tmp.name)
         try:
             shutil.copy2(cookie_path, tmp_path)
-            return cookie_path, tmp_path, None
+            item.update({"ok": True, "tmp": tmp_path})
         except Exception as exc:
-            last_error = f"{cookie_path}: {exc}"
+            item["error"] = str(exc)
             tmp_path.unlink(missing_ok=True)
-    return None, None, last_error
+        rows.append(item)
+    return rows
+
+
+def _profile_name_for_cookie_path(path: Path) -> str:
+    try:
+        return path.parents[1].name
+    except Exception:
+        return ""
 
 
 def get_chrome_master_key() -> bytes | None:
@@ -85,31 +98,52 @@ def decrypt_cookie_value(encrypted: bytes, fallback_value: bytes | str | None, m
     return None
 
 
-def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, include_values: bool = False) -> dict[str, Any]:
-    source, tmp_path, error = _copy_first_readable(_fallback_cookie_paths(USER_CHROME_COOKIES))
-    if not source or not tmp_path:
-        return {"ok": False, "error": "cookie_db_unreadable", "path": str(USER_CHROME_COOKIES), "detail": error, "recovery": "Close user Chrome or set AGENT_BROWSER_USER_CHROME_PROFILE to an unlocked profile."}
+def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, include_values: bool = False, all_profiles: bool = False) -> dict[str, Any]:
+    copied = _copy_readable(_fallback_cookie_paths(USER_CHROME_COOKIES, all_profiles=all_profiles))
+    readable = [item for item in copied if item.get("ok") and item.get("tmp")]
+    if not readable:
+        errors = [f"{item.get('path')}: {item.get('error') or 'missing'}" for item in copied if item.get("error") or not item.get("exists")]
+        return {"ok": False, "error": "cookie_db_unreadable", "path": str(USER_CHROME_COOKIES), "checked": [{"path": item.get("path"), "exists": item.get("exists"), "ok": item.get("ok"), "error": item.get("error")} for item in copied], "detail": "; ".join(errors[-5:]), "recovery": "Close user Chrome or set AGENT_BROWSER_USER_CHROME_PROFILE to an unlocked profile."}
     clause, params = _domain_clause(domain)
     rows: list[dict[str, Any]] = []
     master_key = get_chrome_master_key() if include_values else None
+    profile_summaries: list[dict[str, Any]] = []
     try:
-        con = sqlite3.connect(str(tmp_path))
-        try:
-            cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value,value FROM cookies{clause} LIMIT ?", (*params, limit))
-            raw_rows = cur.fetchall()
-        except sqlite3.OperationalError:
-            cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies{clause} LIMIT ?", (*params, limit))
-            raw_rows = [(*r, b"") for r in cur.fetchall()]
-        for host, name, path, expires, secure, httponly, encrypted, value in raw_rows:
-            item = {"host_key": host, "name": name, "path": path, "expires_utc": expires, "secure": bool(secure), "httpOnly": bool(httponly), "encrypted_len": len(encrypted or b""), "value_present": bool(value)}
-            if include_values:
-                item["value"] = decrypt_cookie_value(encrypted or b"", value, master_key)
-                item["decrypted"] = item["value"] is not None
-            rows.append(item)
-        con.close()
+        remaining = limit
+        for copied_item in readable:
+            if remaining <= 0:
+                break
+            source = Path(str(copied_item["path"]))
+            tmp_path = Path(copied_item["tmp"])
+            profile = _profile_name_for_cookie_path(source)
+            profile_count = 0
+            try:
+                con = sqlite3.connect(str(tmp_path))
+                try:
+                    cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value,value FROM cookies{clause} LIMIT ?", (*params, remaining))
+                    raw_rows = cur.fetchall()
+                except sqlite3.OperationalError:
+                    cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies{clause} LIMIT ?", (*params, remaining))
+                    raw_rows = [(*r, b"") for r in cur.fetchall()]
+                for host, name, path, expires, secure, httponly, encrypted, value in raw_rows:
+                    item = {"host_key": host, "name": name, "path": path, "expires_utc": expires, "secure": bool(secure), "httpOnly": bool(httponly), "encrypted_len": len(encrypted or b""), "value_present": bool(value), "profile": profile, "source": str(source)}
+                    if include_values:
+                        item["value"] = decrypt_cookie_value(encrypted or b"", value, master_key)
+                        item["decrypted"] = item["value"] is not None
+                    rows.append(item)
+                    profile_count += 1
+                    remaining -= 1
+                con.close()
+                profile_summaries.append({"profile": profile, "source": str(source), "count": profile_count, "readable": True})
+            except Exception as exc:
+                profile_summaries.append({"profile": profile, "source": str(source), "count": 0, "readable": False, "error": str(exc)})
     finally:
-        tmp_path.unlink(missing_ok=True)
-    return {"ok": True, "domain": domain, "source": str(source), "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": bool(master_key) if include_values else None}
+        for copied_item in readable:
+            tmp = copied_item.get("tmp")
+            if tmp:
+                Path(tmp).unlink(missing_ok=True)
+    primary_source = next((item["source"] for item in profile_summaries if item.get("count")), profile_summaries[0]["source"] if profile_summaries else str(USER_CHROME_COOKIES))
+    return {"ok": True, "domain": domain, "source": primary_source, "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": bool(master_key) if include_values else None, "profiles": profile_summaries, "checked": [{"path": item.get("path"), "exists": item.get("exists"), "ok": item.get("ok"), "error": item.get("error")} for item in copied], "allProfiles": all_profiles, "configuredProfile": USER_CHROME_PROFILE}
 
 
 def _chrome_expires_to_unix(value: int | float | None) -> float | None:

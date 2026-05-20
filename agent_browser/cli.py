@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); p.add_argument("--execute", action="store_true"); p.add_argument("--include-unowned", action="store_true"); p.add_argument("--url-pattern", default=""); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_tabs_cleanup)
 
     for name in ("cookie-sync", "sync-user-session"):
-        p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)
+        p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--all", "--all-profiles", dest="all_profiles", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)
 
     p = sub.add_parser("download"); p.add_argument("url"); p.add_argument("-o", "--output"); p.add_argument("--filename"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=60.0); p.add_argument("--allow-direct", action="store_true"); p.set_defaults(func=core.cmd_download)
 

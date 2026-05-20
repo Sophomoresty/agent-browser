@@ -231,7 +231,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
     source = "sqlite"
     rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit) if args.source in {"auto", "live"} else {"ok": False}
     if not rows.get("ok") or (not rows.get("count") and args.source == "auto"):
-        rows = read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute))
+        rows = read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute), all_profiles=bool(getattr(args, "all_profiles", False)))
     else:
         source = "live"
     if not rows.get("ok"):
@@ -242,7 +242,8 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
     summary["sourceMode"] = source
     if not args.execute:
         summary["note"] = "dry-run only; run --execute to write via CDP"
-        next_command = f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'} --execute --compact" if rows.get("count", 0) > 0 else None
+        all_flag = " --all" if getattr(args, "all_profiles", False) else ""
+        next_command = f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'}{all_flag} --execute --compact" if rows.get("count", 0) > 0 else None
         failure = None if rows.get("count", 0) > 0 else {"error_class": "auth_state_missing", "symptoms": ["no cookies found for requested domain"], "recovery": {"command": "agent-browser-cli open-and-scan https://<domain> --compact"}}
         return emit(make(rows.get("count", 0) > 0, "cookie-sync", "cookie sync dry-run ready" if rows.get("count", 0) > 0 else "cookie sync dry-run found no cookies", data=summary, next_command=next_command, failure=failure), compact=args.compact)
     bridge_state = bridge.ensure_bridge(BRIDGE_PORT, chrome_port=CHROME_PORT)
@@ -252,7 +253,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
     decryptable = rows_to_cdp_cookies(rows.get("cookies", []), limit=min(args.limit, 300))
     summary["decryptable_count"] = len(decryptable)
     if not decryptable:
-        return emit(make(False, "cookie-sync", "no decryptable cookies to write", data=summary, failure={"error_class": "cookie_decrypt_unavailable", "symptoms": ["Chrome cookie values are unavailable, likely app-bound encrypted or locked source profile"], "recovery": {"command": "agent-browser-cli cookie-sync --domain <domain> --dry-run --compact"}}), compact=args.compact)
+        return emit(make(False, "cookie-sync", "no decryptable cookies to write", data=summary, failure={"error_class": "cookie_decrypt_unavailable", "symptoms": ["Chrome cookie values are unavailable, likely app-bound encrypted or locked source profile"], "recovery": {"command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run --compact"}}), compact=args.compact)
     write = write_cdp_cookies(decryptable, ws_url=bridge_state["ws_endpoint"], timeout=20)
     summary["write"] = {k: v for k, v in write.items() if k != "response"}
     verify = cdp.node_cdp_call(bridge_state["ws_endpoint"], "Storage.getCookies", {}, timeout=20)

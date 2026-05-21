@@ -58,6 +58,6 @@ agent-browser-cli browser-cdp-command Browser.getVersion --compact
 - 下载以文件落盘和大小稳定为准.
 
 
-## MCP policy
+## Runtime policy
 
-AB 默认不启用 MCP, 不加载外部 MCP server, 不启动旧兼容 runtime. 旧 `site/fetch/network/snapshot/start` 等入口只返回 `legacy_command_removed` JSON 和 replacement; 逆向与 hook 能力切到 `jsh`.
+AB 默认只执行 native managed-Chrome 能力, 不加载外部 tool-server 或旧兼容 runtime. 旧 `site/fetch/network/snapshot/start` 等入口只返回 `legacy_command_removed` JSON 和 replacement; 逆向与 hook 能力切到 `jsh`.

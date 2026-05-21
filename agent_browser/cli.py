@@ -90,8 +90,7 @@ def _retired_command(args: list[str], *, compact: bool) -> int:
         recovery=recovery,
         data={
             "command": command,
-            "policy": "AB no longer loads external MCP runtime or legacy runtime; use native high-level AB commands or jsh for reverse tasks.",
-            "mcpRuntimeUsed": False,
+            "policy": "AB no longer loads retired external runtime; use native high-level AB commands or jsh for reverse tasks.",
             "replacement": recovery,
         },
         compact=compact,

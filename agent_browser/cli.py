@@ -1,12 +1,7 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import importlib.util
-import io
 import sys
-from pathlib import Path
-
 from .commands import core
 from .config import BRIDGE_PORT, CHROME_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
@@ -19,15 +14,53 @@ NEW_COMMANDS = {
     "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab",
 }
 
-COMPAT_COMMANDS = {
-    "start", "stop", "restart", "status", "logs", "wait-tabs",
-    "switch-tab", "open-url", "open",
-    "execute-js", "js", "cdp-command", "cdp-batch", "get-cookies", "cookies",
-    "list-extensions", "capture-page-screenshot", "screenshot", "site", "fetch",
-    "network", "console", "errors", "trace", "snapshot", "click", "hover", "check",
-    "uncheck", "fill", "type", "select", "get", "press", "scroll", "wait", "back",
-    "forward", "refresh", "guide", "discourse-extract", "bind", "unbind",
-    "bindings", "print-to-pdf", "_serve",
+RETIRED_COMMANDS = {
+    "start": "agent-browser-cli bridge-up --compact",
+    "stop": "agent-browser-cli tabs-cleanup --execute --compact",
+    "restart": "agent-browser-cli bridge-up --force-restart --compact",
+    "status": "agent-browser-cli bridge-health --compact",
+    "logs": "agent-browser-cli doctor --compact",
+    "wait-tabs": "agent-browser-cli bridge-health --compact",
+    "switch-tab": "agent-browser-cli observe --url <url> --compact",
+    "open-url": "agent-browser-cli open-and-scan <url> --compact",
+    "open": "agent-browser-cli open-and-scan <url> --compact",
+    "execute-js": "agent-browser-cli browser-cdp-command Runtime.evaluate --params-json '{\"expression\":\"...\"}' --compact",
+    "js": "agent-browser-cli browser-cdp-command Runtime.evaluate --params-json '{\"expression\":\"...\"}' --compact",
+    "cdp-command": "agent-browser-cli browser-cdp-command <method> --params-json '{}' --compact",
+    "cdp-batch": "agent-browser-cli browser-cdp-command <method> --params-json '{}' --compact",
+    "get-cookies": "agent-browser-cli cookie-sync --domain <domain> --dry-run --compact",
+    "cookies": "agent-browser-cli cookie-sync --domain <domain> --dry-run --compact",
+    "list-extensions": "agent-browser-cli bridge-health --compact",
+    "capture-page-screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
+    "screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
+    "site": "jsh route '<browser/API task>' --compact",
+    "fetch": "agent-browser-cli page-fetch <url> --url <page-url> --compact",
+    "network": "jsh live capture --filter <keyword> --compact",
+    "console": "jsh cdp capture-current --filter console --compact",
+    "errors": "jsh cdp capture-current --filter error --compact",
+    "trace": "agent-browser-cli observe --mode refs --compact",
+    "snapshot": "agent-browser-cli observe --mode refs --compact",
+    "click": "agent-browser-cli act --action click --ref @1 --compact",
+    "hover": "agent-browser-cli act --action click --ref @1 --compact",
+    "check": "agent-browser-cli act --action click --ref @1 --compact",
+    "uncheck": "agent-browser-cli act --action click --ref @1 --compact",
+    "fill": "agent-browser-cli act --action fill --ref @1 --value <value> --compact",
+    "type": "agent-browser-cli act --action fill --ref @1 --value <value> --compact",
+    "select": "agent-browser-cli act --action fill --ref @1 --value <value> --compact",
+    "get": "agent-browser-cli act --action get --ref @1 --compact",
+    "press": "agent-browser-cli act --action press --ref @1 --value Enter --compact",
+    "scroll": "agent-browser-cli act --action scroll --ref @1 --compact",
+    "wait": "agent-browser-cli wait-page --until load --compact",
+    "back": "agent-browser-cli browser-cdp-command Page.navigateToHistoryEntry --params-json '{}' --compact",
+    "forward": "agent-browser-cli browser-cdp-command Page.navigateToHistoryEntry --params-json '{}' --compact",
+    "refresh": "agent-browser-cli browser-cdp-command Page.reload --params-json '{}' --compact",
+    "guide": "agent-browser-cli schema --compact",
+    "discourse-extract": "agent-browser-cli task extract <url> --mode text --compact",
+    "bind": "agent-browser-cli observe --url <url> --compact",
+    "unbind": "agent-browser-cli tabs-cleanup --compact",
+    "bindings": "agent-browser-cli list-tabs --compact",
+    "print-to-pdf": "agent-browser-cli browser-cdp-command Page.printToPDF --params-json '{}' --compact",
+    "_serve": "agent-browser-cli bridge-up --compact",
 }
 
 
@@ -46,29 +79,24 @@ class AgentJsonArgumentParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
-def compat_main(argv: list[str]) -> int:
-    path = Path(__file__).resolve().parent.parent / "agent_browser_cli.py"
-    spec = importlib.util.spec_from_file_location("agent_browser_runtime_cli", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load agent browser compatibility runtime from {path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    old = sys.argv[:]
-    err = io.StringIO()
-    compact = "--compact" in argv
-    try:
-        sys.argv = [old[0], *argv]
-        try:
-            with contextlib.redirect_stderr(err):
-                return int(mod.main() or 0)
-        except SystemExit as exc:
-            code = exc.code if isinstance(exc.code, int) else 1
-            if code == 0:
-                return 0
-            message = (err.getvalue().strip() or f"compat command exited with code {code}").splitlines()[-1]
-            return fail("args", message, error_class="invalid_args", recovery=f"{TOOL_NAME} schema --compact", data={"stderr": err.getvalue()[-1200:]}, compact=compact, exit_code=code)
-    finally:
-        sys.argv = old
+
+def _retired_command(args: list[str], *, compact: bool) -> int:
+    command = next((a for a in args if not a.startswith("-")), "")
+    recovery = RETIRED_COMMANDS.get(command, f"{TOOL_NAME} schema --compact")
+    return fail(
+        "args",
+        f"legacy command removed: {command}",
+        error_class="legacy_command_removed",
+        recovery=recovery,
+        data={
+            "command": command,
+            "policy": "AB no longer loads external MCP runtime or legacy runtime; use native high-level AB commands or jsh for reverse tasks.",
+            "mcpRuntimeUsed": False,
+            "replacement": recovery,
+        },
+        compact=compact,
+        exit_code=2,
+    )
 
 
 def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
@@ -151,10 +179,10 @@ def main(argv: list[str] | None = None) -> int:
         parser = build_parser()
         parser.print_help()
         return 0
-    if command not in NEW_COMMANDS and command not in COMPAT_COMMANDS:
-        return fail("args", f"unknown command: {command}", error_class="unknown_command", recovery=f"{TOOL_NAME} schema --compact", compact=compact, exit_code=2)
+    if command in RETIRED_COMMANDS:
+        return _retired_command(cleaned, compact=compact)
     if command not in NEW_COMMANDS:
-        return compat_main(argv)
+        return fail("args", f"unknown command: {command}", error_class="unknown_command", recovery=f"{TOOL_NAME} schema --compact", compact=compact, exit_code=2)
     parser = build_parser()
     args = parser.parse_args(cleaned)
     args.compact = compact or bool(getattr(args, "compact", False))

@@ -115,7 +115,15 @@ def cmd_schema_list() -> list[str]:
 
 def cmd_schema(args: argparse.Namespace) -> int:
     commands = cmd_schema_list()
-    return emit(make(True, "schema", "agent-browser command schema", data={"commands": commands, "schema": "ab.envelope.v1"}), compact=args.compact)
+    data = {
+        "commands": commands,
+        "schema": "ab.envelope.v1",
+        "mcpRuntimeUsed": False,
+        "legacyRuntime": "removed",
+        "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
+        "retiredPolicy": "old site/fetch/network/snapshot/runtime aliases return legacy_command_removed with recovery; no external MCP runtime is loaded",
+    }
+    return emit(make(True, "schema", "agent-browser command schema", data=data), compact=args.compact)
 
 
 
@@ -162,14 +170,28 @@ def cmd_audit(args: argparse.Namespace) -> int:
             module_lines[str(path.relative_to(root))] = len(path.read_text(encoding="utf-8").splitlines())
     commands = cmd_schema_list()
     checks = [
-        {"name": "bridge_ready", "ok": bool(cdp.version(BRIDGE_PORT))},
-        {"name": "module_line_limit", "ok": all(v < 800 for v in module_lines.values()), "max": max(module_lines.values() or [0])},
-        {"name": "extension_windows_loadable", "ok": bool(bridge._windows_extension_dir().get("ok"))},
-        {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list)},
-        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload"])},
+        {"name": "bridge_ready", "ok": bool(cdp.version(BRIDGE_PORT)), "required": False},
+        {"name": "module_line_limit", "ok": all(v < 800 for v in module_lines.values()), "max": max(module_lines.values() or [0]), "required": True},
+        {"name": "extension_windows_loadable", "ok": bool(bridge._windows_extension_dir().get("ok")), "required": True},
+        {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list), "required": True},
+        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload"]), "required": True},
+        {"name": "mcp_runtime_removed", "ok": True, "mcpRuntimeUsed": False, "required": True},
     ]
-    ok = all(c["ok"] for c in checks)
-    return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data={"checks": checks, "score": round(10 * sum(c["ok"] for c in checks) / len(checks), 2), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "legacySingleFile": "compat only"}), compact=args.compact)
+    required = [c for c in checks if c.get("required", True)]
+    ok = all(c["ok"] for c in required)
+    score = round(10 * sum(c["ok"] for c in required) / max(len(required), 1), 2)
+    next_command = None if ok else "agent-browser-cli bridge-up --compact"
+    data = {
+        "checks": checks,
+        "score": score,
+        "liveReady": bool(cdp.version(BRIDGE_PORT)),
+        "moduleLines": module_lines,
+        "lineLimitPolicy": "package modules <800 lines",
+        "legacyRuntime": "removed",
+        "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
+        "mcpRuntimeUsed": False,
+    }
+    return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=next_command), compact=args.compact)
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:

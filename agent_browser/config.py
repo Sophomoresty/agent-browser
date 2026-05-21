@@ -42,4 +42,3 @@ CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
 LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))
 USER_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_USER_CHROME_PROFILE", "Default")
 USER_CHROME_COOKIES = Path(os.environ.get("AGENT_BROWSER_USER_CHROME_COOKIES", str(WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data" / USER_CHROME_PROFILE / "Network/Cookies")))
-PYTHON = Path(os.environ.get("AGENT_BROWSER_PYTHON", str(HOME / ".local/opt/agent-browser-mcp-venv/bin/python")))

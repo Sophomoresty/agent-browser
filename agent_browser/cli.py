@@ -9,7 +9,7 @@ from .envelope import fail
 NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
-    "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live",
+    "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
     "bridge-state", "chrome-state", "extension-path", "ext-path",
     "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab",
 }
@@ -33,7 +33,6 @@ RETIRED_COMMANDS = {
     "list-extensions": "agent-browser-cli bridge-health --compact",
     "capture-page-screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
     "screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
-    "site": "jsh route '<browser/API task>' --compact",
     "fetch": "agent-browser-cli page-fetch <url> --url <page-url> --compact",
     "network": "jsh live capture --filter <keyword> --compact",
     "console": "jsh cdp capture-current --filter console --compact",
@@ -129,15 +128,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("self-test"); p.set_defaults(func=core.cmd_self_test)
     p = sub.add_parser("audit"); p.set_defaults(func=core.cmd_audit)
 
-    p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.add_argument("--force-restart", action="store_true"); p.set_defaults(func=core.cmd_bridge_up)
+    p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.add_argument("--force-restart", action="store_true"); p.add_argument("--visible", action="store_true"); p.add_argument("--stealth", action="store_true"); p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_bridge_health)
+    p = sub.add_parser("chrome-show"); p.set_defaults(func=core.cmd_chrome_visibility)
+    p = sub.add_parser("chrome-hide"); p.set_defaults(func=core.cmd_chrome_visibility)
     p = sub.add_parser("bridge-state"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_bridge_state)
     p = sub.add_parser("chrome-state"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_chrome_state)
     p = sub.add_parser("extension-path", aliases=["ext-path"]); p.add_argument("--windows", action="store_true"); p.set_defaults(func=core.cmd_extension_path)
     p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
     p = sub.add_parser("list-tabs", aliases=["tabs"]); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_list_tabs)
     p = sub.add_parser("open-new-tab", aliases=["new-tab"]); p.add_argument("url"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_open_tab)
-    p = sub.add_parser("scan-page", aliases=["scan"]); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("scan-page", aliases=["scan"]); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("close-tab"); p.add_argument("target_id"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_close_tab)
 
     p = sub.add_parser("tabs-cleanup"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)
@@ -153,14 +154,19 @@ def build_parser() -> argparse.ArgumentParser:
     task_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="task_command", required=True)
     td = task_sub.add_parser("download"); td.add_argument("url"); td.add_argument("--out-dir", required=True); td.add_argument("--filename", default="download.bin"); td.add_argument("-o", "--output"); td.add_argument("--port", type=int, default=BRIDGE_PORT); td.add_argument("--timeout", type=float, default=60.0); td.add_argument("--allow-direct", action="store_true"); td.set_defaults(func=core.cmd_task)
     tu = task_sub.add_parser("upload"); tu.add_argument("files", nargs="+"); tu.add_argument("--url", default=None); tu.add_argument("--target-id", default=None); tu.add_argument("--selector", default="input[type=file]"); tu.add_argument("--open-new", action="store_true"); tu.add_argument("--port", type=int, default=BRIDGE_PORT); tu.add_argument("--timeout", type=float, default=15.0); tu.set_defaults(func=core.cmd_task)
-    tp = task_sub.add_parser("open-observe"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
+    tp = task_sub.add_parser("open-observe"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
     tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.set_defaults(func=core.cmd_task)
 
-    p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
-    p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("--value", default=None); p.add_argument("positional_action", nargs="?"); p.set_defaults(func=core.cmd_act)
-    p = sub.add_parser("open-and-scan"); p.add_argument("url"); p.add_argument("--mode", choices=["all", "refs", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("--value", default=None); p.add_argument("--monitor", action="store_true"); p.add_argument("positional_action", nargs="?"); p.set_defaults(func=core.cmd_act)
+    p = sub.add_parser("open-and-scan"); p.add_argument("url"); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--engine", choices=["chrome", "camofox"], default="chrome"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("page-fetch"); p.add_argument("fetch_url"); p.add_argument("--url", dest="page_url", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=20.0); p.add_argument("--max-chars", type=int, default=20000); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("wait-page"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--until", choices=["load", "selector", "text", "network-idle"], default="load"); p.add_argument("--value", default=None); p.add_argument("--timeout", type=float, default=20.0); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_wait_page)
+
+    p = sub.add_parser("site")
+    site_sub = p.add_subparsers(dest="site_command", required=True)
+    sg = site_sub.add_parser("guide"); sg.add_argument("domain"); sg.set_defaults(func=core.cmd_site)
+
     p = sub.add_parser("live")
     live_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="live_command", required=True)
     lp = live_sub.add_parser("start"); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)

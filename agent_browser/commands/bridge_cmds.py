@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+import argparse
+import json
+
+from agent_browser import bridge, cdp, live
+from agent_browser.config import BRIDGE_PORT, CHROME_PORT
+from agent_browser.envelope import emit, fail, make
+
+
+def cmd_bridge_up(args: argparse.Namespace) -> int:
+    state = bridge.ensure_bridge(
+        args.port,
+        chrome_port=args.chrome_port,
+        force_restart=bool(getattr(args, "force_restart", False)),
+        visible=bool(getattr(args, "visible", False)),
+        stealth=bool(getattr(args, "stealth", False)),
+    )
+    live_state = live.start_live_bridge(args.live_port)
+    state["live"] = live_state
+    return emit(make(bool(state.get("ok")), "bridge-up", "managed Chrome bridge ready" if state.get("ok") else "bridge not ready", data=state, next_command="agent-browser-cli bridge-health --compact"), compact=args.compact)
+
+
+def cmd_bridge_health(args: argparse.Namespace) -> int:
+    info = cdp.version(args.port); tabs = cdp.tabs(args.port); live_state = live.live_status(args.live_port); live_link = live.live_link_status(args.live_port); chrome_info = cdp.version(CHROME_PORT); ext = bridge._windows_extension_dir(); launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
+    target_info = None; ext_targets = []
+    if info and info.get("webSocketDebuggerUrl"):
+        target_info = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.getTargets", {}, timeout=10)
+        target_infos = target_info.get("response", {}).get("result", {}).get("targetInfos", []) if target_info.get("ok") else []
+        ext_targets = [t for t in target_infos if t.get("url", "").startswith("chrome-extension://") or t.get("type") in {"service_worker", "background_page"}]
+    ok = bool(info) and bool(chrome_info) and bool(ext.get("ok")) and bool(launch.get("ok"))
+    data = {"port": args.port, "chrome_port": CHROME_PORT, "devtools_reachable": bool(info), "target_devtools_reachable": bool(chrome_info), "proxy_matches_target": bool(info and chrome_info and info.get("Browser") == chrome_info.get("Browser")), "tab_count": len(tabs), "version_info": info, "target_version_info": chrome_info, "managedExtension": ext, "launch": launch, "extension_target_count": len(ext_targets), "extension_targets": ext_targets[:5], "target_probe": target_info, "live": live_state, "live_link": live_link}
+    return emit(make(ok, "bridge-health", "bridge reachable" if ok else "bridge not ready", data=data, next_command=None if ok and live_state.get("ok") else "agent-browser-cli bridge-up --compact"), compact=args.compact)
+
+
+def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
+    info = cdp.version(args.port)
+    if not info or not info.get("webSocketDebuggerUrl"):
+        return fail("browser-cdp-command", "bridge_not_ready", error_class="bridge_not_ready", recovery="agent-browser-cli bridge-up --compact", compact=args.compact)
+    params = json.loads(args.params_json or "{}")
+    result = cdp.node_cdp_call(info["webSocketDebuggerUrl"], args.method, params, timeout=args.timeout)
+    return emit(make(bool(result.get("ok")), "browser-cdp-command", args.method, data=result), compact=args.compact)
+
+
+def cmd_chrome_visibility(args: argparse.Namespace) -> int:
+    visible = getattr(args, "command", "chrome-hide") == "chrome-show"
+    result = bridge.set_chrome_visible(CHROME_PORT, visible=visible)
+    return emit(make(bool(result.get("ok")), getattr(args, "command", "chrome-visibility"), "chrome shown" if visible else "chrome hidden", data=result, failure=None if result.get("ok") else {"error_class": "chrome_window_not_found", "symptoms": [str(result.get("error") or "managed Chrome window not found")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)

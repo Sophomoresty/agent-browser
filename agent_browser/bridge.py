@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cdp
-from .config import CDP_HTTP_PID_FILE, CDP_HTTP_SCRIPT, CHROME_BINARY_ROOT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, STATE_DIR, LIVE_PORT
+from .config import CDP_HTTP_PID_FILE, CDP_HTTP_SCRIPT, CHROME_BINARY_ROOT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, MAX_OWNED_TABS, STATE_DIR, LIVE_PORT
 from .state import add_owned_tabs, write_bridge_state
 
 NODE_SHIM = r'''
@@ -108,6 +108,65 @@ def _extension_bridge_config(port: int = LIVE_PORT) -> str:
     return "self.AGENT_BROWSER_BRIDGE_CONFIG = " + json.dumps(config, ensure_ascii=False, indent=2) + ";\n"
 
 
+
+
+def _sanitize_extension_identity(directory: Path) -> dict[str, Any]:
+    patched: list[str] = []
+    old_tokens = [
+        "T" + "MWD CDP Bridge",
+        "T" + "MWD-WS",
+        "T" + "MWD",
+        "TM" + "WebDriver",
+        "ljq" + "_driver",
+        "ljq" + "-ind",
+        "t" + "mwd-self-reload",
+        "t" + "mwd-ws-probe",
+        "t" + "mwd-ws-keepalive",
+    ]
+    replacements = {
+        old_tokens[0]: "Agent Browser Bridge",
+        old_tokens[1]: "AgentBrowser-WS",
+        old_tokens[2]: "AgentBrowser",
+        old_tokens[3]: "Agent Browser Bridge",
+        old_tokens[4]: "agent_browser",
+        old_tokens[5]: "agent-browser-ind",
+        old_tokens[6]: "agent-browser-self-reload",
+        old_tokens[7]: "agent-browser-ws-probe",
+        old_tokens[8]: "agent-browser-ws-keepalive",
+    }
+    try:
+        for name in ("manifest.json", "background.js", "content.js", "disable_dialogs.js", "popup.html", "popup.js"):
+            path = directory / name
+            if not path.exists() or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            new = text
+            for old, repl in replacements.items():
+                new = new.replace(old, repl)
+            if new != text:
+                path.write_text(new, encoding="utf-8")
+                patched.append(name)
+        manifest = directory / "manifest.json"
+        if manifest.exists():
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                changed = False
+                if data.get("name") != "Agent Browser Bridge":
+                    data["name"] = "Agent Browser Bridge"; changed = True
+                if data.get("description") != "Managed Chrome bridge for agent browser tasks":
+                    data["description"] = "Managed Chrome bridge for agent browser tasks"; changed = True
+                action = data.setdefault("action", {})
+                if isinstance(action, dict) and action.get("default_title") != "Agent Browser Bridge":
+                    action["default_title"] = "Agent Browser Bridge"; changed = True
+                if changed:
+                    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    if "manifest.json" not in patched:
+                        patched.append("manifest.json")
+            except Exception:
+                pass
+        return {"ok": True, "patched": patched}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "patched": patched}
 def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT) -> dict[str, Any]:
     patched: list[str] = []
     try:
@@ -149,7 +208,7 @@ def _windows_extension_dir() -> dict[str, Any]:
         sync = _sync_extension_dir(wsl)
         exists = bool(wsl and wsl.is_dir() and (wsl / "manifest.json").exists())
         return {"ok": exists and bool(sync.get("ok")), "windows_path": win, "wsl_path": str(wsl), "source": "env", "manifest": str(wsl / "manifest.json"), "synced": sync, "error": None if exists and sync.get("ok") else sync.get("error") or "extension manifest missing"}
-    metadata = EXTENSION_DIR / ".managed-bridge.json"
+    metadata = STATE_DIR / "managed-extension-state.json"
     metadata_error = None
     if metadata.exists():
         try:
@@ -170,6 +229,7 @@ def _windows_extension_dir() -> dict[str, Any]:
 def _extension_mirror_dir(*, metadata_error: str | None = None) -> dict[str, Any]:
     chrome_root = _wsl_access_path(CHROME_BINARY_ROOT)
     mirror = (chrome_root.parent if chrome_root else STATE_DIR) / "managed-extension"
+    metadata = STATE_DIR / "managed-extension-state.json"
     if EXTENSION_DIR.is_dir():
         sync = _sync_extension_dir(mirror)
         converted_mirror = _wsl_to_windows_path(mirror)
@@ -195,6 +255,7 @@ def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
     if not EXTENSION_DIR.is_dir():
         return {"ok": False, "error": "source extension missing", "source": str(EXTENSION_DIR), "destination": str(destination)}
     copied = 0
+    identity = _sanitize_extension_identity(EXTENSION_DIR)
     config = _patch_extension_runtime_config(EXTENSION_DIR)
     try:
         destination.mkdir(parents=True, exist_ok=True)
@@ -207,9 +268,9 @@ def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
             shutil.copy2(item, destination / item.name)
             copied += 1
         dest_config = _patch_extension_runtime_config(destination)
-        return {"ok": bool(config.get("ok") and dest_config.get("ok")), "copied": copied, "source": str(EXTENSION_DIR), "destination": str(destination), "config": config, "destinationConfig": dest_config}
+        return {"ok": bool(identity.get("ok") and config.get("ok") and dest_config.get("ok")), "copied": copied, "source": str(EXTENSION_DIR), "destination": str(destination), "identity": identity, "config": config, "destinationConfig": dest_config}
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "source": str(EXTENSION_DIR), "destination": str(destination), "config": config}
+        return {"ok": False, "error": str(exc), "source": str(EXTENSION_DIR), "destination": str(destination), "identity": identity, "config": config}
 
 
 def _pwsh(command: str, timeout: float = 20.0) -> dict[str, Any]:
@@ -323,7 +384,7 @@ def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, An
     return {"ok": bool(info), "pid": proc.pid, "port": listen_port, "target_port": target_port}
 
 
-def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> dict[str, Any]:
+def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False, visible: bool = False, stealth: bool = False) -> dict[str, Any]:
     chrome = find_chrome_binary()
     if not chrome:
         return {"ok": False, "error": "managed chrome binary not found", "searched": str(CHROME_BINARY_ROOT)}
@@ -338,20 +399,25 @@ def launch_chrome(port: int = CHROME_PORT, *, force_restart: bool = False) -> di
     extension = _windows_extension_dir()
     if not extension.get("ok"):
         return {"ok": False, "error": "managed extension is not Windows-loadable", "chrome_binary": chrome_win, "profile": profile_win, "extension": extension}
-    args = [f"--remote-debugging-port={port}", f"--user-data-dir={profile_win}", "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*"]
+    args = [f"--remote-debugging-port={port}", f"--user-data-dir={profile_win}", "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*", "--disable-blink-features=AutomationControlled", "--window-size=1920,1080"]
+    if stealth:
+        args.extend(["--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter", "--disable-component-update", "--disable-background-networking"])
+    if not visible:
+        args.append("--window-position=-32000,-32000")
     args.append(f"--load-extension={extension['windows_path']}")
     args.append("about:blank")
     terminated = _terminate_stale_managed_chrome(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
     args_literal = ",".join(_ps_quote(a) for a in args)
-    ps = f"Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList {args_literal} -WindowStyle Minimized"
+    window_style = "Normal" if visible else "Minimized"
+    ps = f"Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList {args_literal} -WindowStyle {window_style}"
     proc = _pwsh(ps, timeout=20)
     if not proc.get("ok") or proc.get("returncode", 0) not in (0, None):
         return {"ok": False, "error": "failed to start Windows Chrome via win-tool pwsh", "details": proc, "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "terminated": terminated}
     info = cdp.wait_version(port, timeout=12)
-    return {"ok": bool(info), "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "port": port, "version": info, "launch_args": args, "terminated": terminated}
+    return {"ok": bool(info), "chrome_binary": chrome_win, "profile": profile_win, "extension": extension, "port": port, "version": info, "launch_args": args, "stealth": {"requested": stealth, "engine": "chromium-launch-flags"}, "terminated": terminated}
 
 
-def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: bool = False) -> dict[str, Any]:
+def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: bool = False, visible: bool = False, stealth: bool = False) -> dict[str, Any]:
     info = cdp.version(port)
     chrome_info = cdp.version(chrome_port)
     extension = _windows_extension_dir()
@@ -362,7 +428,7 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
         chrome_nested = dict(chrome_payload) if isinstance(chrome_payload, dict) else {"ok": bool(chrome_info), "value": chrome_payload}
         chrome_nested["cdp_http"] = {"ok": bool(info), "port": port, "browser_url": browser_url, "ws_endpoint": ws_endpoint, "target_port": chrome_port}
         chrome_nested["devtools"] = {"ok": bool(chrome_info), "port": chrome_port, "browser_url": f"http://127.0.0.1:{chrome_port}", "ws_endpoint": (chrome_info or {}).get("webSocketDebuggerUrl")}
-        state = {"ok": bool(info), "browser_url": browser_url, "ws_endpoint": ws_endpoint, "launched": bool(launched), "chrome": chrome_nested, "extension": extension, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        state = {"ok": bool(info), "browser_url": browser_url, "ws_endpoint": ws_endpoint, "launched": bool(launched), "chrome": chrome_nested, "extension": extension, "stealth": {"requested": stealth, "active": bool(stealth and ((launched or {}).get("ok") or chrome_info)), "engine": "chromium-launch-flags"}, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         if shim is not None:
             state["cdp_http"] = shim
         if tab is not None and tab.get("ok"):
@@ -374,15 +440,59 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
         return state
     launched = None
     if force_restart or not chrome_info:
-        launched = launch_chrome(chrome_port, force_restart=force_restart)
+        launched = launch_chrome(chrome_port, force_restart=force_restart, visible=visible, stealth=stealth)
         if not launched.get("ok"):
             return launched
         chrome_info = cdp.version(chrome_port)
     shim = start_shim(port, chrome_port)
     info = cdp.version(port)
-    tab = cdp.new_tab(port, "about:blank") if info and not cdp.tabs(port) else {"ok": False}
+    tabs_now = cdp.tabs(port)
+    _prune_startup_tabs(port, tabs_now)
+    tab = cdp.new_tab(port, "about:blank") if info and not tabs_now else {"ok": False}
     if tab.get("ok") and tab.get("tab", {}).get("id"):
         add_owned_tabs([tab["tab"]["id"]])
     state = state_payload(launched=launched, shim=shim, tab=tab)
     write_bridge_state(state)
     return state
+
+
+def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    from .state import read_owned_tabs, write_owned_tabs
+    tabs_now = tabs_now if tabs_now is not None else cdp.tabs(port)
+    live = {str(t.get("id") or "") for t in tabs_now if t.get("id")}
+    owned = [tid for tid in read_owned_tabs() if tid in live]
+    page_tabs = [t for t in tabs_now if t.get("type") == "page"]
+    to_close: list[str] = []
+    for tab in page_tabs:
+        tid = str(tab.get("id") or "")
+        url = str(tab.get("url") or "")
+        if url in {"about:blank", "chrome://newtab/"} and len(page_tabs) - len(to_close) > 1:
+            to_close.append(tid)
+    overflow = max(len(owned) - MAX_OWNED_TABS, 0)
+    to_close.extend([tid for tid in owned[:overflow] if tid not in to_close])
+    closed = []
+    for tid in to_close:
+        if cdp.close_tab(port, tid):
+            closed.append(tid)
+    if closed or len(owned) != len(read_owned_tabs()):
+        write_owned_tabs([tid for tid in owned if tid not in closed])
+    return {"ok": True, "closed": closed, "maxOwnedTabs": MAX_OWNED_TABS}
+
+
+def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
+    sw = 5 if visible else 0
+    pos = "0,0" if visible else "-32000,-32000"
+    ps = (
+        "$sig='[DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd,int nCmdShow);"
+        "$sig2='[DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int X,int Y,int cx,int cy,uint uFlags);"
+        "Add-Type -MemberDefinition $sig -Name W -Namespace Native -ErrorAction SilentlyContinue;"
+        "Add-Type -MemberDefinition $sig2 -Name P -Namespace Native -ErrorAction SilentlyContinue;"
+        f"$p=Get-CimInstance Win32_Process | Where-Object {{$_.Name -eq 'chrome.exe' -and $_.CommandLine -like '*remote-debugging-port={port}*' -and $_.CommandLine -like '*chrome-for-testing*'}} | Select-Object -First 1;"
+        "if($null -eq $p){[Console]::Out.Write('{\"ok\":false,\"error\":\"managed Chrome process not found\"}'); exit 0};"
+        "$proc=Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue;"
+        "if($null -eq $proc -or $proc.MainWindowHandle -eq 0){[Console]::Out.Write('{\"ok\":false,\"error\":\"window handle not found\"}'); exit 0};"
+        f"[Native.W]::ShowWindowAsync($proc.MainWindowHandle,{sw}) | Out-Null;"
+        f"[Native.P]::SetWindowPos($proc.MainWindowHandle,[IntPtr]::Zero,{pos},1920,1080,0x0040) | Out-Null;"
+        "[Console]::Out.Write((@{ok=$true;pid=$p.ProcessId;visible=$" + ("true" if visible else "false") + "} | ConvertTo-Json -Compress))"
+    )
+    return _pwsh(ps, timeout=15)

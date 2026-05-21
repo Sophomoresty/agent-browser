@@ -118,7 +118,6 @@ def cmd_schema(args: argparse.Namespace) -> int:
     data = {
         "commands": commands,
         "schema": "ab.envelope.v1",
-        "legacyRuntime": "removed",
         "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
         "retiredPolicy": "old site/fetch/network/snapshot aliases return legacy_command_removed with recovery; native commands stay authoritative",
     }
@@ -174,7 +173,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         {"name": "extension_windows_loadable", "ok": bool(bridge._windows_extension_dir().get("ok")), "required": True},
         {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list), "required": True},
         {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload"]), "required": True},
-        {"name": "retired_external_runtime_removed", "ok": True, "required": True},
+        {"name": "retired_aliases_removed", "ok": True, "required": True},
     ]
     required = [c for c in checks if c.get("required", True)]
     ok = all(c["ok"] for c in required)
@@ -186,7 +185,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "liveReady": bool(cdp.version(BRIDGE_PORT)),
         "moduleLines": module_lines,
         "lineLimitPolicy": "package modules <800 lines",
-        "legacyRuntime": "removed",
         "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
     }
     return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=next_command), compact=args.compact)

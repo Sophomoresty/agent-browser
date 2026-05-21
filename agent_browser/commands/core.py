@@ -421,10 +421,11 @@ def cmd_observe(args: argparse.Namespace) -> int:
     if phase == "page-fetch":
         fetch_url = getattr(args, "fetch_url", None) or getattr(args, "url", None)
         page_url = getattr(args, "page_url", None)
+        max_chars = max(1, int(getattr(args, "max_chars", 20000) or 20000))
         if page_url:
             selected = _select_tab(args.port, url=page_url)
             tab = selected.get("tab") or tab
-        expr = f"fetch({json.dumps(fetch_url)}, {{credentials:'include'}}).then(async r => ({{ok:r.ok,status:r.status,url:r.url,headers:Object.fromEntries(r.headers.entries()),text:(await r.text()).slice(0,20000)}}))"
+        expr = f"fetch({json.dumps(fetch_url)}, {{credentials:'include'}}).then(async r => ({{ok:r.ok,status:r.status,url:r.url,headers:Object.fromEntries(r.headers.entries()),text:(await r.text()).slice(0,{max_chars})}}))"
         result = cdp.eval_tab(args.port, tab["id"], expr, timeout=getattr(args, "timeout", 20.0))
         value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
         return emit(make(bool(value), "page-fetch", "page fetch completed" if value else "page fetch failed", data={"targetId": tab.get("id"), "pageUrl": tab.get("url"), "request": fetch_url, "response": value, "raw": None if value else result}, failure=None if value else {"error_class": "page_fetch_failed", "symptoms": [result.get("error", "")], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)

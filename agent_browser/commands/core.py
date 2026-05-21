@@ -120,7 +120,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "schema": "ab.envelope.v1",
         "legacyRuntime": "removed",
         "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
-        "retiredPolicy": "old site/fetch/network/snapshot/runtime aliases return legacy_command_removed with recovery; no retired external runtime is loaded",
+        "retiredPolicy": "old site/fetch/network/snapshot aliases return legacy_command_removed with recovery; native commands stay authoritative",
     }
     return emit(make(True, "schema", "agent-browser command schema", data=data), compact=args.compact)
 

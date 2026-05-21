@@ -336,7 +336,24 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
         {"name": "no_linux_path_in_launch_args", "ok": not linux_paths, "hits": linux_paths},
         {"name": "no_double_escaped_drive_slash", "ok": not doubled_drive_slash},
     ]
-    return {"ok": all(c["ok"] for c in checks), "port": port, "processId": item.get("ProcessId"), "profileArg": profile, "extensionArg": extension, "checks": checks, "commandLine": cmdline}
+    agent_checks = [
+        {"name": "automation_controlled_disabled_arg", "ok": "--disable-blink-features=AutomationControlled" in cmdline},
+        {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline},
+        {"name": "offscreen_window_arg", "ok": "--window-position=-32000,-32000" in cmdline},
+    ]
+    basic_ok = all(c["ok"] for c in checks)
+    agent_ready = basic_ok and all(c["ok"] for c in agent_checks)
+    return {
+        "ok": basic_ok,
+        "agentReady": agent_ready,
+        "missingAgentFlags": [c["name"] for c in agent_checks if not c["ok"]],
+        "port": port,
+        "processId": item.get("ProcessId"),
+        "profileArg": profile,
+        "extensionArg": extension,
+        "checks": [*checks, *agent_checks],
+        "commandLine": cmdline,
+    }
 
 
 def _terminate_stale_managed_chrome(port: int) -> dict[str, Any]:

@@ -28,9 +28,12 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         target_info = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.getTargets", {}, timeout=10)
         target_infos = target_info.get("response", {}).get("result", {}).get("targetInfos", []) if target_info.get("ok") else []
         ext_targets = [t for t in target_infos if t.get("url", "").startswith("chrome-extension://") or t.get("type") in {"service_worker", "background_page"}]
-    ok = bool(info) and bool(chrome_info) and bool(ext.get("ok")) and bool(launch.get("ok"))
+    agent_ready = bool(launch.get("agentReady", launch.get("ok")))
+    ok = bool(info) and bool(chrome_info) and bool(ext.get("ok")) and bool(launch.get("ok")) and agent_ready
     data = {"port": args.port, "chrome_port": CHROME_PORT, "devtools_reachable": bool(info), "target_devtools_reachable": bool(chrome_info), "proxy_matches_target": bool(info and chrome_info and info.get("Browser") == chrome_info.get("Browser")), "tab_count": len(tabs), "version_info": info, "target_version_info": chrome_info, "managedExtension": ext, "launch": launch, "extension_target_count": len(ext_targets), "extension_targets": ext_targets[:5], "target_probe": target_info, "live": live_state, "live_link": live_link}
-    return emit(make(ok, "bridge-health", "bridge reachable" if ok else "bridge not ready", data=data, next_command=None if ok and live_state.get("ok") else "agent-browser-cli bridge-up --compact"), compact=args.compact)
+    recovery = "agent-browser-cli bridge-up --force-restart --compact" if launch.get("ok") and not agent_ready else "agent-browser-cli bridge-up --compact"
+    failure = None if ok else {"error_class": "stale_launch_flags" if launch.get("ok") and not agent_ready else "bridge_not_ready", "symptoms": launch.get("missingAgentFlags") or ["bridge, target Chrome, extension, or live link is not ready"], "recovery": {"command": recovery}}
+    return emit(make(ok, "bridge-health", "bridge reachable" if ok else "bridge not ready", data=data, next_command=None if ok and live_state.get("ok") else recovery, failure=failure), compact=args.compact)
 
 
 def cmd_browser_cdp_command(args: argparse.Namespace) -> int:

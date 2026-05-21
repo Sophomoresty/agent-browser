@@ -14,14 +14,21 @@ from agent_browser.commands.page import extract_from_snapshot, page_snapshot, se
 
 
 def cmd_cookie_sync(args: argparse.Namespace) -> int:
-    source = "sqlite"; rows = read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute), all_profiles=bool(getattr(args, "all_profiles", False))) if args.source in {"auto", "sqlite"} else {"ok": False}
-    if args.source == "live": rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit); source = "live"
-    elif (not rows.get("ok") or not rows.get("count")) and args.source == "auto":
+    source = "sqlite"; attempts: list[dict[str, object]] = []
+    if args.source == "auto":
         live_rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit)
-        if live_rows.get("ok") and live_rows.get("count"): rows = live_rows; source = "live-fallback"
+        attempts.append({"sourceMode": "live", "ok": bool(live_rows.get("ok")), "count": int(live_rows.get("count") or 0), "error": live_rows.get("error")})
+        if live_rows.get("ok") and live_rows.get("count"):
+            rows = live_rows; source = "live"
+        else:
+            rows = read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute), all_profiles=bool(getattr(args, "all_profiles", False))); source = "sqlite-fallback"
+            attempts.append({"sourceMode": "sqlite", "ok": bool(rows.get("ok")), "count": int(rows.get("count") or 0), "error": rows.get("error")})
+    else:
+        rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit) if args.source == "live" else read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute), all_profiles=bool(getattr(args, "all_profiles", False)))
+        source = args.source
     if not rows.get("ok"):
         return emit(make(False, "cookie-sync", "cookie source unavailable", data=rows, failure={"error_class": "auth_state_missing", "symptoms": [rows.get("error", "")], "recovery": None}), compact=args.compact)
-    summary = {k: v for k, v in rows.items() if k != "cookies"}; summary["cookie_names"] = [c["name"] for c in rows.get("cookies", [])[:50]]; summary["execute"] = bool(args.execute); summary["sourceMode"] = source
+    summary = {k: v for k, v in rows.items() if k != "cookies"}; summary["cookie_names"] = [c["name"] for c in rows.get("cookies", [])[:50]]; summary["execute"] = bool(args.execute); summary["sourceMode"] = source; summary["sourceAttempts"] = attempts
     if not args.execute:
         summary["note"] = "dry-run only; run --execute to write via CDP"; summary["ready"] = rows.get("count", 0) > 0; summary["authState"] = "available" if summary["ready"] else "missing"; all_flag = " --all" if getattr(args, "all_profiles", False) else ""
         next_command = f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'}{all_flag} --execute --compact" if rows.get("count", 0) > 0 else None

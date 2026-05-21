@@ -118,7 +118,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
     data = {
         "commands": commands,
         "schema": "ab.envelope.v1",
-"legacyRuntime": "removed",
+        "legacyRuntime": "removed",
         "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
         "retiredPolicy": "old site/fetch/network/snapshot/runtime aliases return legacy_command_removed with recovery; no retired external runtime is loaded",
     }
@@ -186,7 +186,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "liveReady": bool(cdp.version(BRIDGE_PORT)),
         "moduleLines": module_lines,
         "lineLimitPolicy": "package modules <800 lines",
-        "legacyRuntime": "removed",
+                "legacyRuntime": "removed",
         "removedCommands": ["site", "fetch", "network", "snapshot", "execute-js", "start", "_serve"],
     }
     return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=next_command), compact=args.compact)

@@ -9,16 +9,27 @@ from agent_browser.envelope import emit, fail, make
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
+    stealth_requested = bool(getattr(args, "stealth", False))
     state = bridge.ensure_bridge(
         args.port,
         chrome_port=args.chrome_port,
         force_restart=bool(getattr(args, "force_restart", False)),
         visible=bool(getattr(args, "visible", False)),
-        stealth=bool(getattr(args, "stealth", False)),
+        stealth=stealth_requested,
     )
     live_state = live.start_live_bridge(args.live_port)
     state["live"] = live_state
-    return emit(make(bool(state.get("ok")), "bridge-up", "managed Chrome bridge ready" if state.get("ok") else "bridge not ready", data=state, next_command="agent-browser-cli bridge-health --compact"), compact=args.compact)
+    launch = bridge.chrome_launch_diagnostics(args.chrome_port)
+    state["launchDiagnostics"] = launch
+    agent_ready = bool(launch.get("agentReady", launch.get("ok")))
+    stealth_ready = bool(launch.get("stealthReady"))
+    ok = bool(state.get("ok")) and agent_ready and (not stealth_requested or stealth_ready)
+    if isinstance(state.get("stealth"), dict):
+        state["stealth"]["active"] = bool(stealth_requested and stealth_ready)
+    recovery = "agent-browser-cli bridge-up --force-restart --stealth --compact" if stealth_requested else "agent-browser-cli bridge-up --force-restart --compact"
+    missing = launch.get("missingStealthFlags") if stealth_requested and not stealth_ready else launch.get("missingAgentFlags")
+    failure = None if ok else {"error_class": "stale_launch_flags" if launch.get("ok") else "bridge_not_ready", "symptoms": missing or ["managed Chrome launch diagnostics not ready"], "recovery": {"command": recovery}}
+    return emit(make(ok, "bridge-up", "managed Chrome bridge ready" if ok else "bridge not ready", data=state, next_command="agent-browser-cli bridge-health --compact" if ok else recovery, failure=failure), compact=args.compact)
 
 
 def cmd_bridge_health(args: argparse.Namespace) -> int:

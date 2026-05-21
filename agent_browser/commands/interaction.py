@@ -14,6 +14,31 @@ from agent_browser.state import append_event, events_since, read_refs
 from agent_browser.commands.page import dom_signature, page_snapshot, select_tab, spa_degrade_hint, wait_ready
 
 
+def _normalize_camofox_snapshot(raw: object) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        return {"raw": raw, "text": "", "refs": [], "counts": {"refs": 0, "textLength": 0}}
+    text = str(raw.get("snapshot") or raw.get("text") or "")
+    refs = []
+    for line in text.splitlines():
+        if "[e" not in line:
+            continue
+        try:
+            ref = "@e" + line.split("[e", 1)[1].split("]", 1)[0].strip()
+        except Exception:
+            continue
+        refs.append({"ref": ref, "text": line.strip()[:240], "source": "camofox-snapshot"})
+    return {
+        "url": raw.get("url"),
+        "title": raw.get("title") or "",
+        "readyState": raw.get("readyState") or "unknown",
+        "text": text,
+        "refs": refs,
+        "counts": {"refs": int(raw.get("refsCount") or len(refs)), "textLength": int(raw.get("totalChars") or len(text))},
+        "truncated": bool(raw.get("truncated")),
+        "raw": raw,
+    }
+
+
 def _camofox_request(method: str, path: str, payload: dict[str, object] | None = None, timeout: float = 20.0) -> dict[str, object]:
     url = f"http://127.0.0.1:9377{path}"
     data = json.dumps(payload or {}).encode("utf-8") if payload is not None else None
@@ -46,7 +71,7 @@ def _camofox_open_and_scan(args: argparse.Namespace) -> int:
     tab_id = ((created.get("data") or {}) if isinstance(created.get("data"), dict) else {}).get("tabId")
     snapshot = _camofox_request("GET", f"/tabs/{tab_id}/snapshot?userId={user_id}", timeout=float(getattr(args, "timeout", 20.0))) if tab_id else {"ok": False, "error": "missing tabId"}
     ok = bool(snapshot.get("ok"))
-    data = {"engine": "camofox", "tabId": tab_id, "url": ((created.get("data") or {}) if isinstance(created.get("data"), dict) else {}).get("url"), "snapshot": snapshot.get("data"), "status": status}
+    data = {"engine": "camofox", "tabId": tab_id, "url": ((created.get("data") or {}) if isinstance(created.get("data"), dict) else {}).get("url"), "snapshot": _normalize_camofox_snapshot(snapshot.get("data")), "status": status}
     return emit(make(ok, "open-and-scan", "camofox page observed" if ok else "camofox snapshot failed", data=data, failure=None if ok else {"error_class": "engine_snapshot_failed", "symptoms": [str(snapshot.get("error") or "snapshot failed")], "recovery": {"command": "camofox-start status"}}), compact=args.compact)
 
 

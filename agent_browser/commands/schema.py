@@ -38,15 +38,21 @@ def cmd_bridge_state(args: argparse.Namespace) -> int:
 def cmd_chrome_state(args: argparse.Namespace) -> int:
     info = cdp.version(args.port); tabs = cdp.tabs(args.port); ext = bridge._windows_extension_dir(); launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
     data = {"ok": bool(info), "port": args.port, "devtools": info, "tabs": tabs[:50], "tabCount": len(tabs), "profile": str(CHROME_PROFILE), "profileWindowsPath": bridge._wsl_to_windows_path(CHROME_PROFILE), "extension": ext, "launch": launch}
-    return emit(make(bool(info) and bool(ext.get("ok")), "chrome-state", "chrome state ready" if info else "chrome state unavailable", data=data, next_command=None if info else "agent-browser-cli bridge-up --compact"), compact=args.compact)
+    ok = bool(info) and bool(ext.get("ok")) and bool(launch.get("agentReady", launch.get("ok")))
+    failure = None if ok else {"error_class": "stale_launch_flags" if launch.get("ok") else "bridge_not_ready", "symptoms": launch.get("missingAgentFlags") or ["chrome state unavailable"], "recovery": {"command": "agent-browser-cli bridge-up --force-restart --compact"}}
+    return emit(make(ok, "chrome-state", "chrome state ready" if ok else "chrome state unavailable", data=data, next_command=None if ok else "agent-browser-cli bridge-up --force-restart --compact", failure=failure), compact=args.compact)
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    ext = bridge._windows_extension_dir(); devtools = bool(cdp.version(BRIDGE_PORT))
-    data = {"stateDir": str(STATE_DIR), "artifactDir": str(ARTIFACT_DIR), "bridgePort": BRIDGE_PORT, "chromePort": CHROME_PORT, "devtoolsReachable": devtools, "tabCount": len(cdp.tabs(BRIDGE_PORT)), "managedExtension": ext, "maxOwnedTabs": MAX_OWNED_TABS}
-    ok = devtools and bool(ext.get("ok"))
-    failure = None if ok else {"error_class": "bridge_not_ready" if not devtools else "extension_not_loadable", "symptoms": ["devtools unreachable" if not devtools else str(ext.get("error") or "extension unavailable")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}
-    return emit(make(ok, "doctor", "doctor ready" if ok else "doctor found gaps", data=data, next_command=None if ok else "agent-browser-cli bridge-up --compact", failure=failure), compact=args.compact)
+    ext = bridge._windows_extension_dir(); devtools = bool(cdp.version(BRIDGE_PORT)); launch = bridge.chrome_launch_diagnostics(CHROME_PORT) if devtools else {"ok": False, "error": "devtools unreachable"}
+    launch_ready = bool(launch.get("agentReady", launch.get("ok"))) if devtools else False
+    data = {"stateDir": str(STATE_DIR), "artifactDir": str(ARTIFACT_DIR), "bridgePort": BRIDGE_PORT, "chromePort": CHROME_PORT, "devtoolsReachable": devtools, "launchAgentReady": launch_ready, "tabCount": len(cdp.tabs(BRIDGE_PORT)), "managedExtension": ext, "launch": launch, "maxOwnedTabs": MAX_OWNED_TABS}
+    ok = devtools and bool(ext.get("ok")) and launch_ready
+    recovery = "agent-browser-cli bridge-up --force-restart --compact" if devtools and launch.get("ok") and not launch_ready else "agent-browser-cli bridge-up --compact"
+    error_class = "stale_launch_flags" if devtools and launch.get("ok") and not launch_ready else ("bridge_not_ready" if not devtools else "extension_not_loadable")
+    symptoms = launch.get("missingAgentFlags") if error_class == "stale_launch_flags" else ["devtools unreachable" if not devtools else str(ext.get("error") or "extension unavailable")]
+    failure = None if ok else {"error_class": error_class, "symptoms": symptoms, "recovery": {"command": recovery}}
+    return emit(make(ok, "doctor", "doctor ready" if ok else "doctor found gaps", data=data, next_command=None if ok else recovery, failure=failure), compact=args.compact)
 
 
 def cmd_self_test(args: argparse.Namespace) -> int:
@@ -81,8 +87,11 @@ def cmd_audit(args: argparse.Namespace) -> int:
         for pat in (home_pat, win_pat, drive_pat):
             if pat in body: hardcoded_hits.append({"path": str(path.relative_to(root)), "pattern": pat})
     ext_info = bridge._windows_extension_dir()
+    bridge_info = cdp.version(BRIDGE_PORT)
+    launch = bridge.chrome_launch_diagnostics(CHROME_PORT) if bridge_info else {"ok": False, "error": "bridge unavailable"}
     checks = [
-        {"name": "bridge_ready", "ok": bool(cdp.version(BRIDGE_PORT)), "required": False},
+        {"name": "bridge_ready", "ok": bool(bridge_info), "required": False},
+        {"name": "runtime_launch_agent_ready", "ok": (not bridge_info) or bool(launch.get("agentReady", launch.get("ok"))), "launch": launch, "required": bool(bridge_info)},
         {"name": "module_line_limit", "ok": all(v < 800 for v in module_lines.values()), "max": max(module_lines.values() or [0]), "required": True},
         {"name": "extension_source_canonical", "ok": str(EXTENSION_DIR).endswith("agent_browser/extension") and (EXTENSION_DIR / "manifest.json").exists(), "source": str(EXTENSION_DIR), "required": True},
         {"name": "extension_windows_loadable", "ok": bool(ext_info.get("ok")), "required": True},
@@ -92,5 +101,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
         {"name": "hardcoded_personal_paths", "ok": not hardcoded_hits, "hits": hardcoded_hits[:20], "required": True},
     ]
     required = [c for c in checks if c.get("required", True)]; ok = all(c["ok"] for c in required); score = round(10 * sum(c["ok"] for c in required) / max(len(required), 1), 2)
-    data = {"checks": checks, "score": score, "liveReady": bool(cdp.version(BRIDGE_PORT)), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"]}
-    return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=None if ok else "agent-browser-cli bridge-up --compact"), compact=args.compact)
+    data = {"checks": checks, "score": score, "liveReady": bool(bridge_info), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"]}
+    next_cmd = None if ok else ("agent-browser-cli bridge-up --force-restart --compact" if bridge_info else "agent-browser-cli bridge-up --compact")
+    return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=next_cmd), compact=args.compact)

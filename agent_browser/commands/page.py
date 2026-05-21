@@ -77,16 +77,59 @@ def _artifact_path(target_id: str, suffix: str) -> Path:
 def _snapshot_script() -> str:
     return r"""
 (() => {
+  const norm = (v) => String(v || '').trim().replace(/\s+/g, ' ');
+  const meta = (...selectors) => {
+    for (const sel of selectors) {
+      const n = document.querySelector(sel);
+      const v = n && (n.content || n.textContent || n.getAttribute('value') || '');
+      if (norm(v)) return norm(v).slice(0, 800);
+    }
+    return '';
+  };
+  const selectorFor = (e) => {
+    if (!e) return null;
+    if (e.id) return '#' + CSS.escape(e.id);
+    const cls = String(e.className || '').split(/\s+/).filter(Boolean).slice(0, 2).map(c => '.' + CSS.escape(c)).join('');
+    return e.tagName.toLowerCase() + cls;
+  };
+  const articleScore = (e) => {
+    const txt = (e.innerText || '').trim();
+    if (!txt) return 0;
+    let score = Math.min(txt.length, 50000);
+    const tag = e.tagName.toLowerCase();
+    if (tag === 'article') score += 1500;
+    if (tag === 'main') score += 900;
+    if (e.querySelector('h1,h2')) score += 300;
+    if (e.querySelectorAll('p').length >= 3) score += 400;
+    return score;
+  };
   const visible = (e) => { const s=getComputedStyle(e), r=e.getBoundingClientRect(); return s.visibility!=='hidden' && s.display!=='none' && r.width>0 && r.height>0; };
   const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible).slice(0, 160);
   const refs = nodes.map((e,i) => ({ref:'@e'+(i+1), tag:e.tagName.toLowerCase(), text:(e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || '').trim().replace(/\s+/g,' ').slice(0,160), href:e.href || null, name:e.name || null, type:e.type || null, id:e.id || null, className:String(e.className||'').slice(0,120), rect:(()=>{const r=e.getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}})() }));
   const links = Array.from(document.links || []).slice(0, 200).map(a => ({text:(a.innerText||'').trim().replace(/\s+/g,' ').slice(0,160), href:a.href}));
   const images = Array.from(document.images || []).slice(0, 120).map(img => ({alt:img.alt||'', src:img.currentSrc || img.src}));
   const text = (document.body?.innerText || '').trim().replace(/\n{3,}/g,'\n\n');
+  const articleNodes = Array.from(document.querySelectorAll('article,main,[role=main],.article,.post,.entry,.content,#content'));
+  const bestArticle = articleNodes.map(e => ({e, score: articleScore(e)})).sort((a,b) => b.score-a.score)[0];
+  const articleText = (bestArticle && bestArticle.score > 200 ? bestArticle.e.innerText : text).trim().replace(/\n{3,}/g,'\n\n');
+  const articleTitle = norm(document.querySelector('h1')?.innerText) || meta('meta[property="og:title"]','meta[name="twitter:title"]') || document.title;
+  const articleCandidate = {
+    title: articleTitle,
+    byline: meta('meta[name="author"]','meta[property="article:author"]','[rel="author"]','.author','.byline'),
+    siteName: meta('meta[property="og:site_name"]'),
+    excerpt: meta('meta[property="og:description"]','meta[name="description"]','meta[name="twitter:description"]'),
+    lang: document.documentElement.lang || '',
+    dir: document.documentElement.dir || '',
+    source: bestArticle && bestArticle.score > 200 ? 'semantic-dom' : 'body-fallback',
+    selector: bestArticle && bestArticle.score > 200 ? selectorFor(bestArticle.e) : 'body',
+    fallback: !(bestArticle && bestArticle.score > 200),
+    textContent: articleText,
+    length: articleText.length
+  };
   const hydration = ['__NEXT_DATA__','__NUXT__','__APP_DATA__','__INITIAL_STATE__'].filter(k => window[k]);
   const scripts = Array.from(document.scripts || []).map(s => s.src || s.textContent || '').join('\n').slice(0, 80000);
   const endpoints = Array.from(new Set((scripts.match(/https?:\/\/[^"'`\\\s)]+|\/[A-Za-z0-9_./-]*(?:api|graphql|playurl|token)[A-Za-z0-9_./?=&%-]*/gi)||[]))).slice(0,80);
-  return {url: location.href, title: document.title, readyState: document.readyState, text, links, images, refs, hydrationKeys: hydration, endpointHints: endpoints, counts:{links:links.length, images:images.length, refs:refs.length, textLength:text.length, endpointHints:endpoints.length}};
+  return {url: location.href, title: document.title, readyState: document.readyState, text, links, images, refs, articleCandidate, hydrationKeys: hydration, endpointHints: endpoints, counts:{links:links.length, images:images.length, refs:refs.length, textLength:text.length, articleLength:articleCandidate.length, endpointHints:endpoints.length}};
 })()
 """
 
@@ -109,6 +152,20 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
         artifacts.append({"path": str(path), "kind": "full_text", "bytes": path.stat().st_size})
     else:
         value["truncated"] = False
+    candidate = value.get("articleCandidate")
+    if isinstance(candidate, dict):
+        article_text = str(candidate.get("textContent") or "")
+        if len(article_text) > TEXT_INLINE_LIMIT:
+            path = _artifact_path(target_id, "article.txt")
+            path.write_text(article_text, encoding="utf-8")
+            candidate["textContent"] = article_text[offset: offset + TEXT_INLINE_LIMIT]
+            candidate["truncated"] = True
+            candidate["full_text_artifact"] = str(path)
+            candidate["textOffset"] = offset
+            candidate["textLimit"] = TEXT_INLINE_LIMIT
+            artifacts.append({"path": str(path), "kind": "article_text", "bytes": path.stat().st_size})
+        else:
+            candidate["truncated"] = False
     if mode in {"refs", "ax-tree"}:
         value = {k: value[k] for k in ("url", "title", "readyState", "refs", "counts") if k in value}
     elif mode == "links":
@@ -126,9 +183,28 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
 
 
 def _article(snapshot: dict[str, Any]) -> dict[str, Any]:
+    candidate = snapshot.get("articleCandidate")
+    if isinstance(candidate, dict) and str(candidate.get("textContent") or "").strip():
+        return {
+            "title": candidate.get("title") or snapshot.get("title"),
+            "byline": candidate.get("byline") or "",
+            "siteName": candidate.get("siteName") or "",
+            "excerpt": candidate.get("excerpt") or "",
+            "lang": candidate.get("lang") or "",
+            "dir": candidate.get("dir") or "",
+            "source": candidate.get("source") or "semantic-dom",
+            "selector": candidate.get("selector"),
+            "fallback": bool(candidate.get("fallback")),
+            "textContent": candidate.get("textContent") or "",
+            "length": int(candidate.get("length") or len(str(candidate.get("textContent") or ""))),
+            "truncated": bool(candidate.get("truncated")),
+            "full_text_artifact": candidate.get("full_text_artifact"),
+            "textOffset": candidate.get("textOffset"),
+            "textLimit": candidate.get("textLimit"),
+        }
     text = str(snapshot.get("text") or "")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return {"title": snapshot.get("title"), "byline": "", "textContent": "\n".join(lines), "length": len(text)}
+    return {"title": snapshot.get("title"), "byline": "", "siteName": "", "excerpt": "", "source": "body-fallback", "selector": "body", "fallback": True, "textContent": "\n".join(lines), "length": len(text), "truncated": bool(snapshot.get("truncated")), "full_text_artifact": snapshot.get("full_text_artifact")}
 
 
 def extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any]:

@@ -341,17 +341,25 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
         {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline},
         {"name": "offscreen_window_arg", "ok": "--window-position=-32000,-32000" in cmdline},
     ]
+    stealth_checks = [
+        {"name": "stealth_disable_features_arg", "ok": "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter" in cmdline},
+        {"name": "disable_component_update_arg", "ok": "--disable-component-update" in cmdline},
+        {"name": "disable_background_networking_arg", "ok": "--disable-background-networking" in cmdline},
+    ]
     basic_ok = all(c["ok"] for c in checks)
     agent_ready = basic_ok and all(c["ok"] for c in agent_checks)
+    stealth_ready = agent_ready and all(c["ok"] for c in stealth_checks)
     return {
         "ok": basic_ok,
         "agentReady": agent_ready,
+        "stealthReady": stealth_ready,
         "missingAgentFlags": [c["name"] for c in agent_checks if not c["ok"]],
+        "missingStealthFlags": [c["name"] for c in stealth_checks if not c["ok"]],
         "port": port,
         "processId": item.get("ProcessId"),
         "profileArg": profile,
         "extensionArg": extension,
-        "checks": [*checks, *agent_checks],
+        "checks": [*checks, *agent_checks, *stealth_checks],
         "commandLine": cmdline,
     }
 

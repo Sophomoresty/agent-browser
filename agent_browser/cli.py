@@ -11,7 +11,7 @@ NEW_COMMANDS = {
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
     "bridge-state", "chrome-state", "extension-path", "ext-path",
-    "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab",
+    "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target",
 }
 
 RETIRED_COMMANDS = {
@@ -103,9 +103,9 @@ def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--include-unowned", action="store_true")
     p.add_argument("--url-pattern", default="")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
-    p.add_argument("--include-blank", dest="include_blank", action="store_true", default=True)
+    p.add_argument("--include-blank", dest="include_blank", action="store_true", default=False)
     p.add_argument("--no-include-blank", dest="include_blank", action="store_false")
-    p.add_argument("--include-duplicates", dest="include_duplicates", action="store_true", default=True)
+    p.add_argument("--include-duplicates", dest="include_duplicates", action="store_true", default=False)
     p.add_argument("--no-include-duplicates", dest="include_duplicates", action="store_false")
     p.add_argument("--keep-active", dest="keep_active", action="store_true", default=True)
     p.add_argument("--no-keep-active", dest="keep_active", action="store_false")
@@ -140,6 +140,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("open-new-tab", aliases=["new-tab"]); p.add_argument("url"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_open_tab)
     p = sub.add_parser("scan-page", aliases=["scan"]); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("close-tab"); p.add_argument("target_id"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_close_tab)
+    p = sub.add_parser("target")
+    target_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="target_command", required=True)
+    tr = target_sub.add_parser("resolve"); tr.add_argument("--target", default="current"); tr.add_argument("--open-policy", choices=["reuse", "reuse-or-new", "new", "temp"], default="reuse"); tr.add_argument("--owner", default="agent-browser"); tr.add_argument("--purpose", default="general"); tr.add_argument("--ttl-sec", type=float, default=0.0); tr.add_argument("--protect", action="store_true"); tr.add_argument("--port", type=int, default=BRIDGE_PORT); tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("release"); tr.add_argument("--lease-id", default=None); tr.add_argument("--target-id", default=None); tr.add_argument("--close", action="store_true"); tr.add_argument("--port", type=int, default=BRIDGE_PORT); tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("protect"); tr.add_argument("--target-id", required=True); tr.add_argument("--owner", default="agent-browser"); tr.add_argument("--purpose", default="protected"); tr.add_argument("--ttl-sec", type=float, default=0.0); tr.add_argument("--port", type=int, default=BRIDGE_PORT); tr.set_defaults(func=core.cmd_target)
 
     p = sub.add_parser("tabs-cleanup"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)
     p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)

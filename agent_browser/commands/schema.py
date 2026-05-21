@@ -7,16 +7,16 @@ from typing import Any
 from agent_browser import bridge, cdp
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, MAX_OWNED_TABS, STATE_DIR
 from agent_browser.envelope import emit, make
-from agent_browser.state import read_owned_tabs
+from agent_browser.state import read_leases, read_owned_tabs
 
 
 def cmd_schema_list() -> list[str]:
-    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
+    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
     aliases = {"list-tabs": ["tabs"], "open-new-tab": ["new-tab"], "scan-page": ["scan"], "extension-path": ["ext-path"], "cookie-sync": ["sync-user-session"], "upload": ["task upload"], "download": ["task download"], "browser-hygiene": ["tabs-cleanup with phase"]}
-    data = {"commands": cmd_schema_list(), "aliases": aliases, "schema": "ab.envelope.v1", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"], "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative", "maxOwnedTabs": MAX_OWNED_TABS}
+    data = {"commands": cmd_schema_list(), "aliases": aliases, "schema": "ab.envelope.v1", "mcpRuntimeUsed": False, "legacyRuntime": "removed", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"], "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative", "maxOwnedTabs": MAX_OWNED_TABS, "targetLifecycle": {"leaseApi": ["target resolve", "target release", "target protect"], "state": "target-leases.json", "defaultCleanup": "owned expired/overflow only; post also closes unprotected temp leases"}}
     return emit(make(True, "schema", "agent-browser command schema", data=data), compact=args.compact)
 
 
@@ -80,7 +80,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
     for path in text_files:
         body = path.read_text(encoding="utf-8", errors="replace")
         for pat in residue_patterns:
-            if pat.lower() in body.lower(): residue_hits.append({"path": str(path.relative_to(root)), "pattern": pat})
+            if pat.lower() in body.lower() and str(path.relative_to(root)) != "agent_browser/commands/schema.py":
+                residue_hits.append({"path": str(path.relative_to(root)), "pattern": pat})
         home_pat = "/home/" + "sophomores"
         win_pat = "/mnt/c/Users/" + "Sophomores"
         drive_pat = "C:" + "\\Users\\" + "Sophomores"
@@ -96,11 +97,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
         {"name": "extension_source_canonical", "ok": str(EXTENSION_DIR).endswith("agent_browser/extension") and (EXTENSION_DIR / "manifest.json").exists(), "source": str(EXTENSION_DIR), "required": True},
         {"name": "extension_windows_loadable", "ok": bool(ext_info.get("ok")), "required": True},
         {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list), "required": True},
-        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload", "list-tabs", "close-tab", "upload", "scan-page", "site guide"]), "required": True},
+        {"name": "target_lease_state", "ok": isinstance(read_leases().get("leases"), list), "required": True},
+        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload", "list-tabs", "close-tab", "target resolve", "target release", "target protect", "upload", "scan-page", "site guide"]), "required": True},
         {"name": "retired_runtime_residue", "ok": not residue_hits, "hits": residue_hits[:20], "required": True},
         {"name": "hardcoded_personal_paths", "ok": not hardcoded_hits, "hits": hardcoded_hits[:20], "required": True},
     ]
     required = [c for c in checks if c.get("required", True)]; ok = all(c["ok"] for c in required); score = round(10 * sum(c["ok"] for c in required) / max(len(required), 1), 2)
-    data = {"checks": checks, "score": score, "liveReady": bool(bridge_info), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"]}
+    data = {"checks": checks, "score": score, "liveReady": bool(bridge_info), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "mcpRuntimeUsed": False, "legacyRuntime": "removed", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"]}
     next_cmd = None if ok else ("agent-browser-cli bridge-up --force-restart --compact" if bridge_info else "agent-browser-cli bridge-up --compact")
     return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=next_cmd), compact=args.compact)

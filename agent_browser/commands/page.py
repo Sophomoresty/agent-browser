@@ -9,45 +9,31 @@ from urllib.parse import quote
 
 from agent_browser import cdp
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, MAX_OWNED_TABS
-from agent_browser.state import add_owned_tabs, append_event, events_since, read_owned_tabs, read_refs, write_owned_tabs, write_refs
+from agent_browser.state import append_event, events_since, read_refs, write_refs
+from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target
 
 TEXT_INLINE_LIMIT = 6000
 
 
 def _prune_owned_tabs(port: int, *, max_owned: int = MAX_OWNED_TABS) -> dict[str, Any]:
-    tabs = cdp.tabs(port)
-    live = {str(t.get("id") or "") for t in tabs if t.get("id")}
-    owned = [tid for tid in read_owned_tabs() if tid in live]
-    closed: list[str] = []
-    overflow = max(len(owned) - max_owned, 0)
-    for tid in owned[:overflow]:
-        if cdp.close_tab(port, tid):
-            closed.append(tid)
-    if overflow or len(owned) != len(read_owned_tabs()):
-        write_owned_tabs([tid for tid in owned if tid not in closed])
-    return {"owned": len(owned), "closed": closed, "maxOwnedTabs": max_owned}
+    return prune_owned_tabs(port, max_owned=max_owned)
 
 
 def select_tab(port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False) -> dict[str, Any]:
     if open_new and url:
-        gc = _prune_owned_tabs(port)
-        created = cdp.new_tab(port, url)
-        if not created.get("ok"):
-            return created
-        tab = created.get("tab", {})
-        tid = tab.get("id")
-        if tid:
-            add_owned_tabs([tid]); append_event("tab.open", {"targetId": tid, "url": url})
-        return {"ok": True, "tab": tab, "owned": bool(tid), "tabGc": gc}
+        resolved = resolve_target(target=url, port=port, open_policy="new", owner="agent-browser", purpose="page")
+        if not resolved.get("ok"):
+            return resolved
+        return {"ok": True, "tab": resolved.get("target"), "owned": True, "tabGc": resolved.get("tabGc"), "lease": resolved.get("lease"), "matched": resolved.get("matched")}
     tabs = cdp.tabs(port)
     if target_id:
         tab = next((t for t in tabs if t.get("id") == target_id), None)
         return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
     if url:
-        tab = next((t for t in tabs if url in (t.get("url") or "")), None)
-        if tab:
-            return {"ok": True, "tab": tab, "matched": "existing"}
-        return select_tab(port, url=url, open_new=True)
+        resolved = resolve_target(target=url, port=port, open_policy="reuse-or-new", owner="agent-browser", purpose="page")
+        if not resolved.get("ok"):
+            return resolved
+        return {"ok": True, "tab": resolved.get("target"), "owned": True, "tabGc": resolved.get("tabGc"), "lease": resolved.get("lease"), "matched": resolved.get("matched"), "created": resolved.get("created")}
     page_tabs = [t for t in tabs if t.get("type") == "page"]
     tab = page_tabs[0] if page_tabs else None
     return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}

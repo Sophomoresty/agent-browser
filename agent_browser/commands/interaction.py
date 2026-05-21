@@ -83,7 +83,7 @@ def cmd_observe(args: argparse.Namespace) -> int:
         if proc.returncode != 0:
             return emit(make(False, phase, "camofox engine unavailable", data={"engine": engine}, failure={"error_class": "engine_unavailable", "symptoms": ["camofox-start not found in PATH"], "recovery": {"command": "agent-browser-cli open-and-scan <url> --engine chrome --compact"}}), compact=args.compact)
         return _camofox_open_and_scan(args)
-    if phase == "open-and-scan": selected = select_tab(args.port, url=getattr(args, "url", None), open_new=True)
+    if phase == "open-and-scan": selected = select_tab(args.port, url=getattr(args, "url", None), open_new=False)
     else: selected = select_tab(args.port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None), open_new=bool(getattr(args, "open_new", False)))
     if not selected.get("ok"):
         return emit(make(False, phase, "tab not found", data=selected, failure={"error_class": "tab_no_match", "symptoms": [selected.get("error", "")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)

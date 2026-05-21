@@ -1,55 +1,195 @@
 from __future__ import annotations
 
 import argparse
-from agent_browser import cdp
+import time
+
+from agent_browser import bridge, cdp
 from agent_browser.config import BRIDGE_PORT, MAX_OWNED_TABS
 from agent_browser.envelope import emit, make
-from agent_browser.state import add_owned_tabs, append_event, read_owned_tabs, write_owned_tabs
+from agent_browser.state import append_event, read_bindings, read_owned_tabs, write_owned_tabs
+from agent_browser.target_lifecycle import owned_view, release_target, resolve_target, sync_owned_state
+
+
+def _tab_summary(tab: dict) -> dict:
+    return {"id": tab.get("id"), "type": tab.get("type"), "title": tab.get("title"), "url": tab.get("url")}
+
+
+def _active_page_id(tabs: list[dict]) -> str:
+    pages = [tab for tab in tabs if tab.get("type") == "page"]
+    return str((pages[0] or {}).get("id") or "") if pages else ""
 
 
 def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
-    tabs = cdp.tabs(args.port); live_ids = {str(tab.get("id") or "") for tab in tabs if tab.get("id")}; page_tabs = [tab for tab in tabs if tab.get("type") == "page"]; page_ids = {str(tab.get("id") or "") for tab in page_tabs}; owned = set(read_owned_tabs()); stale_owned = sorted(tid for tid in owned if tid not in live_ids)
-    to_close = []; duplicate_urls: set[str] = set(); seen_urls: set[str] = set(); phase = getattr(args, "phase", "manual"); include_blank = bool(getattr(args, "include_blank", True)); include_duplicates = bool(getattr(args, "include_duplicates", True)); max_tabs = int(getattr(args, "max_tabs", 0) or 0)
-    if not max_tabs and phase in {"pre", "post"} and bool(getattr(args, "include_unowned", False)):
-        max_tabs = MAX_OWNED_TABS
-    page_index = {str(tab.get("id") or ""): index for index, tab in enumerate(page_tabs)}
-    for tab in tabs:
-        if tab.get("type") != "page":
+    if bool(getattr(args, "dry_run", False)) and bool(getattr(args, "execute", False)):
+        return emit(make(False, getattr(args, "command", "tabs-cleanup") or "tabs-cleanup", "invalid cleanup mode", data={"execute": True, "dryRun": True}, failure={"error_class": "invalid_args", "symptoms": ["--dry-run and --execute are mutually exclusive"], "recovery": {"command": "agent-browser-cli browser-hygiene --phase pre --compact"}}), compact=args.compact)
+    tabs = cdp.tabs(args.port)
+    pages = [tab for tab in tabs if tab.get("type") == "page"]
+    live_ids = {str(tab.get("id") or "") for tab in tabs if tab.get("id")}
+    view = owned_view(args.port)
+    owned = set(view["owned"])
+    stale_owned = sorted(view["staleOwned"])
+    leases = list(view["leases"])
+    leases_by_target = {str(item.get("targetId") or ""): item for item in leases if isinstance(item, dict)}
+    expired = set(view["expired"])
+    protected = set(view["protected"])
+    active_id = _active_page_id(tabs)
+    bound_ids = {str(v.get("targetId") or "") for v in read_bindings().values() if isinstance(v, dict)}
+    phase = getattr(args, "phase", "manual")
+    max_tabs = int(getattr(args, "max_tabs", 0) or 0) or (MAX_OWNED_TABS if phase in {"pre", "post"} else 0)
+    min_age = float(getattr(args, "min_agent_owned_age_seconds", 0.0) or 0.0)
+    now = time.time()
+    seen_urls: set[str] = set()
+    to_close: list[dict] = []
+    reasons: dict[str, list[str]] = {}
+
+    def add_close(tab: dict, reason: str) -> None:
+        tid = str(tab.get("id") or "")
+        if not tid:
+            return
+        if getattr(args, "keep_active", True) and tid == active_id:
+            return
+        if getattr(args, "keep_bound", True) and tid in bound_ids:
+            return
+        if tid in protected:
+            return
+        if tid in owned and min_age > 0:
+            lease = next((item for item in leases if str(item.get("targetId") or "") == tid), {})
+            created = float(lease.get("createdAt") or lease.get("updatedAt") or now)
+            if now - created < min_age:
+                return
+        if tab not in to_close:
+            to_close.append(tab)
+        reasons.setdefault(tid, []).append(reason)
+
+    for tab in pages:
+        tid = str(tab.get("id") or "")
+        url = str(tab.get("url") or "")
+        if args.url_pattern and args.url_pattern not in url:
             continue
-        tid = str(tab.get("id") or ""); url = str(tab.get("url") or "")
-        if args.url_pattern and args.url_pattern not in url: continue
-        is_blank = url in ("about:blank", "chrome://newtab/"); close_blank = include_blank and phase in {"pre", "manual"} and is_blank and len(page_tabs) > 1
-        close_duplicate = False
-        if include_duplicates and url and not is_blank and url in seen_urls: close_duplicate = True; duplicate_urls.add(url)
-        seen_urls.add(url); close_overflow = bool(max_tabs and page_index.get(tid, 0) >= max_tabs and (tid in owned or args.include_unowned))
-        close_by_scope = bool(tid in owned or (args.include_unowned and (bool(args.url_pattern) or close_overflow)))
-        if close_by_scope or close_blank or close_duplicate or close_overflow: to_close.append(tab)
-    created_keepalive = None; close_page_ids = {str(t.get("id") or "") for t in to_close if t.get("type") == "page"}; would_close_all_pages = bool(page_ids) and page_ids <= close_page_ids; closed = 0
+        is_blank = url in {"about:blank", "chrome://newtab/"}
+        if bool(getattr(args, "include_blank", False)) and is_blank and tid in owned and len(pages) > 1:
+            add_close(tab, "owned_blank")
+        if bool(getattr(args, "include_duplicates", False)) and url and not is_blank:
+            if url in seen_urls and tid in owned:
+                add_close(tab, "owned_duplicate")
+            seen_urls.add(url)
+        elif url:
+            seen_urls.add(url)
+        if tid in expired:
+            add_close(tab, "expired_lease")
+        lease = leases_by_target.get(tid) or {}
+        if phase == "post" and tid in owned and str(lease.get("policy") or "") == "temp":
+            add_close(tab, "temp_lease")
+
+    if max_tabs:
+        owned_order = [tid for tid in read_owned_tabs() if tid in {str(p.get("id") or "") for p in pages}]
+        close_needed = max(len(owned_order) - max_tabs, 0)
+        for tid in owned_order:
+            if close_needed <= 0:
+                break
+            tab = next((p for p in pages if str(p.get("id") or "") == tid), None)
+            if tab is None:
+                continue
+            before = len(to_close)
+            add_close(tab, "owned_overflow")
+            if len(to_close) > before:
+                close_needed -= 1
+
+    if bool(getattr(args, "include_unowned", False)) and args.url_pattern:
+        for tab in pages:
+            tid = str(tab.get("id") or "")
+            if tid not in owned and args.url_pattern in str(tab.get("url") or ""):
+                add_close(tab, "explicit_unowned_url_pattern")
+
+    if bool(getattr(args, "prune_stale_ownership", False)) and args.execute:
+        write_owned_tabs([tid for tid in read_owned_tabs() if tid in live_ids])
+
+    created_keepalive = None
+    page_ids = {str(t.get("id") or "") for t in pages}
+    close_ids = {str(t.get("id") or "") for t in to_close}
+    would_close_all_pages = bool(page_ids) and page_ids <= close_ids
+    closed = 0
     if args.execute:
         if would_close_all_pages:
-            created = cdp.new_tab(args.port, "about:blank"); created_keepalive = ((created.get("tab") or {}) if created.get("ok") else {}).get("id")
+            created = cdp.new_tab(args.port, "about:blank")
+            created_keepalive = ((created.get("tab") or {}) if created.get("ok") else {}).get("id")
+            bridge.hide_managed_chrome_if_needed()
         for tab in to_close:
-            if cdp.close_tab(args.port, tab.get("id", "")): closed += 1; append_event("tab.close", {"targetId": tab.get("id"), "url": tab.get("url")})
-        closing_ids = {t.get("id") for t in to_close}; write_owned_tabs([tid for tid in owned if tid in live_ids and tid not in closing_ids])
-    data = {"phase": phase, "mode": "execute" if args.execute else "dry-run", "owned_count": len(owned), "stale_owned_count": len(stale_owned), "stale_owned": stale_owned[:20], "duplicate_url_count": len(duplicate_urls), "would_close_count": len(to_close), "closed_count": closed, "total_tabs": len(tabs), "page_tabs": len(page_tabs), "would_close_all_pages": would_close_all_pages, "created_keepalive_tab": created_keepalive, "would_close": [{"id": t.get("id"), "url": t.get("url", "")[:160]} for t in to_close[:20]] if not args.execute else []}
+            tid = str(tab.get("id") or "")
+            if cdp.close_tab(args.port, tid):
+                closed += 1
+                release_target(target_id=tid, close=False, port=args.port)
+                append_event("tab.close", {"targetId": tid, "url": tab.get("url"), "reason": ",".join(reasons.get(tid, []))})
+        sync_owned_state(args.port)
+
+    data = {
+        "phase": phase,
+        "mode": "execute" if args.execute else "dry-run",
+        "owned_count": len(owned),
+        "lease_count": len(leases),
+        "protected_count": len(protected),
+        "expired_lease_count": len(expired),
+        "stale_owned_count": len(stale_owned),
+        "stale_owned": stale_owned[:20],
+        "would_prune_stale_ownership": bool(getattr(args, "prune_stale_ownership", False)) and bool(stale_owned),
+        "would_close_count": len(to_close),
+        "closed_count": closed,
+        "total_tabs": len(tabs),
+        "page_tabs": len(pages),
+        "maxOwnedTabs": max_tabs or None,
+        "would_close_all_pages": would_close_all_pages,
+        "created_keepalive_tab": created_keepalive,
+        "would_close": [{"id": t.get("id"), "url": str(t.get("url", ""))[:160], "reasons": reasons.get(str(t.get("id") or ""), [])} for t in to_close[:30]] if not args.execute else [],
+    }
     return emit(make(True, getattr(args, "command", "tabs-cleanup") or "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data=data), compact=args.compact)
 
 
 def cmd_list_tabs(args: argparse.Namespace) -> int:
-    tabs = cdp.tabs(getattr(args, "port", BRIDGE_PORT)); compact_tabs = [{"id": tab.get("id"), "type": tab.get("type"), "title": tab.get("title"), "url": tab.get("url")} for tab in tabs]
-    return emit(make(True, "list-tabs", "tabs listed", data={"count": len(tabs), "tabs": compact_tabs}), compact=args.compact)
+    tabs = cdp.tabs(getattr(args, "port", BRIDGE_PORT))
+    view = owned_view(getattr(args, "port", BRIDGE_PORT))
+    owned = set(view["owned"])
+    leases = {str(item.get("targetId") or ""): item for item in view["leases"] if isinstance(item, dict)}
+    compact_tabs = []
+    for tab in tabs:
+        item = _tab_summary(tab)
+        tid = str(tab.get("id") or "")
+        item["owned"] = tid in owned
+        if tid in leases:
+            item["lease"] = {k: leases[tid].get(k) for k in ("leaseId", "owner", "purpose", "policy", "protected", "ttlSec")}
+        compact_tabs.append(item)
+    return emit(make(True, "list-tabs", "tabs listed", data={"count": len(tabs), "ownedCount": len(owned), "tabs": compact_tabs}), compact=args.compact)
 
 
 def cmd_open_tab(args: argparse.Namespace) -> int:
-    from agent_browser.commands.page import _prune_owned_tabs
-    gc = _prune_owned_tabs(getattr(args, "port", BRIDGE_PORT)); result = cdp.new_tab(getattr(args, "port", BRIDGE_PORT), getattr(args, "url", "about:blank")); tab = result.get("tab") if isinstance(result, dict) else None
-    if result.get("ok") and isinstance(tab, dict) and tab.get("id"):
-        add_owned_tabs([tab["id"]]); append_event("tab.open", {"targetId": tab["id"], "url": getattr(args, "url", "about:blank")})
-    result["tabGc"] = gc
-    return emit(make(bool(result.get("ok")), "open-new-tab", "tab opened" if result.get("ok") else "tab open failed", data=result, failure=None if result.get("ok") else {"error_class": "tab_open_failed", "symptoms": [result.get("error", "")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)
+    result = resolve_target(target=getattr(args, "url", "about:blank"), port=getattr(args, "port", BRIDGE_PORT), open_policy="new", owner="agent-browser", purpose="open-new-tab")
+    ok = bool(result.get("ok"))
+    return emit(make(ok, "open-new-tab", "tab opened" if ok else "tab open failed", data=result, failure=None if ok else {"error_class": "tab_open_failed", "symptoms": [str(result.get("error") or "")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)
 
 
 def cmd_close_tab(args: argparse.Namespace) -> int:
-    ok = cdp.close_tab(getattr(args, "port", BRIDGE_PORT), getattr(args, "target_id", ""))
-    if ok: append_event("tab.close", {"targetId": getattr(args, "target_id", "")})
-    return emit(make(ok, "close-tab", "tab closed" if ok else "tab close failed", data={"targetId": getattr(args, "target_id", "")}, failure=None if ok else {"error_class": "tab_no_match", "symptoms": [getattr(args, "target_id", "")], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+    target_id = getattr(args, "target_id", "")
+    ok = bool(target_id and cdp.close_tab(getattr(args, "port", BRIDGE_PORT), target_id))
+    result = release_target(target_id=target_id, close=False, port=getattr(args, "port", BRIDGE_PORT)) if target_id else {"ok": False, "error": "invalid_args"}
+    if ok:
+        append_event("tab.close", {"targetId": target_id})
+    return emit(make(ok, "close-tab", "tab closed" if ok else "tab close failed", data={"targetId": target_id, **result}, failure=None if ok else {"error_class": "tab_no_match", "symptoms": [target_id], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+
+
+def cmd_target(args: argparse.Namespace) -> int:
+    action = getattr(args, "target_command", "resolve")
+    if action == "resolve":
+        result = resolve_target(target=getattr(args, "target", "current"), port=getattr(args, "port", BRIDGE_PORT), open_policy=getattr(args, "open_policy", "reuse"), owner=getattr(args, "owner", "agent-browser"), purpose=getattr(args, "purpose", "general"), ttl_sec=float(getattr(args, "ttl_sec", 0) or 0), protected=bool(getattr(args, "protect", False)))
+        ok = bool(result.get("ok"))
+        return emit(make(ok, "target.resolve", "target resolved" if ok else "target resolve failed", data=result, next_command=None if ok else "agent-browser-cli open-new-tab <url> --compact", failure=None if ok else {"error_class": str(result.get("error") or "tab_no_match"), "symptoms": [str(result.get("target") or "")], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+    if action == "release":
+        result = release_target(lease_id=getattr(args, "lease_id", None), target_id=getattr(args, "target_id", None), close=bool(getattr(args, "close", False)), port=getattr(args, "port", BRIDGE_PORT))
+        ok = bool(result.get("ok"))
+        return emit(make(ok, "target.release", "target lease released" if ok else "target lease release failed", data=result, failure=None if ok else {"error_class": str(result.get("error") or "target_lease_not_found"), "symptoms": [str(getattr(args, "lease_id", "") or getattr(args, "target_id", "") or "missing target")], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+    if action == "protect":
+        tid = getattr(args, "target_id", "")
+        tab = next((item for item in cdp.tabs(getattr(args, "port", BRIDGE_PORT)) if str(item.get("id") or "") == tid), None)
+        if not tab:
+            return emit(make(False, "target.protect", "target not found", data={"targetId": tid}, failure={"error_class": "tab_no_match", "symptoms": [tid], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+        lease = resolve_target(target=tid, port=getattr(args, "port", BRIDGE_PORT), open_policy="reuse", owner=getattr(args, "owner", "agent-browser"), purpose=getattr(args, "purpose", "protected"), ttl_sec=float(getattr(args, "ttl_sec", 0) or 0), protected=True)
+        return emit(make(bool(lease.get("ok")), "target.protect", "target protected", data=lease), compact=args.compact)
+    raise RuntimeError(action)

@@ -27,8 +27,12 @@ agent-browser-cli bridge-health --compact
 agent-browser-cli audit --compact
 
 # tab hygiene, 只清理 agent-owned / transient tabs
-agent-browser-cli tabs-cleanup --compact
-agent-browser-cli tabs-cleanup --execute --compact
+agent-browser-cli browser-hygiene --phase pre --compact
+agent-browser-cli browser-hygiene --phase post --execute --compact
+
+# target lease, 给 jsh/agent 工具分配同一 managed Chrome tab
+agent-browser-cli target resolve --target https://example.com --open-policy reuse-or-new --owner jsh --purpose cdp --compact
+agent-browser-cli target release --lease-id <lease-id> --close --compact
 
 # cookie 同步
 agent-browser-cli cookie-sync --domain example.com --dry-run --compact
@@ -56,6 +60,8 @@ agent-browser-cli browser-cdp-command Browser.getVersion --compact
 - `extension_target_count>=1`.
 - cookie sync 执行后目标 domain 在 managed Chrome 中可复用.
 - 下载以文件落盘和大小稳定为准.
+- `tabs-cleanup --dry-run` 只读; `--execute` 才能关闭 tab 或写 lease/ownership state.
+- `target release` 未命中 lease/owned target 时必须 `ok=false`, 不允许误报释放成功.
 
 
 ## Runtime policy

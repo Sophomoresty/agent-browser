@@ -36,6 +36,7 @@ PACKAGE_EXTENSION_DIR = Path(__file__).resolve().parent / "extension"
 EXTENSION_DIR = Path(os.environ.get("AGENT_BROWSER_EXTENSION_DIR", str(PACKAGE_EXTENSION_DIR)))
 BRIDGE_STATE_FILE = STATE_DIR / "bridge-state.json"
 OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
+LEASES_FILE = STATE_DIR / "target-leases.json"
 BINDINGS_FILE = STATE_DIR / "bindings.json"
 REFS_FILE = STATE_DIR / "observe-refs.json"
 EVENTS_FILE = STATE_DIR / "events.json"

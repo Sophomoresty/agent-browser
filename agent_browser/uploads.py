@@ -172,7 +172,10 @@ def set_file_input_files(port: int, target_id: str, raw_files: list[str], *, sel
         return {"ok": False, "error": "tab_websocket_unavailable", "targetId": target_id, "prepared": prepared}
     upload = _set_files_in_single_cdp_session(ws_url, selector=selector, files=prepared["windowsPaths"], timeout=timeout)
     verify = upload.get("verify") if isinstance(upload.get("verify"), dict) else {}
-    ok = bool(upload.get("ok")) and int(verify.get("fileCount") or 0) == len(prepared["windowsPaths"])
+    expected_meta = [{"name": item.get("name"), "size": item.get("size")} for item in prepared.get("files", [])]
+    actual_meta = [{"name": item.get("name"), "size": item.get("size")} for item in (verify.get("files") if isinstance(verify.get("files"), list) else [])]
+    metadata_match = actual_meta == expected_meta
+    ok = bool(upload.get("ok")) and int(verify.get("fileCount") or 0) == len(prepared["windowsPaths"]) and metadata_match
     return {
         "ok": ok,
         "selector": selector,
@@ -182,7 +185,7 @@ def set_file_input_files(port: int, target_id: str, raw_files: list[str], *, sel
         "attachMode": upload.get("attachMode"),
         "prepared": prepared,
         "setResult": {"ok": bool(upload.get("ok")), "raw": upload.get("setResult")},
-        "verify": verify,
+        "verify": {**verify, "expectedFiles": expected_meta, "metadataMatch": metadata_match},
         "error": None if ok else upload.get("error") or "upload_verify_failed",
         "details": None if ok else upload,
     }

@@ -339,8 +339,9 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
     agent_checks = [
         {"name": "automation_controlled_disabled_arg", "ok": "--disable-blink-features=AutomationControlled" in cmdline},
         {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline},
-        {"name": "offscreen_window_arg", "ok": "--window-position=-32000,-32000" in cmdline},
     ]
+    hidden_mode = "--window-position=-32000,-32000" in cmdline
+    visibility_checks = [{"name": "offscreen_window_arg", "ok": hidden_mode, "required": False}]
     stealth_checks = [
         {"name": "stealth_disable_features_arg", "ok": "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter" in cmdline},
         {"name": "disable_component_update_arg", "ok": "--disable-component-update" in cmdline},
@@ -355,11 +356,12 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
         "stealthReady": stealth_ready,
         "missingAgentFlags": [c["name"] for c in agent_checks if not c["ok"]],
         "missingStealthFlags": [c["name"] for c in stealth_checks if not c["ok"]],
+        "visibleMode": not hidden_mode,
         "port": port,
         "processId": item.get("ProcessId"),
         "profileArg": profile,
         "extensionArg": extension,
-        "checks": [*checks, *agent_checks, *stealth_checks],
+        "checks": [*checks, *agent_checks, *visibility_checks, *stealth_checks],
         "commandLine": cmdline,
     }
 
@@ -461,6 +463,7 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
         return state
     if info and not force_restart:
         state = state_payload()
+        state["hide"] = {"ok": True, "skipped": True, "reason": "visible requested"} if visible else hide_managed_chrome_if_needed(chrome_port)
         write_bridge_state(state)
         return state
     launched = None
@@ -477,47 +480,67 @@ def ensure_bridge(port: int, chrome_port: int = CHROME_PORT, *, force_restart: b
     if tab.get("ok") and tab.get("tab", {}).get("id"):
         add_owned_tabs([tab["tab"]["id"]])
     state = state_payload(launched=launched, shim=shim, tab=tab)
+    state["hide"] = {"ok": True, "skipped": True, "reason": "visible requested"} if visible else hide_managed_chrome_if_needed(chrome_port)
     write_bridge_state(state)
     return state
 
 
 def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    from .state import read_owned_tabs, write_owned_tabs
-    tabs_now = tabs_now if tabs_now is not None else cdp.tabs(port)
-    live = {str(t.get("id") or "") for t in tabs_now if t.get("id")}
-    owned = [tid for tid in read_owned_tabs() if tid in live]
-    page_tabs = [t for t in tabs_now if t.get("type") == "page"]
-    to_close: list[str] = []
-    for tab in page_tabs:
-        tid = str(tab.get("id") or "")
-        url = str(tab.get("url") or "")
-        if url in {"about:blank", "chrome://newtab/"} and len(page_tabs) - len(to_close) > 1:
-            to_close.append(tid)
-    overflow = max(len(owned) - MAX_OWNED_TABS, 0)
-    to_close.extend([tid for tid in owned[:overflow] if tid not in to_close])
-    closed = []
-    for tid in to_close:
-        if cdp.close_tab(port, tid):
-            closed.append(tid)
-    if closed or len(owned) != len(read_owned_tabs()):
-        write_owned_tabs([tid for tid in owned if tid not in closed])
-    return {"ok": True, "closed": closed, "maxOwnedTabs": MAX_OWNED_TABS}
+    from .target_lifecycle import prune_owned_tabs
+    result = prune_owned_tabs(port, max_owned=MAX_OWNED_TABS)
+    tabs = tabs_now if tabs_now is not None else cdp.tabs(port)
+    blanks = [tab for tab in tabs if tab.get("type") == "page" and str(tab.get("url") or "") in {"about:blank", "chrome://newtab/"}]
+    result["unownedBlankCount"] = len(blanks)
+    result["closedUnownedBlank"] = []
+    return result
+
+
+def chrome_should_stay_hidden(port: int = CHROME_PORT) -> bool:
+    launch = chrome_launch_diagnostics(port)
+    return bool(launch.get("ok") and not launch.get("visibleMode"))
+
+
+def hide_managed_chrome_if_needed(port: int = CHROME_PORT) -> dict[str, Any]:
+    if not chrome_should_stay_hidden(port):
+        return {"ok": True, "skipped": True, "reason": "visible mode or chrome unavailable"}
+    return set_chrome_visible(port, visible=False)
 
 
 def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
     sw = 5 if visible else 0
     pos = "0,0" if visible else "-32000,-32000"
-    ps = (
-        "$sig='[DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd,int nCmdShow);"
-        "$sig2='[DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int X,int Y,int cx,int cy,uint uFlags);"
-        "Add-Type -MemberDefinition $sig -Name W -Namespace Native -ErrorAction SilentlyContinue;"
-        "Add-Type -MemberDefinition $sig2 -Name P -Namespace Native -ErrorAction SilentlyContinue;"
-        f"$p=Get-CimInstance Win32_Process | Where-Object {{$_.Name -eq 'chrome.exe' -and $_.CommandLine -like '*remote-debugging-port={port}*' -and $_.CommandLine -like '*chrome-for-testing*'}} | Select-Object -First 1;"
-        "if($null -eq $p){[Console]::Out.Write('{\"ok\":false,\"error\":\"managed Chrome process not found\"}'); exit 0};"
-        "$proc=Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue;"
-        "if($null -eq $proc -or $proc.MainWindowHandle -eq 0){[Console]::Out.Write('{\"ok\":false,\"error\":\"window handle not found\"}'); exit 0};"
-        f"[Native.W]::ShowWindowAsync($proc.MainWindowHandle,{sw}) | Out-Null;"
-        f"[Native.P]::SetWindowPos($proc.MainWindowHandle,[IntPtr]::Zero,{pos},1920,1080,0x0040) | Out-Null;"
-        "[Console]::Out.Write((@{ok=$true;pid=$p.ProcessId;visible=$" + ("true" if visible else "false") + "} | ConvertTo-Json -Compress))"
-    )
-    return _pwsh(ps, timeout=15)
+    visible_literal = "$true" if visible else "$false"
+    ps = f"""
+$sig=@'
+[DllImport("user32.dll")]
+public static extern bool ShowWindowAsync(IntPtr hWnd,int nCmdShow);
+'@
+$sig2=@'
+[DllImport("user32.dll")]
+public static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int X,int Y,int cx,int cy,uint uFlags);
+'@
+Add-Type -MemberDefinition $sig -Name W -Namespace Native -ErrorAction SilentlyContinue
+Add-Type -MemberDefinition $sig2 -Name P -Namespace Native -ErrorAction SilentlyContinue
+$p=Get-CimInstance Win32_Process | Where-Object {{$_.Name -eq 'chrome.exe' -and $_.CommandLine -like '*remote-debugging-port={port}*' -and $_.CommandLine -like '*chrome-for-testing*'}} | Select-Object -First 1
+if($null -eq $p){{[Console]::Out.Write('{{"ok":false,"error":"managed Chrome process not found"}}'); exit 0}}
+$proc=Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+if($null -eq $proc -or $proc.MainWindowHandle -eq 0){{[Console]::Out.Write('{{"ok":false,"error":"window handle not found"}}'); exit 0}}
+[Native.W]::ShowWindowAsync($proc.MainWindowHandle,{sw}) | Out-Null
+[Native.P]::SetWindowPos($proc.MainWindowHandle,[IntPtr]::Zero,{pos},1920,1080,0x0040) | Out-Null
+[Console]::Out.Write((@{{ok=$true;pid=$p.ProcessId;visible={visible_literal}}} | ConvertTo-Json -Compress))
+"""
+    transport = _pwsh(ps, timeout=15)
+    stdout = str(transport.get("stdout") or "").strip()
+    try:
+        window = json.loads(stdout) if stdout else {}
+    except Exception:
+        window = {"ok": False, "error": "visibility command returned non-json", "stdout": stdout[:500]}
+    ok = bool(transport.get("ok")) and bool(window.get("ok"))
+    return {
+        "ok": ok,
+        "visible": window.get("visible"),
+        "pid": window.get("pid"),
+        "window": window,
+        "transport": transport,
+        "error": None if ok else (window.get("error") or transport.get("error") or transport.get("stderr") or "chrome visibility change failed"),
+    }

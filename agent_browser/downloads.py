@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-import urllib.request
 import base64
 import hashlib
 import json
@@ -10,7 +9,7 @@ from urllib.parse import unquote_to_bytes
 from pathlib import Path
 from typing import Any
 
-from . import cdp
+from . import bridge, cdp
 from .config import ARTIFACT_DIR, BRIDGE_PORT, WINDOWS_HOME
 
 
@@ -32,7 +31,7 @@ def wait_stable(path: Path, timeout: float = 60.0) -> bool:
     return path.exists() and path.stat().st_size > 0
 
 
-def direct_download(url: str, output: Path) -> dict[str, Any]:
+def data_url_download(url: str, output: Path) -> dict[str, Any]:
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         if url.startswith("data:"):
@@ -40,10 +39,7 @@ def direct_download(url: str, output: Path) -> dict[str, Any]:
             raw = base64.b64decode(payload) if ";base64" in header else unquote_to_bytes(payload)
             output.write_bytes(raw)
             return _landed(output, "direct-data-url")
-        req = urllib.request.Request(url, headers={"User-Agent": "agent-browser-cli/0.4"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            output.write_bytes(resp.read())
-        return _landed(output, "direct")
+        return {"ok": False, "error": "direct_download_disabled", "path": str(output)}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "path": str(output)}
 
@@ -101,8 +97,7 @@ def _browser_fetch_from_tab(url: str, output: Path, *, port: int, target_id: str
     script = f"""
 (async () => {{
   const targetUrl = {json.dumps(url)};
-  const requestUrl = location.href && location.href !== 'about:blank' ? location.href : targetUrl;
-  const response = await fetch(requestUrl, {{credentials:'include'}});
+  const response = await fetch(targetUrl, {{credentials:'include'}});
   const buffer = await response.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   let binary = '';
@@ -138,18 +133,18 @@ def _close_temp_target_safely(port: int, target_id: str) -> None:
         others = [tab for tab in page_tabs if tab.get("id") != target_id]
         if not others:
             cdp.new_tab(port, "about:blank")
+            bridge.hide_managed_chrome_if_needed()
     except Exception:
         pass
     cdp.close_tab(port, target_id)
+    bridge.hide_managed_chrome_if_needed()
 
 
 def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0, allow_direct: bool = False) -> dict[str, Any]:
     if url.startswith("data:"):
-        return direct_download(url, output)
+        return data_url_download(url, output)
     info = cdp.version(port)
     if not info or not info.get("webSocketDebuggerUrl"):
-        if allow_direct:
-            return direct_download(url, output)
         return {"ok": False, "error": "bridge_not_ready", "expected_path": str(output), "recovery": "agent-browser-cli bridge-up --compact"}
     paths = _prepare_download_paths(output)
     expected = Path(paths["expected"])
@@ -162,26 +157,24 @@ def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout
         return {"ok": False, "error": "set download behavior failed", "details": res}
     created = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.createTarget", {"url": url}, timeout=10)
     target_id = created.get("response", {}).get("result", {}).get("targetId") if created.get("ok") else None
+    hide_result = bridge.hide_managed_chrome_if_needed()
     try:
         ok = wait_stable(expected, timeout=timeout)
         if ok:
-            return _copy_or_move_landed(expected, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id)
+            return _copy_or_move_landed(expected, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id, hideResult=hide_result)
         candidates = sorted(Path(paths["download_dir"]).glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
         for candidate in candidates[:5]:
             if candidate.is_file() and not candidate.name.endswith(".crdownload") and wait_stable(candidate, timeout=2):
-                return _copy_or_move_landed(candidate, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id)
+                return _copy_or_move_landed(candidate, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id, hideResult=hide_result)
         if target_id:
             fetched = _browser_fetch_from_tab(url, output, port=port, target_id=target_id, timeout=min(timeout, 60.0))
             if fetched.get("ok"):
                 fetched["tempTargetId"] = target_id
+                fetched["hideResult"] = hide_result
                 return fetched
         if allow_direct:
-            direct = direct_download(url, output)
-            if direct.get("ok"):
-                direct["method"] = "direct-fallback"
-                direct["tempTargetId"] = target_id
-                return direct
-        return {"ok": False, "error": "download_not_landed", "expected_path": str(output), "download_dir": str(paths["download_dir"]), "download_dir_win": download_dir_win, "target_id": target_id}
+            return {"ok": False, "error": "direct_http_fallback_removed", "expected_path": str(output), "target_id": target_id, "hideResult": hide_result, "recovery": "use browser-authenticated download or data: URL fixture"}
+        return {"ok": False, "error": "download_not_landed", "expected_path": str(output), "download_dir": str(paths["download_dir"]), "download_dir_win": download_dir_win, "target_id": target_id, "hideResult": hide_result}
     finally:
         if target_id:
             _close_temp_target_safely(port, str(target_id))

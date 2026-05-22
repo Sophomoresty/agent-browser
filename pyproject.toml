@@ -18,4 +18,4 @@ build-backend = "setuptools.build_meta"
 packages = ["agent_browser", "agent_browser.commands"]
 
 [tool.setuptools.package-data]
-"agent_browser" = ["extension/*"]
+"agent_browser" = ["extension/*", "vendor/readability/*"]

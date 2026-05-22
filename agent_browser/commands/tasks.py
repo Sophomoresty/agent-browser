@@ -67,9 +67,13 @@ def cmd_task(args: argparse.Namespace) -> int:
     if args.task_command == "extract":
         selected = select_tab(args.port, url=getattr(args, "url", None), open_new=False)
         if not selected.get("ok"): return emit(make(False, "task.extract", "tab not found", data=selected, failure={"error_class": "tab_no_match", "symptoms": [selected.get("error", "")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)
-        tab = selected["tab"]; snap = page_snapshot(args.port, tab["id"], mode="all", limit=getattr(args, "limit", 30))
+        tab = selected["tab"]
+        if getattr(args, "url", None):
+            ready = wait_ready(args.port, tab["id"], timeout=min(float(getattr(args, "timeout", 10.0)), 20.0), expected_url=getattr(args, "url", None))
+            if not ready.get("ok"): return emit(make(False, "task.extract", "page not ready", data={"targetId": tab.get("id"), "url": tab.get("url"), "ready": ready}, failure={"error_class": "page_not_ready", "symptoms": [str(ready.get("state") or ready.get("error") or "expected url not ready")], "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"}}), compact=args.compact)
+        mode = getattr(args, "mode", "text"); snap = page_snapshot(args.port, tab["id"], mode="article" if mode == "article" else "all", limit=getattr(args, "limit", 30))
         if not snap.get("ok"): return emit(make(False, "task.extract", "snapshot failed", data=snap, failure={"error_class": "snapshot_failed", "symptoms": [snap.get("error", "")], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)
-        mode = getattr(args, "mode", "text"); extracted = extract_from_snapshot(snap["snapshot"], mode); artifacts = list(snap.get("artifacts") or []); out_dir = getattr(args, "out_dir", None)
+        extracted = extract_from_snapshot(snap["snapshot"], mode); artifacts = list(snap.get("artifacts") or []); out_dir = getattr(args, "out_dir", None)
         if out_dir:
             root = Path(out_dir).expanduser(); root.mkdir(parents=True, exist_ok=True); path = root / f"extract-{mode}.json"; path.write_text(json.dumps(extracted, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"); artifacts.append({"path": str(path)})
         return emit(make(True, "task.extract", f"extract mode={mode}", data={"url": tab.get("url"), "mode": mode, "goal": getattr(args, "goal", None), "result": extracted}, artifacts=artifacts), compact=args.compact)

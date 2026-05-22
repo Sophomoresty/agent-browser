@@ -10,7 +10,7 @@ NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
-    "bridge-state", "chrome-state", "extension-path", "ext-path",
+    "bridge-state", "chrome-state", "extension-path", "ext-path", "engine",
     "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target",
 }
 
@@ -135,6 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("bridge-state"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_bridge_state)
     p = sub.add_parser("chrome-state"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_chrome_state)
     p = sub.add_parser("extension-path", aliases=["ext-path"]); p.add_argument("--windows", action="store_true"); p.set_defaults(func=core.cmd_extension_path)
+    p = sub.add_parser("engine")
+    engine_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="engine_command", required=True)
+    ed = engine_sub.add_parser("doctor"); ed.add_argument("--port", type=int, default=BRIDGE_PORT); ed.set_defaults(func=core.cmd_engine)
     p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
     p = sub.add_parser("list-tabs", aliases=["tabs"]); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_list_tabs)
     p = sub.add_parser("open-new-tab", aliases=["new-tab"]); p.add_argument("url"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_open_tab)
@@ -160,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     td = task_sub.add_parser("download"); td.add_argument("url"); td.add_argument("--out-dir", required=True); td.add_argument("--filename", default="download.bin"); td.add_argument("-o", "--output"); td.add_argument("--port", type=int, default=BRIDGE_PORT); td.add_argument("--timeout", type=float, default=60.0); td.add_argument("--allow-direct", action="store_true"); td.set_defaults(func=core.cmd_task)
     tu = task_sub.add_parser("upload"); tu.add_argument("files", nargs="+"); tu.add_argument("--url", default=None); tu.add_argument("--target-id", default=None); tu.add_argument("--selector", default="input[type=file]"); tu.add_argument("--open-new", action="store_true"); tu.add_argument("--port", type=int, default=BRIDGE_PORT); tu.add_argument("--timeout", type=float, default=15.0); tu.set_defaults(func=core.cmd_task)
     tp = task_sub.add_parser("open-observe"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
-    tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.set_defaults(func=core.cmd_task)
+    tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter", "article"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
 
     p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("--value", default=None); p.add_argument("--monitor", action="store_true"); p.add_argument("positional_action", nargs="?"); p.set_defaults(func=core.cmd_act)
@@ -185,10 +188,12 @@ def main(argv: list[str] | None = None) -> int:
     compact = "--compact" in argv
     cleaned = [a for a in argv if a != "--compact"]
     command = next((a for a in cleaned if not a.startswith("-")), None)
-    if command is None or command in {"-h", "--help"}:
+    if command is None and any(a in {"-h", "--help"} for a in cleaned):
         parser = build_parser()
         parser.print_help()
         return 0
+    if command is None:
+        return fail("args", "missing command", error_class="missing_command", recovery=f"{TOOL_NAME} schema --compact", compact=compact, exit_code=2)
     if command in RETIRED_COMMANDS:
         return _retired_command(cleaned, compact=compact)
     if command not in NEW_COMMANDS:

@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from agent_browser import cdp
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, MAX_OWNED_TABS
+from agent_browser.readability import extract_readability_article
 from agent_browser.state import append_event, events_since, read_refs, write_refs
 from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target
 
@@ -125,6 +126,13 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
     if not isinstance(value, dict):
         return {"ok": False, "error": result.get("error") or "snapshot_failed", "raw": result}
+    readability = None
+    if mode == "article":
+        readability = extract_readability_article(port, target_id)
+        if readability.get("ok") and isinstance(readability.get("article"), dict):
+            value["articleCandidate"] = readability["article"]
+        else:
+            value["readability"] = {"ok": False, "error": readability.get("error")}
     text = str(value.get("text") or "")
     artifacts: list[dict[str, Any]] = []
     if len(text) > TEXT_INLINE_LIMIT:
@@ -141,6 +149,13 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
     candidate = value.get("articleCandidate")
     if isinstance(candidate, dict):
         article_text = str(candidate.get("textContent") or "")
+        article_html = str(candidate.get("content") or "")
+        if article_html:
+            path = _artifact_path(target_id, "article.html")
+            path.write_text(article_html, encoding="utf-8")
+            candidate["content"] = ""
+            candidate["content_artifact"] = str(path)
+            artifacts.append({"path": str(path), "kind": "article_html", "bytes": path.stat().st_size})
         if len(article_text) > TEXT_INLINE_LIMIT:
             path = _artifact_path(target_id, "article.txt")
             path.write_text(article_text, encoding="utf-8")
@@ -160,7 +175,7 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
         value = {k: value[k] for k in ("url", "title", "readyState", "text", "counts", "truncated", "full_text_artifact", "textOffset", "textLimit") if k in value}
     elif mode == "article":
         article = _article(value)
-        value = {"url": value.get("url"), "title": article.get("title") or value.get("title"), "article": article, "counts": value.get("counts"), "truncated": value.get("truncated"), "full_text_artifact": value.get("full_text_artifact")}
+        value = {"url": value.get("url"), "title": article.get("title") or value.get("title"), "article": article, "counts": value.get("counts"), "truncated": value.get("truncated"), "full_text_artifact": value.get("full_text_artifact"), "readability": {"ok": bool(readability and readability.get("ok")), "error": (readability or {}).get("error") if readability else None}}
     if "refs" in value:
         value["refs"] = value.get("refs", [])[:limit]
         write_refs({"targetId": target_id, "url": value.get("url"), "refs": value.get("refs", []), "generated_at": time.time()})
@@ -181,7 +196,9 @@ def _article(snapshot: dict[str, Any]) -> dict[str, Any]:
             "source": candidate.get("source") or "semantic-dom",
             "selector": candidate.get("selector"),
             "fallback": bool(candidate.get("fallback")),
+            "confidence": float(candidate.get("confidence") or (0.6 if not candidate.get("fallback") else 0.35)),
             "textContent": candidate.get("textContent") or "",
+            "content_artifact": candidate.get("content_artifact"),
             "length": int(candidate.get("length") or len(str(candidate.get("textContent") or ""))),
             "truncated": bool(candidate.get("truncated")),
             "full_text_artifact": candidate.get("full_text_artifact"),
@@ -190,13 +207,16 @@ def _article(snapshot: dict[str, Any]) -> dict[str, Any]:
         }
     text = str(snapshot.get("text") or "")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return {"title": snapshot.get("title"), "byline": "", "siteName": "", "excerpt": "", "source": "body-fallback", "selector": "body", "fallback": True, "textContent": "\n".join(lines), "length": len(text), "truncated": bool(snapshot.get("truncated")), "full_text_artifact": snapshot.get("full_text_artifact")}
+    return {"title": snapshot.get("title"), "byline": "", "siteName": "", "excerpt": "", "source": "body-fallback", "selector": "body", "fallback": True, "confidence": 0.25, "textContent": "\n".join(lines), "content": "", "length": len(text), "truncated": bool(snapshot.get("truncated")), "full_text_artifact": snapshot.get("full_text_artifact")}
 
 
 def extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any]:
     if mode == "text": return {"text": snapshot.get("text", ""), "truncated": snapshot.get("truncated"), "full_text_artifact": snapshot.get("full_text_artifact")}
     if mode == "links": return {"links": snapshot.get("links", [])}
     if mode == "images": return {"images": snapshot.get("images", [])}
+    if mode == "article":
+        if isinstance(snapshot.get("article"), dict): return {"article": snapshot.get("article")}
+        return {"article": _article(snapshot)}
     if mode == "json": return {"page": snapshot}
     if mode == "tables": return {"tables": [], "note": "table extraction has no table-specific records in compact snapshot"}
     if mode == "adapter": return {"records": [], "diagnostic": {"url": snapshot.get("url"), "title": snapshot.get("title"), "goal": "adapter promotion requires site-specific extractor"}}

@@ -11,7 +11,7 @@ from agent_browser.state import read_leases, read_owned_tabs
 
 
 def cmd_schema_list() -> list[str]:
-    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
+    return ["doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "engine doctor", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
@@ -90,6 +90,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
     ext_info = bridge._windows_extension_dir()
     bridge_info = cdp.version(BRIDGE_PORT)
     launch = bridge.chrome_launch_diagnostics(CHROME_PORT) if bridge_info else {"ok": False, "error": "bridge unavailable"}
+    readability_asset = root / "agent_browser" / "vendor" / "readability" / "Readability.js"
+    pyproject = root / "pyproject.toml"
+    package_data_ok = 'vendor/readability/*' in pyproject.read_text(encoding="utf-8", errors="replace") if pyproject.exists() else False
+    commands_required = ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload", "list-tabs", "close-tab", "target resolve", "target release", "target protect", "upload", "scan-page", "site guide", "engine doctor"]
     checks = [
         {"name": "bridge_ready", "ok": bool(bridge_info), "required": False},
         {"name": "runtime_launch_agent_ready", "ok": (not bridge_info) or bool(launch.get("agentReady", launch.get("ok"))), "launch": launch, "required": bool(bridge_info)},
@@ -98,7 +102,9 @@ def cmd_audit(args: argparse.Namespace) -> int:
         {"name": "extension_windows_loadable", "ok": bool(ext_info.get("ok")), "required": True},
         {"name": "owned_tabs_state", "ok": isinstance(read_owned_tabs(), list), "required": True},
         {"name": "target_lease_state", "ok": isinstance(read_leases().get("leases"), list), "required": True},
-        {"name": "command_surface", "ok": all(cmd in commands for cmd in ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload", "list-tabs", "close-tab", "target resolve", "target release", "target protect", "upload", "scan-page", "site guide"]), "required": True},
+        {"name": "command_surface", "ok": all(cmd in commands for cmd in commands_required), "required": True, "requiredCommands": commands_required},
+        {"name": "readability_vendor_asset", "ok": readability_asset.exists(), "required": True, "path": str(readability_asset.relative_to(root)), "bytes": readability_asset.stat().st_size if readability_asset.exists() else 0},
+        {"name": "readability_package_data", "ok": package_data_ok, "required": True},
         {"name": "retired_runtime_residue", "ok": not residue_hits, "hits": residue_hits[:20], "required": True},
         {"name": "hardcoded_personal_paths", "ok": not hardcoded_hits, "hits": hardcoded_hits[:20], "required": True},
     ]

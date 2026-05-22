@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -185,24 +186,54 @@ def write_cdp_cookies(cookies: list[dict[str, Any]], *, ws_url: str, timeout: fl
 
 
 def _domain_from_url(url: str) -> str:
-    from urllib.parse import urlparse
-
     return urlparse(url).hostname or ""
+
+
+def _candidate_cookie_urls(domain: str | None, sessions: list[dict[str, Any]]) -> list[str]:
+    urls: list[str] = []
+    needle = (domain or "").lstrip(".").strip()
+    if needle:
+        urls.extend([f"https://{needle}/", f"http://{needle}/"])
+        parts = needle.split(".")
+        if len(parts) > 2:
+            parent = ".".join(parts[-2:])
+            urls.extend([f"https://{parent}/", f"http://{parent}/"])
+    for sess in sessions:
+        url = str(sess.get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            continue
+        host = _domain_from_url(url)
+        if needle and needle not in host:
+            continue
+        urls.append(url)
+    out: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            out.append(url)
+    return out
 
 
 def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 300) -> dict[str, Any]:
     sessions = live.live_sessions(port)
     if not sessions.get("ok"):
         return {"ok": False, "error": "live_bridge_unavailable", "details": sessions}
+    session_list = [s for s in sessions.get("sessions", []) if isinstance(s, dict)]
+    if not session_list:
+        return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": 0, "cookies": [], "valuesIncluded": True, "masterKeyAvailable": None, "attempts": [], "sessionCount": 0}
+    executor_id = str(session_list[0].get("id"))
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    for sess in sessions.get("sessions", []):
-        url = sess.get("url") or ""
+    attempts: list[dict[str, Any]] = []
+    for url in _candidate_cookie_urls(domain, session_list):
         host = _domain_from_url(url)
-        if domain and domain.lstrip(".") not in host:
-            continue
-        result = live.live_execute(port, {"cmd": "cookies", "url": url}, session_id=str(sess.get("id")), timeout=10)
+        result = live.live_execute(port, {"cmd": "cookies", "url": url}, session_id=executor_id, timeout=10)
         data = (result.get("result") or {}).get("data") if result.get("ok") else None
+        attempt = {"url": url, "ok": bool(result.get("ok")) and isinstance(data, list), "count": len(data) if isinstance(data, list) else 0}
+        if not attempt["ok"]:
+            attempt["error"] = result.get("error") or result.get("result")
+        attempts.append(attempt)
         if not isinstance(data, list):
             continue
         for cookie in data:
@@ -226,4 +257,4 @@ def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 
                 break
         if len(rows) >= limit:
             break
-    return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": len(rows), "cookies": rows, "valuesIncluded": True, "masterKeyAvailable": None}
+    return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": len(rows), "cookies": rows, "valuesIncluded": True, "masterKeyAvailable": None, "attempts": attempts, "sessionCount": len(session_list)}

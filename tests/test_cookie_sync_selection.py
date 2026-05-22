@@ -74,7 +74,7 @@ def test_auto_cookie_sync_dry_run_keeps_live_when_live_has_auth_cookie(monkeypat
     assert payload["data"]["sourceAttempts"][0]["authCandidateCount"] == 1
 
 
-def test_cookie_sync_execute_stops_before_bridge_when_source_locked(monkeypatch, capsys):
+def test_cookie_sync_execute_stops_before_bridge_when_live_has_only_third_party_and_sqlite_locked(monkeypatch, capsys):
     def fake_live(domain, *, port, limit):
         return {
             "ok": True,
@@ -108,7 +108,45 @@ def test_cookie_sync_execute_stops_before_bridge_when_source_locked(monkeypatch,
 
     assert code == 1
     assert payload["ok"] is False
-    assert payload["failure"]["error_class"] == "cookie_source_locked"
-    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli cookie-sync --domain try-chatapi.com --all --source sqlite --execute --compact"
-    assert payload["failure"]["recovery"]["requires"] == ["close or fully exit user Chrome so its Cookies database is readable"]
+    assert payload["failure"]["error_class"] == "third_party_cookies_only"
+    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli cookie-sync --domain try-chatapi.com --all --source live --dry-run --compact"
+    assert payload["failure"]["recovery"]["sqlite_fallback_requires"] == ["fully exit user Chrome only if live extension cannot see the target site's auth cookies"]
+    assert payload["data"]["sourceMode"] == "live"
     assert payload["data"]["authCandidateCount"] == 0
+
+
+def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkeypatch, capsys):
+    def fake_live(domain, *, port, limit):
+        return {
+            "ok": True,
+            "domain": domain,
+            "source": "live-extension:28765",
+            "count": 0,
+            "cookies": [],
+            "attempts": [{"url": "https://try-chatapi.com/", "ok": True, "count": 0}],
+        }
+
+    def fake_sqlite(domain, *, limit, include_values, all_profiles):
+        return {
+            "ok": True,
+            "domain": domain,
+            "source": "sqlite:Default",
+            "count": 0,
+            "cookies": [],
+            "checked": [
+                {"path": "Default/Network/Cookies", "exists": True, "ok": False, "error": "Permission denied"},
+            ],
+        }
+
+    monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
+    monkeypatch.setattr(tasks, "read_user_cookie_rows", fake_sqlite)
+
+    code, payload = run_cookie_sync(capsys)
+
+    assert code == 1
+    assert payload["data"]["sourceMode"] == "live"
+    assert payload["data"]["sqliteLocked"] is True
+    assert payload["failure"]["error_class"] == "cookie_source_locked"
+    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli cookie-sync --domain try-chatapi.com --source live --dry-run --compact"
+    assert "fully exit user Chrome" not in payload["failure"]["recovery"]["requires"][0]
+    assert "fallback_command" in payload["failure"]["recovery"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from pathlib import Path
 
 from agent_browser import bridge, cdp
@@ -63,11 +64,13 @@ def _missing_cookie_failure(rows: dict[str, object], args: argparse.Namespace, *
         return None
     all_flag = " --all" if getattr(args, "all_profiles", False) else ""
     domain = args.domain or "<domain>"
+    safe_domain = shlex.quote(domain)
+    safe_url = shlex.quote(f"https://{domain}")
     sqlite_locked = _cookie_source_locked(rows)
     if int(rows.get("count") or 0) > 0:
-        recovery: dict[str, object] = {"command": f"agent-browser-cli cookie-sync --domain {domain}{all_flag} --source live --dry-run --compact"}
+        recovery: dict[str, object] = {"command": f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source live --dry-run --compact"}
         if sqlite_locked:
-            recovery["sqlite_fallback"] = f"agent-browser-cli cookie-sync --domain {domain}{all_flag} --source sqlite --execute --compact"
+            recovery["sqlite_fallback"] = f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source sqlite --execute --compact"
             recovery["sqlite_fallback_requires"] = ["fully exit user Chrome only if live extension cannot see the target site's auth cookies"]
         return {
             "error_class": "third_party_cookies_only",
@@ -79,19 +82,27 @@ def _missing_cookie_failure(rows: dict[str, object], args: argparse.Namespace, *
             "error_class": "cookie_source_locked",
             "symptoms": ["sqlite cookie database is locked; live extension also found no auth cookie candidates"],
             "recovery": {
-                "command": f"agent-browser-cli cookie-sync --domain {domain} --source live --dry-run --compact",
+                "command": f"agent-browser-cli cookie-sync --domain {safe_domain} --source live --dry-run --compact",
                 "requires": ["keep the target site open in user Chrome with Agent Browser Bridge extension enabled; do not close Chrome by default"],
-                "fallback_command": f"agent-browser-cli cookie-sync --domain {domain}{all_flag} --source sqlite --execute --compact",
+                "fallback_command": f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source sqlite --execute --compact",
                 "fallback_requires": ["fully exit user Chrome only if live extension cannot see the target site's auth cookies"],
             },
         }
-    return {"error_class": "auth_state_missing", "symptoms": ["no cookies found for requested domain"], "recovery": {"command": f"agent-browser-cli open-and-scan https://{domain} --compact"}}
+    return {
+        "error_class": "auth_state_missing",
+        "symptoms": ["live extension found no cookies for requested domain; this is not a sqlite lock"],
+        "recovery": {
+            "command": f"agent-browser-cli live cookies --domain {safe_domain} --compact",
+            "requires": ["target account must finish login in user Chrome; if the site uses bearer tokens instead of cookies, capture API traffic with jsh"],
+            "fallback_command": f"agent-browser-cli open-and-scan {safe_url} --compact",
+        },
+    }
 
 
 def cmd_cookie_sync(args: argparse.Namespace) -> int:
     source = "sqlite"; attempts: list[dict[str, object]] = []
     if args.source == "auto":
-        live_rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit)
+        live_rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit, include_values=bool(args.execute))
         live_auth_candidates = _auth_candidate_count(live_rows)
         attempts.append({"sourceMode": "live", "ok": bool(live_rows.get("ok")), "count": int(live_rows.get("count") or 0), "authCandidateCount": live_auth_candidates, "error": live_rows.get("error"), "attempts": live_rows.get("attempts")})
         if live_rows.get("ok") and live_auth_candidates:
@@ -106,7 +117,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
                 if isinstance(rows, dict) and sqlite_rows.get("checked"):
                     rows = {**rows, "sqliteChecked": sqlite_rows.get("checked"), "sqliteLocked": _cookie_source_locked(sqlite_rows)}
     else:
-        rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit) if args.source == "live" else read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute), all_profiles=bool(getattr(args, "all_profiles", False)))
+        rows = live_cookie_rows(args.domain, port=args.live_port, limit=args.limit, include_values=bool(args.execute)) if args.source == "live" else read_user_cookie_rows(args.domain, limit=args.limit, include_values=bool(args.execute), all_profiles=bool(getattr(args, "all_profiles", False)))
         source = args.source
     if not rows.get("ok"):
         return emit(make(False, "cookie-sync", "cookie source unavailable", data=rows, failure={"error_class": "auth_state_missing", "symptoms": [rows.get("error", "")], "recovery": None}), compact=args.compact)
@@ -123,7 +134,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
         failure_rows = {**rows, "checked": rows.get("checked") or rows.get("sqliteChecked") or []}
         failure = _missing_cookie_failure(failure_rows, args, ready=False)
         error_class = (failure or {}).get("error_class") or "auth_state_missing"
-        return emit(make(False, "cookie-sync", "no auth cookies to write", data=summary, failure=failure or {"error_class": error_class, "symptoms": ["no auth cookie candidates found"], "recovery": {"command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run --compact"}}), compact=args.compact)
+        return emit(make(False, "cookie-sync", "no auth cookie candidates available; execute skipped", data=summary, failure=failure or {"error_class": error_class, "symptoms": ["no auth cookie candidates found"], "recovery": {"command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run --compact"}}), compact=args.compact)
     bridge_state = bridge.ensure_bridge(BRIDGE_PORT, chrome_port=CHROME_PORT); summary["bridgeReady"] = bool(bridge_state.get("ok"))
     if not bridge_state.get("ok") or not bridge_state.get("ws_endpoint"):
         return emit(make(False, "cookie-sync", "managed bridge unavailable", data=summary, failure={"error_class": "bridge_not_ready", "symptoms": ["CDP bridge is not reachable"], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)

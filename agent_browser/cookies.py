@@ -189,21 +189,36 @@ def _domain_from_url(url: str) -> str:
     return urlparse(url).hostname or ""
 
 
+def _normalize_cookie_domain(domain: str | None) -> str:
+    raw = (domain or "").strip()
+    if "://" in raw:
+        raw = urlparse(raw).hostname or raw
+    return raw.lstrip(".").lower()
+
+
+def _domain_related(host: str, domain: str) -> bool:
+    host = host.lstrip(".").lower()
+    domain = domain.lstrip(".").lower()
+    if not host or not domain:
+        return False
+    return host == domain or host.endswith(f".{domain}") or domain.endswith(f".{host}")
+
+
 def _candidate_cookie_urls(domain: str | None, sessions: list[dict[str, Any]]) -> list[str]:
     urls: list[str] = []
-    needle = (domain or "").lstrip(".").strip()
+    needle = _normalize_cookie_domain(domain)
     if needle:
         urls.extend([f"https://{needle}/", f"http://{needle}/"])
         parts = needle.split(".")
         if len(parts) > 2:
-            parent = ".".join(parts[-2:])
+            parent = ".".join(parts[1:])
             urls.extend([f"https://{parent}/", f"http://{parent}/"])
     for sess in sessions:
         url = str(sess.get("url") or "")
         if not url.startswith(("http://", "https://")):
             continue
         host = _domain_from_url(url)
-        if needle and needle not in host:
+        if needle and not _domain_related(host, needle):
             continue
         urls.append(url)
     out: list[str] = []
@@ -215,18 +230,20 @@ def _candidate_cookie_urls(domain: str | None, sessions: list[dict[str, Any]]) -
     return out
 
 
-def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 300) -> dict[str, Any]:
+def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 300, include_values: bool = True, max_attempts: int = 8) -> dict[str, Any]:
     sessions = live.live_sessions(port)
     if not sessions.get("ok"):
         return {"ok": False, "error": "live_bridge_unavailable", "details": sessions}
     session_list = [s for s in sessions.get("sessions", []) if isinstance(s, dict)]
     if not session_list:
-        return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": 0, "cookies": [], "valuesIncluded": True, "masterKeyAvailable": None, "attempts": [], "sessionCount": 0}
-    executor_id = str(session_list[0].get("id"))
+        return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": 0, "cookies": [], "valuesIncluded": include_values, "masterKeyAvailable": None, "attempts": [], "sessionCount": 0}
+    needle = _normalize_cookie_domain(domain)
+    executor = next((s for s in session_list if needle and _domain_related(_domain_from_url(str(s.get("url") or "")), needle)), session_list[0])
+    executor_id = str(executor.get("id"))
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     attempts: list[dict[str, Any]] = []
-    for url in _candidate_cookie_urls(domain, session_list):
+    for url in _candidate_cookie_urls(domain, session_list)[:max_attempts]:
         host = _domain_from_url(url)
         result = live.live_execute(port, {"cmd": "cookies", "url": url}, session_id=executor_id, timeout=10)
         data = (result.get("result") or {}).get("data") if result.get("ok") else None
@@ -237,24 +254,30 @@ def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 
         if not isinstance(data, list):
             continue
         for cookie in data:
-            key = (cookie.get("domain") or "", cookie.get("name") or "", cookie.get("path") or "/")
+            cookie_domain = str(cookie.get("domain") or host)
+            if needle and not _domain_related(cookie_domain, needle):
+                continue
+            key = (cookie_domain, cookie.get("name") or "", cookie.get("path") or "/")
             if key in seen:
                 continue
             seen.add(key)
-            rows.append({
-                "host_key": cookie.get("domain") or host,
+            item = {
+                "host_key": cookie_domain,
                 "name": cookie.get("name") or "",
                 "path": cookie.get("path") or "/",
                 "expires_utc": 0,
                 "secure": bool(cookie.get("secure")),
                 "httpOnly": bool(cookie.get("httpOnly")),
                 "sameSite": cookie.get("sameSite"),
-                "value": cookie.get("value", ""),
-                "decrypted": True,
+                "value_present": bool(cookie.get("value")),
+                "decrypted": include_values,
                 "source_url": url,
-            })
+            }
+            if include_values:
+                item["value"] = cookie.get("value", "")
+            rows.append(item)
             if len(rows) >= limit:
                 break
         if len(rows) >= limit:
             break
-    return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": len(rows), "cookies": rows, "valuesIncluded": True, "masterKeyAvailable": None, "attempts": attempts, "sessionCount": len(session_list)}
+    return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": None, "attempts": attempts, "sessionCount": len(session_list)}

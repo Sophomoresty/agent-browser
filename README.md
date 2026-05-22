@@ -25,9 +25,10 @@ agent-browser-cli schema --compact
 agent-browser-cli bridge-up --compact
 agent-browser-cli bridge-health --compact
 agent-browser-cli audit --compact
+agent-browser-cli usage-audit --session <session.jsonl|dir> --strict --compact
 
 # tab hygiene, 只清理 agent-owned / transient tabs
-agent-browser-cli browser-hygiene --phase pre --compact
+agent-browser-cli browser-hygiene --phase pre --execute --compact
 agent-browser-cli browser-hygiene --phase post --execute --compact
 
 # target lease, 给 jsh/agent 工具分配同一 managed Chrome tab
@@ -51,6 +52,9 @@ agent-browser-cli page-fetch <url> --url <page-url> --compact
 
 # 原始 CDP
 agent-browser-cli browser-cdp-command Browser.getVersion --compact
+
+# 会话用法审计, P3+ 发现会在 strict 下失败
+agent-browser-cli usage-audit --session <session.jsonl|dir> --strict --compact
 ```
 
 ## 成功标准
@@ -60,6 +64,9 @@ agent-browser-cli browser-cdp-command Browser.getVersion --compact
 - `extension_target_count>=1`.
 - cookie sync 执行后目标 domain 在 managed Chrome 中可复用.
 - 下载以文件落盘和大小稳定为准.
+- 结构化页面数据优先 `task extract`, 不用连续 `observe/page-fetch` 替代.
+- API/JS/replay/token trace 最多用 `page-fetch` 建 baseline, 后续切 `jsh`.
+- `usage-audit --strict` 中 P3+ finding 必须修复后才能收口.
 - `tabs-cleanup --dry-run` 只读; `--execute` 才能关闭 tab 或写 lease/ownership state.
 - `target release` 未命中 lease/owned target 时必须 `ok=false`, 不允许误报释放成功.
 

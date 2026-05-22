@@ -10,7 +10,7 @@ NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
-    "bridge-state", "chrome-state", "extension-path", "ext-path", "engine",
+    "bridge-state", "chrome-state", "extension-path", "ext-path", "engine", "usage-audit",
     "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target",
 }
 
@@ -126,7 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("schema"); p.set_defaults(func=core.cmd_schema)
     p = sub.add_parser("doctor"); p.set_defaults(func=core.cmd_doctor)
     p = sub.add_parser("self-test"); p.set_defaults(func=core.cmd_self_test)
-    p = sub.add_parser("audit"); p.set_defaults(func=core.cmd_audit)
+    p = sub.add_parser("audit"); p.add_argument("--session", action="append", default=[]); p.set_defaults(func=core.cmd_audit)
+    p = sub.add_parser("usage-audit"); p.add_argument("--session", action="append", default=[]); p.add_argument("--strict", action="store_true"); p.set_defaults(func=core.cmd_usage_audit)
 
     p = sub.add_parser("bridge-up"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--chrome-port", type=int, default=CHROME_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.add_argument("--force-restart", action="store_true"); p.add_argument("--visible", action="store_true"); p.add_argument("--stealth", action="store_true"); p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_bridge_health)

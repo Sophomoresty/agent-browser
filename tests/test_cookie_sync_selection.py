@@ -109,4 +109,6 @@ def test_cookie_sync_execute_stops_before_bridge_when_source_locked(monkeypatch,
     assert code == 1
     assert payload["ok"] is False
     assert payload["failure"]["error_class"] == "cookie_source_locked"
+    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli cookie-sync --domain try-chatapi.com --all --source sqlite --execute --compact"
+    assert payload["failure"]["recovery"]["requires"] == ["close or fully exit user Chrome so its Cookies database is readable"]
     assert payload["data"]["authCandidateCount"] == 0

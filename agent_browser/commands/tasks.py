@@ -67,7 +67,7 @@ def _missing_cookie_failure(rows: dict[str, object], args: argparse.Namespace, *
         return {
             "error_class": "cookie_source_locked",
             "symptoms": ["user Chrome cookie database is locked or unreadable while no auth cookies were found"],
-            "recovery": {"command": f"agent-browser-cli cookie-sync --domain {domain}{all_flag} --dry-run --compact"},
+            "recovery": {"command": f"agent-browser-cli cookie-sync --domain {domain}{all_flag} --source sqlite --execute --compact", "requires": ["close or fully exit user Chrome so its Cookies database is readable"]},
         }
     if int(rows.get("count") or 0) > 0:
         return {

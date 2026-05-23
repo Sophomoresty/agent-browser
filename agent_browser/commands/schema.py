@@ -13,7 +13,7 @@ from agent_browser.state import read_leases, read_owned_tabs
 
 
 def cmd_schema_list() -> list[str]:
-    return ["doctor", "schema", "self-test", "audit", "usage-audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "engine doctor", "live start", "live sessions", "live cookies", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
+    return ["doctor", "schema", "self-test", "audit", "usage-audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "engine doctor", "live start", "live sessions", "live cookies", "storage-find", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
 
 
 def cmd_schema(args: argparse.Namespace) -> int:

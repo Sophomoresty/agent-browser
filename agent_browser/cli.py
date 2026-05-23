@@ -10,7 +10,7 @@ NEW_COMMANDS = {
     "doctor", "schema", "self-test", "audit", "bridge-up", "bridge-health", "cookie-sync", "help",
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
-    "bridge-state", "chrome-state", "extension-path", "ext-path", "engine", "usage-audit",
+    "bridge-state", "chrome-state", "extension-path", "ext-path", "engine", "usage-audit", "storage-find",
     "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target",
 }
 
@@ -152,6 +152,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("tabs-cleanup"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)
     p = sub.add_parser("browser-hygiene"); p.add_argument("--phase", choices=["pre", "post"], default="pre"); _add_cleanup_args(p); p.set_defaults(func=core.cmd_tabs_cleanup)
+
+    p = sub.add_parser("storage-find"); p.add_argument("--origin", required=True); p.add_argument("--key", required=True); p.add_argument("--profile", default="Default"); p.add_argument("--type", choices=["localStorage", "sessionStorage", "indexedDB", "cookies"], default="localStorage"); p.add_argument("--decode-jwt", action="store_true"); p.add_argument("--include-sensitive", action="store_true"); p.add_argument("--fixture-json", default=""); p.add_argument("--target-id", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_storage_find)
 
     for name in ("cookie-sync", "sync-user-session"):
         p = sub.add_parser(name); p.add_argument("--domain", "--sync-domain", dest="domain", default=None); p.add_argument("--limit", type=int, default=5000); p.add_argument("--execute", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--all", "--all-profiles", dest="all_profiles", action="store_true"); p.add_argument("--source", choices=["auto", "live", "sqlite"], default="auto"); p.add_argument("--live-port", type=int, default=LIVE_PORT); p.set_defaults(func=core.cmd_cookie_sync)

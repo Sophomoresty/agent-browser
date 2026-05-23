@@ -6,9 +6,22 @@ import json
 from pathlib import Path
 from typing import Any
 
+REDACTED_VALUE = '<redacted>'
+
 from agent_browser import cdp
 from agent_browser.commands.page import select_tab, wait_ready
 from agent_browser.envelope import emit, make
+
+
+def _redact_storage_result(result: dict[str, Any], *, include_sensitive: bool) -> dict[str, Any]:
+    out = dict(result)
+    if include_sensitive:
+        return out
+    if out.get('value') is not None:
+        out['value'] = REDACTED_VALUE
+    if isinstance(out.get('cookies'), list):
+        out['cookies'] = [{k: v for k, v in c.items() if k != 'value'} for c in out['cookies'] if isinstance(c, dict)]
+    return out
 
 
 def _jwt_payload(value: str) -> dict[str, Any]:
@@ -82,8 +95,8 @@ def cmd_storage_find(args: argparse.Namespace) -> int:
         if early_code is not None:
             return early_code
         assert tab is not None and result is not None
-    decoded = _jwt_payload(str(result.get('value') or '')) if args.decode_jwt and result.get('value') else {}
-    if decoded and not args.include_sensitive:
-        result['value'] = '<redacted>'
-    data = {'origin': args.origin, 'profile': args.profile, 'targetId': tab.get('id'), 'pageUrl': tab.get('url'), 'query': {'type': args.type, 'key': args.key}, 'result': result, 'jwt_decoded': {k: decoded.get(k) for k in ('sub', 'exp', 'iat', 'token_version') if k in decoded}}
+    raw_value = str(result.get('value') or '')
+    decoded = _jwt_payload(raw_value) if args.decode_jwt and raw_value else {}
+    safe_result = _redact_storage_result(result, include_sensitive=bool(args.include_sensitive))
+    data = {'origin': args.origin, 'profile': args.profile, 'targetId': tab.get('id'), 'pageUrl': tab.get('url'), 'query': {'type': args.type, 'key': args.key}, 'result': safe_result, 'jwt_decoded': {k: decoded.get(k) for k in ('sub', 'exp', 'iat', 'token_version') if k in decoded}}
     return emit(make(bool(result.get('found')), 'storage-find', 'storage key found' if result.get('found') else 'storage key missing', data=data, failure=None if result.get('found') else {'error_class': 'storage_key_missing', 'symptoms': [args.key], 'recovery': {'command': 'agent-browser-cli observe --mode refs --compact'}}), compact=args.compact)

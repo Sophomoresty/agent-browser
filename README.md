@@ -73,4 +73,4 @@ agent-browser-cli usage-audit --session <session.jsonl|dir> --strict --compact
 
 ## Runtime policy
 
-AB 默认只执行 native managed-Chrome 能力. 旧 `site/fetch/network/snapshot/start` 等入口只返回 `legacy_command_removed` JSON 和 replacement; 逆向与 hook 能力切到 `jsh`.
+AB 默认只执行 native managed-Chrome 能力. `network start/list/inspect/diff/body/command` 与 `correlate` 是当前 native reverse-runtime 入口; 旧 `fetch/snapshot/start` 等入口只返回 `legacy_command_removed` JSON 和 replacement; 深度 runtime hook/replay/token trace 能力切到 `jsh`.

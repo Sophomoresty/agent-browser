@@ -13,12 +13,12 @@ from agent_browser.state import read_leases, read_owned_tabs
 
 
 def cmd_schema_list() -> list[str]:
-    return ["doctor", "schema", "self-test", "audit", "usage-audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "engine doctor", "live start", "live sessions", "live cookies", "storage-find", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
+    return ["doctor", "schema", "self-test", "audit", "usage-audit", "bridge-up", "bridge-health", "bridge-state", "chrome-state", "chrome-show", "chrome-hide", "extension-path", "ext-path", "engine doctor", "live start", "live sessions", "live cookies", "network start", "network list", "network inspect", "network diff", "network body", "network command", "network stop", "correlate", "storage-find", "cookie-sync", "sync-user-session", "download", "upload", "tabs-cleanup", "browser-hygiene", "browser-cdp-command", "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target resolve", "target release", "target protect", "task open-observe", "task extract", "task download", "task upload", "observe", "act", "open-and-scan", "page-fetch", "wait-page", "site guide"]
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
     aliases = {"list-tabs": ["tabs"], "open-new-tab": ["new-tab"], "scan-page": ["scan"], "extension-path": ["ext-path"], "cookie-sync": ["sync-user-session"], "upload": ["task upload"], "download": ["task download"], "browser-hygiene": ["tabs-cleanup with phase"]}
-    data = {"commands": cmd_schema_list(), "aliases": aliases, "schema": "ab.envelope.v1", "mcpRuntimeUsed": False, "legacyRuntime": "removed", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"], "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative", "maxOwnedTabs": MAX_OWNED_TABS, "targetLifecycle": {"leaseApi": ["target resolve", "target release", "target protect"], "state": "target-leases.json", "defaultCleanup": "owned expired/overflow only; post also closes unprotected temp leases"}}
+    data = {"commands": cmd_schema_list(), "aliases": aliases, "schema": "ab.envelope.v1", "mcpRuntimeUsed": False, "legacyRuntime": "removed", "removedCommands": ["fetch", "snapshot", "execute-js", "start", "_serve"], "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative", "reverseRuntime": {"contextSchema": "reverse-context.v1", "commands": ["network start", "network list", "network inspect", "network diff", "network command", "correlate"], "diagnostics": "next_action/blockers emitted in envelope.diagnostics"}, "maxOwnedTabs": MAX_OWNED_TABS, "targetLifecycle": {"leaseApi": ["target resolve", "target release", "target protect"], "state": "target-leases.json", "defaultCleanup": "owned expired/overflow only; post also closes unprotected temp leases"}}
     return emit(make(True, "schema", "agent-browser command schema", data=data), compact=args.compact)
 
 
@@ -207,7 +207,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     readability_asset = root / "agent_browser" / "vendor" / "readability" / "Readability.js"
     pyproject = root / "pyproject.toml"
     package_data_ok = 'vendor/readability/*' in pyproject.read_text(encoding="utf-8", errors="replace") if pyproject.exists() else False
-    commands_required = ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload", "usage-audit", "list-tabs", "close-tab", "target resolve", "target release", "target protect", "upload", "scan-page", "site guide", "engine doctor"]
+    commands_required = ["act", "observe", "page-fetch", "wait-page", "task extract", "task download", "task upload", "usage-audit", "list-tabs", "close-tab", "target resolve", "target release", "target protect", "upload", "scan-page", "site guide", "engine doctor", "network start", "network list", "network inspect", "network diff", "correlate"]
     usage_texts, usage_missing = _iter_session_text(getattr(args, "session", None), root, base=Path.cwd())
     usage_findings, usage_summary = _session_usage_findings(usage_texts)
     usage_summary["missingInputs"] = usage_missing
@@ -229,6 +229,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
         {"name": "hardcoded_personal_paths", "ok": not hardcoded_hits, "hits": hardcoded_hits[:20], "required": True},
     ]
     required = [c for c in checks if c.get("required", True)]; ok = all(c["ok"] for c in required); score = round(10 * sum(c["ok"] for c in required) / max(len(required), 1), 2)
-    data = {"checks": checks, "score": score, "liveReady": bool(bridge_info), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "mcpRuntimeUsed": False, "legacyRuntime": "removed", "removedCommands": ["fetch", "network", "snapshot", "execute-js", "start", "_serve"], "usageAudit": {"findings": usage_findings, "blockingFindings": usage_blocking, "summary": usage_summary}}
+    data = {"checks": checks, "score": score, "liveReady": bool(bridge_info), "moduleLines": module_lines, "lineLimitPolicy": "package modules <800 lines", "mcpRuntimeUsed": False, "legacyRuntime": "removed", "removedCommands": ["fetch", "snapshot", "execute-js", "start", "_serve"], "usageAudit": {"findings": usage_findings, "blockingFindings": usage_blocking, "summary": usage_summary}}
     next_cmd = None if ok else ("agent-browser-cli bridge-up --force-restart --compact" if bridge_info else "agent-browser-cli bridge-up --compact")
     return emit(make(ok, "audit", "audit completed" if ok else "audit found gaps", data=data, next_command=next_cmd), compact=args.compact)

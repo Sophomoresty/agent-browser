@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 from .commands import core
-from .config import BRIDGE_PORT, CHROME_PORT, LIVE_PORT, TOOL_NAME
+from .config import BRIDGE_PORT, CHROME_PORT, CDP_SESSION_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
 
 NEW_COMMANDS = {
@@ -11,7 +11,7 @@ NEW_COMMANDS = {
     "browser-cdp-command", "tabs-cleanup", "browser-hygiene", "download", "upload", "task", "observe",
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
     "bridge-state", "chrome-state", "extension-path", "ext-path", "engine", "usage-audit", "storage-find",
-    "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target",
+    "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target", "network", "correlate",
 }
 
 RETIRED_COMMANDS = {
@@ -34,7 +34,6 @@ RETIRED_COMMANDS = {
     "capture-page-screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
     "screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
     "fetch": "agent-browser-cli page-fetch <url> --url <page-url> --compact",
-    "network": "jsh live capture --filter <keyword> --compact",
     "console": "jsh cdp capture-current --filter console --compact",
     "errors": "jsh cdp capture-current --filter error --compact",
     "trace": "agent-browser-cli observe --mode refs --compact",
@@ -140,6 +139,16 @@ def build_parser() -> argparse.ArgumentParser:
     engine_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="engine_command", required=True)
     ed = engine_sub.add_parser("doctor"); ed.add_argument("--port", type=int, default=BRIDGE_PORT); ed.set_defaults(func=core.cmd_engine)
     p = sub.add_parser("browser-cdp-command"); p.add_argument("method"); p.add_argument("--params-json", default="{}"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_browser_cdp_command)
+    p = sub.add_parser("network")
+    net_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="network_command", required=True)
+    ns = net_sub.add_parser("start"); ns.add_argument("--target-id", default=""); ns.add_argument("--filter", default=""); ns.add_argument("--port", type=int, default=BRIDGE_PORT); ns.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); ns.set_defaults(func=core.cmd_network)
+    nl = net_sub.add_parser("list"); nl.add_argument("--target-id", default=""); nl.add_argument("--filter", default=""); nl.add_argument("--since", type=int, default=0); nl.add_argument("--limit", type=int, default=200); nl.add_argument("--signed-only", action="store_true"); nl.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); nl.set_defaults(func=core.cmd_network)
+    ni = net_sub.add_parser("inspect"); ni.add_argument("request_id"); ni.add_argument("--target-id", default=""); ni.add_argument("--filter", default=""); ni.add_argument("--since", type=int, default=0); ni.add_argument("--limit", type=int, default=500); ni.add_argument("--include-body", action="store_true"); ni.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); ni.set_defaults(func=core.cmd_network)
+    nd = net_sub.add_parser("diff"); nd.add_argument("left"); nd.add_argument("right"); nd.add_argument("--target-id", default=""); nd.add_argument("--filter", default=""); nd.add_argument("--since", type=int, default=0); nd.add_argument("--limit", type=int, default=500); nd.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); nd.set_defaults(func=core.cmd_network)
+    nb = net_sub.add_parser("body"); nb.add_argument("--target-id", required=True); nb.add_argument("--params-json", required=True); nb.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); nb.set_defaults(func=core.cmd_network)
+    nc = net_sub.add_parser("command"); nc.add_argument("--target-id", required=True); nc.add_argument("method"); nc.add_argument("--params-json", default="{}"); nc.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); nc.set_defaults(func=core.cmd_network)
+    nx = net_sub.add_parser("stop"); nx.add_argument("--target-id", required=True); nx.add_argument("--session-port", type=int, default=CDP_SESSION_PORT); nx.set_defaults(func=core.cmd_network)
+    p = sub.add_parser("correlate"); p.add_argument("--domain", default=""); p.add_argument("--url", default=""); p.set_defaults(func=core.cmd_correlate)
     p = sub.add_parser("list-tabs", aliases=["tabs"]); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_list_tabs)
     p = sub.add_parser("open-new-tab", aliases=["new-tab"]); p.add_argument("url"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_open_tab)
     p = sub.add_parser("scan-page", aliases=["scan"]); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)

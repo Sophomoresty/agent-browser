@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-def make(ok: bool, phase: str, summary: str, *, data: dict[str, Any] | None = None, next_command: str | None = None, failure: dict[str, Any] | None = None, artifacts: list[Any] | None = None, decision: str | None = None, confidence: float = 1.0) -> dict[str, Any]:
+def make(ok: bool, phase: str, summary: str, *, data: dict[str, Any] | None = None, next_command: str | None = None, failure: dict[str, Any] | None = None, artifacts: list[Any] | None = None, decision: str | None = None, confidence: float = 1.0, diagnostics: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "ok": bool(ok),
         "schema": "ab.envelope.v1",
@@ -15,6 +15,7 @@ def make(ok: bool, phase: str, summary: str, *, data: dict[str, Any] | None = No
         "confidence": confidence,
         "data": data or {},
         "next": {"command": next_command, "reason": "next recommended action"} if next_command else None,
+        "diagnostics": diagnostics,
         "artifacts": artifacts or [],
         "failure": failure,
         "generated_at": datetime.now(timezone.utc).isoformat(),

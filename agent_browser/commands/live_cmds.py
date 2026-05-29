@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 import argparse
+
 from agent_browser import live
 from agent_browser.cookies import live_cookie_rows
 from agent_browser.envelope import emit, make

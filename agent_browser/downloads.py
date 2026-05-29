@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import time
 import base64
 import hashlib
 import json
 import shutil
-from urllib.parse import unquote_to_bytes
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote_to_bytes
 
 from . import bridge, cdp
 from .config import ARTIFACT_DIR, BRIDGE_PORT, WINDOWS_HOME

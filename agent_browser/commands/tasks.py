@@ -6,13 +6,12 @@ import shlex
 from pathlib import Path
 
 from agent_browser import bridge, cdp
-from agent_browser.config import BRIDGE_PORT, CHROME_PORT, LIVE_PORT
+from agent_browser.commands.page import extract_from_snapshot, page_snapshot, select_tab, wait_ready
+from agent_browser.config import BRIDGE_PORT, CHROME_PORT
 from agent_browser.cookies import live_cookie_rows, read_user_cookie_rows, rows_to_cdp_cookies, write_cdp_cookies
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, make
 from agent_browser.uploads import set_file_input_files
-from agent_browser.commands.page import extract_from_snapshot, page_snapshot, select_tab, wait_ready
-
 
 IGNORED_AUTH_COOKIE_NAMES = {
     "__stripe_mid",

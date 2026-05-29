@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.parse
@@ -49,10 +50,41 @@ def close_tab(port: int, target_id: str) -> bool:
 
 
 def tab_cdp_call(port: int, target_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
+    # Fast path: route through the ab-accel daemon's pooled, persistent CDP
+    # WebSocket (no per-call node spawn). Falls back to node subprocess when the
+    # daemon is unavailable or errors, preserving the legacy response shape.
+    accel = _accel_cdp_call(target_id, method, params or {})
+    if accel is not None:
+        return accel
     tab = next((t for t in tabs(port) if t.get("id") == target_id), None)
     if not tab or not tab.get("webSocketDebuggerUrl"):
         return {"ok": False, "error": "tab_not_found", "targetId": target_id}
     return node_cdp_call(tab["webSocketDebuggerUrl"], method, params or {}, timeout=timeout)
+
+
+def _accel_cdp_call(target_id: str, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    """Try the ab-accel daemon. Returns a node-compatible {ok, response:{result}}
+    envelope on success, or None to signal the caller to fall back to node."""
+    if not target_id or os.environ.get("AB_DISABLE_ACCEL_CDP"):
+        return None
+    try:
+        from agent_browser.accel_client import get_accel
+    except Exception:
+        return None
+    client = get_accel()
+    if not _SOCKET_PATH_EXISTS():
+        return None
+    res = client.cdp_command(target_id, method, params)
+    if not isinstance(res, dict) or not res.get("ok"):
+        # daemon down / target not in pool / CDP error -> fall back to node
+        return None
+    # Normalize daemon's {ok, result} to the legacy {ok, response: {result}} shape.
+    return {"ok": True, "response": {"result": res.get("result")}}
+
+
+def _SOCKET_PATH_EXISTS() -> bool:
+    sock = os.environ.get("AB_ACCEL_SOCKET") or os.path.expanduser("~/.local/share/agent-browser/ab-accel.sock")
+    return os.path.exists(sock)
 
 
 def eval_tab(port: int, target_id: str, expression: str, *, timeout: float = 10.0, await_promise: bool = True) -> dict[str, Any]:

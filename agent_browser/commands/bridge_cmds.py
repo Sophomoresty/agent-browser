@@ -4,7 +4,7 @@ import argparse
 import json
 
 from agent_browser import bridge, cdp, cdp_session, live
-from agent_browser.config import BRIDGE_PORT, CHROME_PORT
+from agent_browser.config import CHROME_PORT
 from agent_browser.envelope import emit, fail, make
 from agent_browser.target_lifecycle import owned_view
 

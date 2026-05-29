@@ -3,10 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 from typing import Any
-from urllib.parse import urlparse, parse_qsl
+from urllib.parse import parse_qsl, urlparse
 
 from agent_browser import cdp, cdp_session
-from agent_browser.config import BRIDGE_PORT, CDP_SESSION_PORT
+from agent_browser.config import CDP_SESSION_PORT
 from agent_browser.diagnostics import diagnose_network
 from agent_browser.envelope import emit, fail, make
 from agent_browser.reverse_context import classify_signed, infer_domain, update_network

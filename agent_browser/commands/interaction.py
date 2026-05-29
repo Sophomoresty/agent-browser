@@ -8,10 +8,27 @@ import urllib.error
 import urllib.request
 
 from agent_browser import cdp
+from agent_browser.commands.page import dom_signature, page_snapshot, select_tab, spa_degrade_hint, wait_ready
 from agent_browser.config import BRIDGE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import append_event, events_since, read_refs
-from agent_browser.commands.page import dom_signature, page_snapshot, select_tab, spa_degrade_hint, wait_ready
+
+
+def _build_filter_opts(args) -> dict | None:
+    interactive_only = getattr(args, "interactive_only", False)
+    compact_ax = getattr(args, "compact_ax", False)
+    depth = int(getattr(args, "depth", 0) or 0)
+    selector = str(getattr(args, "selector", "") or "")
+    include_urls = getattr(args, "include_urls", False)
+    if not any([interactive_only, compact_ax, depth, selector, include_urls]):
+        return None
+    return {
+        "interactive_only": interactive_only,
+        "compact": compact_ax,
+        "max_depth": depth,
+        "selector": selector,
+        "include_urls": include_urls,
+    }
 
 
 def _normalize_camofox_snapshot(raw: object) -> dict[str, object]:
@@ -99,7 +116,7 @@ def cmd_observe(args: argparse.Namespace) -> int:
         result = cdp.eval_tab(args.port, tab["id"], expr, timeout=getattr(args, "timeout", 20.0)); value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
         seq = append_event("page.fetch", {"targetId": tab.get("id"), "url": fetch_url, "ok": bool(value)})
         return emit(make(bool(value), "page-fetch", "page fetch completed" if value else "page fetch failed", data={"targetId": tab.get("id"), "pageUrl": tab.get("url"), "request": fetch_url, "response": value, "seq": seq, "raw": None if value else result}, failure=None if value else {"error_class": "page_fetch_failed", "symptoms": [result.get("error", "")], "recovery": {"command": "agent-browser-cli observe --compact"}}), compact=args.compact)
-    snapshot = page_snapshot(args.port, tab["id"], mode=getattr(args, "mode", "all"), limit=getattr(args, "limit", 30), offset=getattr(args, "offset", 0))
+    snapshot = page_snapshot(args.port, tab["id"], mode=getattr(args, "mode", "all"), limit=getattr(args, "limit", 30), offset=getattr(args, "offset", 0), filter_opts=_build_filter_opts(args))
     ok = bool(snapshot.get("ok")); snap = snapshot.get("snapshot") or {}; degrade = spa_degrade_hint(snap) if ok and phase == "open-and-scan" else None
     data = {"targetId": tab.get("id"), "owned": selected.get("owned", False), "matched": selected.get("matched"), "snapshot": snap, "degraded": bool(degrade), "degrade": degrade, "seq": snapshot.get("seq"), "raw": None if ok else snapshot}
     next_command = (degrade or {}).get("next_command") or ("agent-browser-cli observe --mode refs --compact" if ok and getattr(args, "mode", "all") != "refs" else None)
@@ -128,6 +145,11 @@ def cmd_act(args: argparse.Namespace) -> int:
     try: idx = int(str(ref).lstrip("@e")) - 1
     except Exception: idx = -1
     if idx < 0 or idx >= len(refs): return emit(make(False, "act", "ref not found", data={"action": action, "ref": ref, "refCount": len(refs)}, failure={"error_class": "ref_not_found", "symptoms": ["ref does not exist in latest observe refs"], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
+    expected = refs[idx] if idx < len(refs) else {}
+    stale_check = cdp.eval_tab(BRIDGE_PORT, target_id, f"""(() => {{ const visible = (e) => {{ const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0; }}; const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible).slice(0,160); const e = nodes[{idx}]; if (!e) return {{stale:true, reason:'element_gone'}}; const tag = e.tagName.toLowerCase(); const text = (e.innerText||e.value||e.getAttribute('aria-label')||'').trim().replace(/\\s+/g,' ').slice(0,160); return {{stale:false, tag, text}}; }})()""", timeout=5)
+    stale_val = stale_check.get("response", {}).get("result", {}).get("result", {}).get("value") if stale_check.get("ok") else None
+    if isinstance(stale_val, dict) and stale_val.get("stale"):
+        return emit(make(False, "act", f"stale ref: {ref} — element no longer exists", data={"ref": ref, "reason": stale_val.get("reason"), "expected_tag": expected.get("tag"), "expected_text": (expected.get("text") or "")[:60]}, failure={"error_class": "stale_ref", "symptoms": ["DOM changed since last observe"], "recovery": {"command": "agent-browser-cli observe --mode refs --compact"}}), compact=args.compact)
     before = page_snapshot(BRIDGE_PORT, target_id, mode="all", limit=10).get("snapshot") if getattr(args, "monitor", False) else None
     payload = json.dumps({"idx": idx, "action": action, "value": getattr(args, "value", None)})
     script = f"""

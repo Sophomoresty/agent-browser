@@ -5,10 +5,20 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
-from agent_browser import cdp
-from agent_browser import bridge
+from agent_browser import bridge, cdp
 from agent_browser.config import BRIDGE_PORT, MAX_OWNED_TABS
-from agent_browser.state import _read_leases_unlocked, _write_leases_unlocked, add_owned_tabs, append_event, lease_file_lock, read_leases, read_owned_tabs, remove_lease, upsert_lease, write_owned_tabs
+from agent_browser.state import (
+    _read_leases_unlocked,
+    _write_leases_unlocked,
+    add_owned_tabs,
+    append_event,
+    lease_file_lock,
+    read_leases,
+    read_owned_tabs,
+    remove_lease,
+    upsert_lease,
+    write_owned_tabs,
+)
 
 
 def now_ts() -> float:

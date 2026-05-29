@@ -10,8 +10,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .config import BRIDGE_PORT, CDP_SESSION_PID_FILE, CDP_SESSION_PORT, CDP_SESSION_SCRIPT, STATE_DIR
 from .cdp_session_node import CDP_SESSION_NODE
+from .config import BRIDGE_PORT, CDP_SESSION_PID_FILE, CDP_SESSION_PORT, CDP_SESSION_SCRIPT, STATE_DIR
 from .reverse_context import update_browser_session
 
 

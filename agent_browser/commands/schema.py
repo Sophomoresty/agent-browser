@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 from pathlib import Path
 from typing import Any
 
 from agent_browser import bridge, cdp
-from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, MAX_OWNED_TABS, STATE_DIR
+from agent_browser.config import (
+    ARTIFACT_DIR,
+    BRIDGE_PORT,
+    CHROME_PORT,
+    CHROME_PROFILE,
+    EXTENSION_DIR,
+    MAX_OWNED_TABS,
+    STATE_DIR,
+)
 from agent_browser.envelope import emit, make
 from agent_browser.state import read_leases, read_owned_tabs
 

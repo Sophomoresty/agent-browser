@@ -120,7 +120,7 @@ def live_link_status(port: int) -> dict[str, Any]:
     try:
         sessions = live_sessions(port)
         return {"ok": bool(sessions.get("ok")), "port": sessions.get("port"), "session_count": len(sessions.get("sessions", []))}
-    except Exception as exc:
+    except Exception:
         return {"ok": False, "port": port}
 
 

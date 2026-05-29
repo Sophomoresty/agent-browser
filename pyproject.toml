@@ -1,10 +1,22 @@
 [project]
 name = "agent-browser-cli"
-version = "0.4.0"
-description = "Agent-facing managed Chrome browser CLI"
+version = "1.0.0"
+description = "Agent-facing managed Chrome browser CLI — reverse engineering, downloads, site adapters"
 requires-python = ">=3.11"
 dependencies = [
-  "cryptography>=42",
+  "cryptography>=42,<44",
+  "websockets>=12.0,<14",
+  "httpx>=0.27,<1",
+  "m3u8>=5.0,<7",
+]
+
+[project.optional-dependencies]
+screenshot = ["Pillow>=10,<12"]
+dev = [
+  "pytest>=8",
+  "pytest-timeout>=2.3",
+  "ruff>=0.4",
+  "pyright>=1.1",
 ]
 
 [project.scripts]
@@ -15,7 +27,25 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["agent_browser", "agent_browser.commands"]
+packages = ["agent_browser", "agent_browser.commands", "agent_browser.adapters"]
 
 [tool.setuptools.package-data]
 "agent_browser" = ["extension/*", "vendor/readability/*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH"]
+ignore = ["E501", "B008", "B904", "SIM108", "SIM102", "SIM105", "SIM117", "TC003"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+reportMissingImports = true
+reportUndefinedVariable = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 30

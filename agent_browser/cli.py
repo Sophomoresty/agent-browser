@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+
 from .commands import core
-from .config import BRIDGE_PORT, CHROME_PORT, CDP_SESSION_PORT, LIVE_PORT, TOOL_NAME
+from .config import BRIDGE_PORT, CDP_SESSION_PORT, CHROME_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
 
 NEW_COMMANDS = {
@@ -12,54 +14,12 @@ NEW_COMMANDS = {
     "act", "open-and-scan", "page-fetch", "wait-page", "sync-user-session", "live", "chrome-show", "chrome-hide", "site",
     "bridge-state", "chrome-state", "extension-path", "ext-path", "engine", "usage-audit", "storage-find",
     "list-tabs", "tabs", "open-new-tab", "new-tab", "scan-page", "scan", "close-tab", "target", "network", "correlate",
+    "batch", "screenshot", "diff", "vault", "daemon", "react", "perf",
+    "go", "look", "do", "fetch", "wait", "hook", "capture",
+    "adapter", "session", "proxy", "inspect", "vitals", "site-knowledge",
 }
 
-RETIRED_COMMANDS = {
-    "start": "agent-browser-cli bridge-up --compact",
-    "stop": "agent-browser-cli tabs-cleanup --execute --compact",
-    "restart": "agent-browser-cli bridge-up --force-restart --compact",
-    "status": "agent-browser-cli bridge-health --compact",
-    "logs": "agent-browser-cli doctor --compact",
-    "wait-tabs": "agent-browser-cli bridge-health --compact",
-    "switch-tab": "agent-browser-cli observe --url <url> --compact",
-    "open-url": "agent-browser-cli open-and-scan <url> --compact",
-    "open": "agent-browser-cli open-and-scan <url> --compact",
-    "execute-js": "agent-browser-cli browser-cdp-command Runtime.evaluate --params-json '{\"expression\":\"...\"}' --compact",
-    "js": "agent-browser-cli browser-cdp-command Runtime.evaluate --params-json '{\"expression\":\"...\"}' --compact",
-    "cdp-command": "agent-browser-cli browser-cdp-command <method> --params-json '{}' --compact",
-    "cdp-batch": "agent-browser-cli browser-cdp-command <method> --params-json '{}' --compact",
-    "get-cookies": "agent-browser-cli cookie-sync --domain <domain> --dry-run --compact",
-    "cookies": "agent-browser-cli cookie-sync --domain <domain> --dry-run --compact",
-    "list-extensions": "agent-browser-cli bridge-health --compact",
-    "capture-page-screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
-    "screenshot": "agent-browser-cli browser-cdp-command Page.captureScreenshot --params-json '{}' --compact",
-    "fetch": "agent-browser-cli page-fetch <url> --url <page-url> --compact",
-    "console": "jsh cdp capture-current --filter console --compact",
-    "errors": "jsh cdp capture-current --filter error --compact",
-    "trace": "agent-browser-cli observe --mode refs --compact",
-    "snapshot": "agent-browser-cli observe --mode refs --compact",
-    "click": "agent-browser-cli act --action click --ref @1 --compact",
-    "hover": "agent-browser-cli act --action click --ref @1 --compact",
-    "check": "agent-browser-cli act --action click --ref @1 --compact",
-    "uncheck": "agent-browser-cli act --action click --ref @1 --compact",
-    "fill": "agent-browser-cli act --action fill --ref @1 --value <value> --compact",
-    "type": "agent-browser-cli act --action fill --ref @1 --value <value> --compact",
-    "select": "agent-browser-cli act --action fill --ref @1 --value <value> --compact",
-    "get": "agent-browser-cli act --action get --ref @1 --compact",
-    "press": "agent-browser-cli act --action press --ref @1 --value Enter --compact",
-    "scroll": "agent-browser-cli act --action scroll --ref @1 --compact",
-    "wait": "agent-browser-cli wait-page --until load --compact",
-    "back": "agent-browser-cli browser-cdp-command Page.navigateToHistoryEntry --params-json '{}' --compact",
-    "forward": "agent-browser-cli browser-cdp-command Page.navigateToHistoryEntry --params-json '{}' --compact",
-    "refresh": "agent-browser-cli browser-cdp-command Page.reload --params-json '{}' --compact",
-    "guide": "agent-browser-cli schema --compact",
-    "discourse-extract": "agent-browser-cli task extract <url> --mode text --compact",
-    "bind": "agent-browser-cli observe --url <url> --compact",
-    "unbind": "agent-browser-cli tabs-cleanup --compact",
-    "bindings": "agent-browser-cli list-tabs --compact",
-    "print-to-pdf": "agent-browser-cli browser-cdp-command Page.printToPDF --params-json '{}' --compact",
-    "_serve": "agent-browser-cli bridge-up --compact",
-}
+from .retired import RETIRED_COMMANDS
 
 
 class AgentJsonArgumentParser(argparse.ArgumentParser):
@@ -96,6 +56,14 @@ def _retired_command(args: list[str], *, compact: bool) -> int:
     )
 
 
+def _add_filter_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("-i", "--interactive-only", action="store_true", help="Only interactive elements")
+    p.add_argument("-c", "--compact-ax", action="store_true", help="Compact: ref+role+name only")
+    p.add_argument("-d", "--depth", type=int, default=0, help="Max DOM depth from scope root")
+    p.add_argument("-s", "--selector", default="", help="CSS selector to scope snapshot")
+    p.add_argument("-u", "--include-urls", action="store_true", help="Include href on link refs")
+
+
 def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--execute", action="store_true")
     p.add_argument("--dry-run", action="store_true")
@@ -119,6 +87,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
     parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
+    parser.add_argument("--max-output", type=int, default=0, help="Truncate output beyond N chars")
+    parser.add_argument("--jq", default="", help="jq-like filter applied to JSON output")
+    parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
+    parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
     sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True)
 
     p = sub.add_parser("help"); p.set_defaults(func=core.cmd_schema)
@@ -151,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("correlate"); p.add_argument("--domain", default=""); p.add_argument("--url", default=""); p.set_defaults(func=core.cmd_correlate)
     p = sub.add_parser("list-tabs", aliases=["tabs"]); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_list_tabs)
     p = sub.add_parser("open-new-tab", aliases=["new-tab"]); p.add_argument("url"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_open_tab)
-    p = sub.add_parser("scan-page", aliases=["scan"]); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("scan-page", aliases=["scan"]); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); _add_filter_args(p); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("close-tab"); p.add_argument("target_id"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_close_tab)
     p = sub.add_parser("target")
     target_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="target_command", required=True)
@@ -177,9 +149,9 @@ def build_parser() -> argparse.ArgumentParser:
     tp = task_sub.add_parser("open-observe"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
     tp = task_sub.add_parser("extract"); tp.add_argument("url", nargs="?"); tp.add_argument("--mode", choices=["text", "links", "images", "tables", "json", "adapter", "article"], default="text"); tp.add_argument("--goal", default=None); tp.add_argument("--out-dir", default=None); tp.add_argument("--port", type=int, default=BRIDGE_PORT); tp.add_argument("--limit", type=int, default=30); tp.add_argument("--timeout", type=float, default=10.0); tp.set_defaults(func=core.cmd_task)
 
-    p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("observe"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); _add_filter_args(p); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("act"); p.add_argument("--action", default=None); p.add_argument("--ref", default=None); p.add_argument("--value", default=None); p.add_argument("--monitor", action="store_true"); p.add_argument("positional_action", nargs="?"); p.set_defaults(func=core.cmd_act)
-    p = sub.add_parser("open-and-scan"); p.add_argument("url"); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--engine", choices=["chrome", "camofox"], default="chrome"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); p.set_defaults(func=core.cmd_observe)
+    p = sub.add_parser("open-and-scan"); p.add_argument("url"); p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all"); p.add_argument("--engine", choices=["chrome", "camofox"], default="chrome"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--limit", type=int, default=30); p.add_argument("--offset", type=int, default=0); p.add_argument("--since", type=int, default=0); p.add_argument("--timeout", type=float, default=10.0); _add_filter_args(p); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("page-fetch"); p.add_argument("fetch_url"); p.add_argument("--url", dest="page_url", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=20.0); p.add_argument("--max-chars", type=int, default=20000); p.set_defaults(func=core.cmd_observe)
     p = sub.add_parser("wait-page"); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--until", choices=["load", "selector", "text", "network-idle"], default="load"); p.add_argument("--value", default=None); p.add_argument("--timeout", type=float, default=20.0); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=core.cmd_wait_page)
 
@@ -192,27 +164,196 @@ def build_parser() -> argparse.ArgumentParser:
     lp = live_sub.add_parser("start"); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)
     lp = live_sub.add_parser("sessions"); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)
     lp = live_sub.add_parser("cookies"); lp.add_argument("--domain", default=None); lp.add_argument("--limit", type=int, default=300); lp.add_argument("--port", type=int, default=LIVE_PORT); lp.set_defaults(func=core.cmd_live)
+
+    from agent_browser.commands.batch import cmd_batch
+    p = sub.add_parser("batch"); p.add_argument("--commands", default=None, help="JSON array of commands"); p.add_argument("--stop-on-error", action="store_true", default=True); p.add_argument("--no-stop-on-error", dest="stop_on_error", action="store_false"); p.add_argument("--parallel", action="store_true", help="Run all commands in parallel"); p.set_defaults(func=cmd_batch)
+
+    from agent_browser.commands.screenshot import cmd_screenshot
+    p = sub.add_parser("screenshot"); p.add_argument("--annotate", action="store_true", default=True); p.add_argument("--no-annotate", dest="annotate", action="store_false"); p.add_argument("--full-page", action="store_true"); p.add_argument("--output", "-o", default=None); p.add_argument("--url", default=None); p.add_argument("--target-id", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=15.0); p.set_defaults(func=cmd_screenshot)
+
+    from agent_browser.commands.diff import cmd_diff
+    p = sub.add_parser("diff"); p.add_argument("--before-seq", type=int, default=0); p.add_argument("--after-seq", type=int, default=0); p.add_argument("--url1", default=None); p.add_argument("--url2", default=None); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.add_argument("--timeout", type=float, default=10.0); _add_filter_args(p); p.set_defaults(func=cmd_diff)
+
+    from agent_browser.commands.vault_cmds import cmd_vault
+    p = sub.add_parser("vault")
+    vault_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="vault_command", required=True)
+    va = vault_sub.add_parser("add"); va.add_argument("--name", required=True); va.add_argument("--username", required=True); va.add_argument("--password", required=True); va.set_defaults(func=cmd_vault)
+    vr = vault_sub.add_parser("remove"); vr.add_argument("--name", required=True); vr.set_defaults(func=cmd_vault)
+    vl = vault_sub.add_parser("list"); vl.set_defaults(func=cmd_vault)
+    ve = vault_sub.add_parser("export"); ve.add_argument("--format", choices=["env", "json"], default="env"); ve.add_argument("--output", "-o", default=None); ve.set_defaults(func=cmd_vault)
+    vi = vault_sub.add_parser("import"); vi.add_argument("--source", required=True); vi.set_defaults(func=cmd_vault)
+    vn = vault_sub.add_parser("login"); vn.add_argument("--name", required=True); vn.add_argument("--url", required=True); vn.add_argument("--port", type=int, default=BRIDGE_PORT); vn.set_defaults(func=cmd_vault)
+
+    from agent_browser.commands.daemon_cmds import cmd_daemon
+    p = sub.add_parser("daemon")
+    daemon_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="daemon_command", required=True)
+    ds = daemon_sub.add_parser("start"); ds.set_defaults(func=cmd_daemon)
+    dt = daemon_sub.add_parser("stop"); dt.set_defaults(func=cmd_daemon)
+    dx = daemon_sub.add_parser("status"); dx.set_defaults(func=cmd_daemon)
+
+    from agent_browser.commands.inspect import cmd_perf, cmd_react
+    p = sub.add_parser("react")
+    react_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="react_command", required=True)
+    rt = react_sub.add_parser("tree"); rt.add_argument("--url", default=None); rt.add_argument("--target-id", default=None); rt.add_argument("--port", type=int, default=BRIDGE_PORT); rt.set_defaults(func=cmd_react)
+
+    p = sub.add_parser("perf")
+    perf_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="perf_command", required=True)
+    pv = perf_sub.add_parser("vitals"); pv.add_argument("--url", default=None); pv.add_argument("--target-id", default=None); pv.add_argument("--port", type=int, default=BRIDGE_PORT); pv.set_defaults(func=cmd_perf)
+
+    from agent_browser.facade import cmd_capture, cmd_do, cmd_fetch, cmd_go, cmd_hook, cmd_look, cmd_wait
+    p = sub.add_parser("go"); p.add_argument("url"); p.add_argument("--do", default=None, dest="do"); p.add_argument("--wait", default=None, dest="wait_for"); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_go)
+    p = sub.add_parser("look"); p.add_argument("--selector", "-s", default=""); p.add_argument("--depth", "-d", type=int, default=0); p.add_argument("--limit", type=int, default=80); p.add_argument("--all", action="store_true"); p.add_argument("--simplified", action="store_true"); p.add_argument("--a11y", action="store_true", help="Use accessibility tree for refs"); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_look)
+    p = sub.add_parser("do"); p.add_argument("ref"); p.add_argument("action", nargs="?", default="click"); p.add_argument("--value", default=None); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_do)
+    p = sub.add_parser("fetch"); p.add_argument("url"); p.add_argument("--max-chars", type=int, default=20000); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_fetch)
+    p = sub.add_parser("wait"); p.add_argument("condition"); p.add_argument("--value", default=None); p.add_argument("--timeout", type=float, default=15.0); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_wait)
+    p = sub.add_parser("hook"); p.add_argument("pattern", nargs="?", default="*"); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_hook)
+    p = sub.add_parser("capture"); p.add_argument("--filter", default=""); p.add_argument("--agent", action="store_true"); p.add_argument("--port", type=int, default=BRIDGE_PORT); p.set_defaults(func=cmd_capture)
+
+    # v1.0: adapter commands
+    from agent_browser.commands.adapter_cmds import register_adapter_parser
+    register_adapter_parser(sub)
+
+    # v1.0: session commands
+    def _cmd_session(args):
+        from agent_browser.envelope import emit, make
+        from agent_browser.session import get_session_manager
+        mgr = get_session_manager()
+        sc = getattr(args, "session_command", "")
+        if sc == "create":
+            s = mgr.create(args.name, proxy=getattr(args, "proxy", None))
+            return emit(make(True, "session.create", f"session {s.name} on port {s.port}", data={"name": s.name, "port": s.port, "pid": s.pid}), compact=args.compact)
+        elif sc == "list":
+            return emit(make(True, "session.list", "sessions", data={"sessions": mgr.list_sessions()}), compact=args.compact)
+        elif sc == "destroy":
+            ok = mgr.destroy(args.name)
+            return emit(make(ok, "session.destroy", f"{'destroyed' if ok else 'not found'}: {args.name}"), compact=args.compact)
+        return emit(make(False, "session", "unknown subcommand"), compact=args.compact)
+
+    sp = sub.add_parser("session")
+    ss = sp.add_subparsers(parser_class=AgentJsonArgumentParser, dest="session_command", required=True)
+    sc = ss.add_parser("create"); sc.add_argument("name"); sc.add_argument("--proxy", default=None); sc.set_defaults(func=_cmd_session)
+    sl = ss.add_parser("list"); sl.set_defaults(func=_cmd_session)
+    sd = ss.add_parser("destroy"); sd.add_argument("name"); sd.set_defaults(func=_cmd_session)
+
+    # v1.0: proxy commands
+    def _cmd_proxy(args):
+        from agent_browser import proxy as px
+        from agent_browser.envelope import emit, make
+        pc = getattr(args, "proxy_command", "")
+        if pc == "set":
+            r = px.set_proxy(args.url)
+            return emit(make(True, "proxy.set", r.get("proxy", ""), data=r), compact=args.compact)
+        elif pc == "get":
+            p = px.get_proxy()
+            return emit(make(True, "proxy.get", p or "none", data={"proxy": p}), compact=args.compact)
+        elif pc == "clear":
+            r = px.clear_proxy()
+            return emit(make(True, "proxy.clear", "cleared", data=r), compact=args.compact)
+        elif pc == "rotate":
+            r = px.rotate_proxy()
+            return emit(make(r.get("ok", False), "proxy.rotate", r.get("proxy", ""), data=r), compact=args.compact)
+        return 0
+
+    pp = sub.add_parser("proxy")
+    ps = pp.add_subparsers(parser_class=AgentJsonArgumentParser, dest="proxy_command", required=True)
+    pset = ps.add_parser("set"); pset.add_argument("url"); pset.set_defaults(func=_cmd_proxy)
+    pget = ps.add_parser("get"); pget.set_defaults(func=_cmd_proxy)
+    pcl = ps.add_parser("clear"); pcl.set_defaults(func=_cmd_proxy)
+    prot = ps.add_parser("rotate"); prot.set_defaults(func=_cmd_proxy)
+
+    # v1.0: inspect command (unified React/Vue)
+    def _cmd_inspect(args):
+        from agent_browser.commands.core import _resolve_target_id
+        from agent_browser.envelope import emit, make
+        from agent_browser.inspector import inspect_auto
+        target_id = _resolve_target_id(args)
+        if not target_id:
+            return emit(make(False, "inspect", "no target"), compact=args.compact)
+        result = inspect_auto(target_id, max_depth=getattr(args, "depth", 5), chrome_port=CHROME_PORT)
+        return emit(make(result.get("ok", False), "inspect", result.get("framework", "unknown"), data=result), compact=args.compact)
+
+    pi = sub.add_parser("inspect"); pi.add_argument("--react", action="store_true"); pi.add_argument("--vue", action="store_true"); pi.add_argument("--depth", type=int, default=5); pi.add_argument("--port", type=int, default=BRIDGE_PORT); pi.add_argument("--target-id", default=None); pi.set_defaults(func=_cmd_inspect)
+
+    # v1.0: vitals command
+    def _cmd_vitals(args):
+        from agent_browser.commands.core import _resolve_target_id
+        from agent_browser.envelope import emit, make
+        from agent_browser.vitals import collect_vitals
+        target_id = _resolve_target_id(args)
+        if not target_id:
+            return emit(make(False, "vitals", "no target"), compact=args.compact)
+        result = collect_vitals(target_id, chrome_port=CHROME_PORT)
+        return emit(make(result.get("ok", False), "vitals", "collected", data=result), compact=args.compact)
+
+    pv = sub.add_parser("vitals"); pv.add_argument("--port", type=int, default=BRIDGE_PORT); pv.add_argument("--target-id", default=None); pv.set_defaults(func=_cmd_vitals)
+
+    # v1.0: site-knowledge command
+    def _cmd_site_knowledge(args):
+        from agent_browser.envelope import emit, make
+        from agent_browser.reverse_context import get_context
+        skc = getattr(args, "sk_command", "")
+        domain = getattr(args, "domain", "")
+        if skc == "show":
+            ctx = get_context(domain)
+            return emit(make(True, "site-knowledge.show", domain, data=ctx), compact=args.compact)
+        return emit(make(False, "site-knowledge", "unknown subcommand"), compact=args.compact)
+
+    sk = sub.add_parser("site-knowledge")
+    sks = sk.add_subparsers(parser_class=AgentJsonArgumentParser, dest="sk_command", required=True)
+    skshow = sks.add_parser("show"); skshow.add_argument("domain"); skshow.set_defaults(func=_cmd_site_knowledge)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    compact = "--compact" in argv
+    compact = "--compact" in argv or bool(os.environ.get("AGENT_BROWSER_COMPACT"))
     cleaned = [a for a in argv if a != "--compact"]
-    command = next((a for a in cleaned if not a.startswith("-")), None)
+
+    # Find command: skip flag values (args following --jq, --max-output, --allow-domains)
+    flags_with_values = {"--jq", "--max-output", "--allow-domains"}
+    command = None
+    skip_next = False
+    for a in cleaned:
+        if skip_next:
+            skip_next = False
+            continue
+        if a in flags_with_values:
+            skip_next = True
+            continue
+        if not a.startswith("-"):
+            command = a
+            break
     if command is None and any(a in {"-h", "--help"} for a in cleaned):
         parser = build_parser()
         parser.print_help()
         return 0
     if command is None:
         return fail("args", "missing command", error_class="missing_command", recovery=f"{TOOL_NAME} schema --compact", compact=compact, exit_code=2)
-    if command in RETIRED_COMMANDS:
+    if command in NEW_COMMANDS:
+        pass  # proceed to parser
+    elif command in RETIRED_COMMANDS:
         return _retired_command(cleaned, compact=compact)
-    if command not in NEW_COMMANDS:
+    else:
         return fail("args", f"unknown command: {command}", error_class="unknown_command", recovery=f"{TOOL_NAME} schema --compact", compact=compact, exit_code=2)
     parser = build_parser()
     args = parser.parse_args(cleaned)
     args.compact = compact or bool(getattr(args, "compact", False))
+    args.max_output = int(getattr(args, "max_output", 0) or 0)
+    args.content_boundaries = bool(getattr(args, "content_boundaries", False))
+    args.allow_domains = str(getattr(args, "allow_domains", "") or "")
+    jq_filter = str(getattr(args, "jq", "") or "")
+
+    from agent_browser.envelope import set_emit_globals
+    set_emit_globals(max_output=args.max_output, content_boundaries=args.content_boundaries, jq_filter=jq_filter)
+
+    if args.allow_domains and hasattr(args, "url") and getattr(args, "url", None):
+        from agent_browser.security import check_domain
+        domains = [d.strip() for d in args.allow_domains.split(",") if d.strip()]
+        check = check_domain(args.url, domains)
+        if not check["allowed"]:
+            return fail("security", f"domain not allowed: {check.get('host', '')}", error_class="policy_violation", recovery=f"allowed domains: {','.join(domains)}", data=check, compact=args.compact, exit_code=1)
+
     try:
         return int(args.func(args) or 0)
     except KeyboardInterrupt:

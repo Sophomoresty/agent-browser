@@ -1,0 +1,71 @@
+"""Proxy management — per-session proxy configuration."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+_PROXY_FILE = Path(os.environ.get(
+    "AB_PROXY_FILE",
+    os.path.expanduser("~/.local/share/agent-browser/proxies.txt")
+))
+_STATE_FILE = Path(os.environ.get(
+    "AB_PROXY_STATE",
+    os.path.expanduser("~/.local/share/agent-browser/proxy_state.json")
+))
+
+
+def set_proxy(proxy_url: str) -> dict[str, Any]:
+    _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    state = _load_state()
+    state["current"] = proxy_url
+    _save_state(state)
+    return {"ok": True, "proxy": proxy_url, "note": "Proxy will apply to new sessions. Existing sessions need restart."}
+
+
+def get_proxy() -> str | None:
+    state = _load_state()
+    return state.get("current")
+
+
+def clear_proxy() -> dict[str, Any]:
+    state = _load_state()
+    state.pop("current", None)
+    _save_state(state)
+    return {"ok": True, "proxy": None}
+
+
+def rotate_proxy() -> dict[str, Any]:
+    proxies = load_proxy_list()
+    if not proxies:
+        return {"ok": False, "error": f"no proxies in {_PROXY_FILE}"}
+    state = _load_state()
+    idx = state.get("rotate_index", -1) + 1
+    if idx >= len(proxies):
+        idx = 0
+    state["rotate_index"] = idx
+    state["current"] = proxies[idx]
+    _save_state(state)
+    return {"ok": True, "proxy": proxies[idx], "index": idx, "total": len(proxies)}
+
+
+def load_proxy_list() -> list[str]:
+    if not _PROXY_FILE.exists():
+        return []
+    lines = _PROXY_FILE.read_text().strip().splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+
+def _load_state() -> dict:
+    if _STATE_FILE.exists():
+        try:
+            return json.loads(_STATE_FILE.read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def _save_state(state: dict):
+    _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _STATE_FILE.write_text(json.dumps(state, indent=2))

@@ -3,15 +3,25 @@ from __future__ import annotations
 import json
 import os
 import re
-import signal
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 from . import cdp
-from .config import CDP_HTTP_PID_FILE, CDP_HTTP_SCRIPT, CHROME_BINARY_ROOT, CHROME_PORT, CHROME_PROFILE, EXTENSION_DIR, MAX_OWNED_TABS, STATE_DIR, LIVE_PORT
+from .config import (
+    CDP_HTTP_PID_FILE,
+    CDP_HTTP_SCRIPT,
+    CHROME_BINARY_ROOT,
+    CHROME_PORT,
+    CHROME_PROFILE,
+    EXTENSION_DIR,
+    LIVE_PORT,
+    MAX_OWNED_TABS,
+    STATE_DIR,
+)
 from .state import add_owned_tabs, write_bridge_state
 
 NODE_SHIM = r'''

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 import time
 from pathlib import Path
@@ -8,9 +7,9 @@ from typing import Any
 from urllib.parse import quote
 
 from agent_browser import cdp
-from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, MAX_OWNED_TABS
+from agent_browser.config import ARTIFACT_DIR, MAX_OWNED_TABS
 from agent_browser.readability import extract_readability_article
-from agent_browser.state import append_event, events_since, read_refs, write_refs
+from agent_browser.state import append_event, write_refs
 from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target
 
 TEXT_INLINE_LIMIT = 6000
@@ -121,8 +120,13 @@ def _snapshot_script() -> str:
 """
 
 
-def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 30, offset: int = 0) -> dict[str, Any]:
-    result = cdp.eval_tab(port, target_id, _snapshot_script(), timeout=10)
+def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 30, offset: int = 0, filter_opts: dict | None = None) -> dict[str, Any]:
+    if filter_opts and any(filter_opts.values()):
+        from agent_browser.commands.snapshot_filter import build_filter_script
+        script = build_filter_script(**filter_opts)
+    else:
+        script = _snapshot_script()
+    result = cdp.eval_tab(port, target_id, script, timeout=10)
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
     if not isinstance(value, dict):
         return {"ok": False, "error": result.get("error") or "snapshot_failed", "raw": result}

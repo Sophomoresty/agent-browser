@@ -7,14 +7,13 @@ import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.parse import urlparse
 from typing import Any
+from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import cdp
+from . import cdp, live
 from .config import LIVE_PORT, USER_CHROME_COOKIES, USER_CHROME_PROFILE, WINDOWS_HOME
-from . import live
 
 CHROME_EPOCH_DELTA = 11644473600
 

@@ -35,8 +35,14 @@ def format_refs(refs: list[dict[str, Any]], *, url: str = "", title: str = "") -
 def format_action_result(result: dict[str, Any], *, ref: str = "", action: str = "") -> str:
     ok = result.get("ok", False)
     if ok:
-        url_info = f", url={result.get('url', '')}" if result.get("url") else ""
         tag = result.get("tag", "")
+        # `get` reads element content — surface it, otherwise the read value is lost.
+        if action == "get":
+            text = result.get("text", "")
+            href = result.get("href")
+            suffix = f" → {href}" if href else ""
+            return f'OK: get {ref} [{tag}] "{text}"{suffix}'
+        url_info = f", url={result.get('url', '')}" if result.get("url") else ""
         return f"OK: {action} {ref} [{tag}]{url_info}"
     error = result.get("error", "action failed")
     return f"FAIL: {action} {ref} — {error}"

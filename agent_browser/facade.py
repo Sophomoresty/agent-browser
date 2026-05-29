@@ -306,39 +306,79 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
     tab = tab_result["tab"]
 
-    # Two eval shapes: expression mode wraps `return (<expr>)` so bare expressions
-    # and `await ...` return a value; body mode runs the code as a function body so
-    # multi-statement exploits (with their own `return`) work. Try expression first,
-    # fall back to body on a SyntaxError.
-    def _run(wrapped: str) -> tuple[Any, str | None]:
-        res = cdp.eval_tab(port, tab["id"], wrapped, timeout=timeout)
-        if not res.get("ok"):
-            return None, res.get("error") or "cdp eval failed"
-        rr = res.get("response", {}).get("result", {})
-        val = rr.get("result", {}).get("value")
-        if isinstance(val, dict) and "__evalError" in val:
-            return None, val["__evalError"]
-        if rr.get("exceptionDetails"):
-            return None, _exc_text(rr["exceptionDetails"])
-        return val, None
+    # Pick the wrapper shape ONCE by static inspection (no trial execution, so a
+    # side-effecting expression is never run twice). Statement bodies declare/return/
+    # throw or chain top-level statements; everything else is an expression that we
+    # auto-return. CDP's native exceptionDetails reports errors — no .catch sentinel
+    # (which could collide with a user value) and no SyntaxError string-matching.
+    if _looks_like_statements(expression):
+        wrapped = f"(async () => {{ {expression}\n }})()"
+        body_mode = True
+    else:
+        wrapped = f"(async () => {{ return ({expression}\n); }})()"
+        body_mode = False
 
-    expr_wrap = (
-        f"(async () => {{ return ({expression}\n); }})().catch(e => ({{__evalError: String(e && e.stack || e)}}))"
-    )
-    value, err = _run(expr_wrap)
-    if err and "SyntaxError" in err:
-        body_wrap = f"(async () => {{ {expression}\n }})().then(v => v === undefined ? null : v).catch(e => ({{__evalError: String(e && e.stack || e)}}))"
-        value, err = _run(body_wrap)
+    res = cdp.eval_tab(port, tab["id"], wrapped, timeout=timeout)
+    if not res.get("ok"):
+        err = res.get("error") or "cdp eval failed"
+        value = None
+    else:
+        rr = res.get("response", {}).get("result", {})
+        exc = rr.get("exceptionDetails")
+        err = _exc_text(exc) if exc else None
+        value = rr.get("result", {}).get("value") if not err else None
 
     if is_agent_mode(args):
         if err:
             return emit_agent_error(f"eval error: {err}")
+        if value is None and body_mode:
+            return emit_agent("(no return value)")
         return emit_agent(json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value)
     ok = err is None
     return emit(
-        make(ok, "eval", "eval done" if ok else "eval failed", data={"value": value, "error": err}),
+        make(
+            ok, "eval", "eval done" if ok else "eval failed", data={"value": value, "error": err, "bodyMode": body_mode}
+        ),
         compact=True,
     )
+
+
+_STMT_START = (
+    "const ",
+    "let ",
+    "var ",
+    "if ",
+    "if(",
+    "for ",
+    "for(",
+    "while ",
+    "while(",
+    "function ",
+    "function(",
+    "return ",
+    "return;",
+    "throw ",
+    "switch ",
+    "switch(",
+    "do ",
+    "do{",
+    "try ",
+    "try{",
+    "class ",
+)
+
+
+def _looks_like_statements(expr: str) -> bool:
+    """Heuristic: does this JS need a function-body wrapper (its own return) rather
+    than expression auto-return? Conservative — a bare expression that merely
+    contains a semicolon inside a string is NOT misclassified."""
+    s = expr.strip()
+    if s.startswith(_STMT_START):
+        return True
+    # `return`/`throw` as a standalone keyword only makes sense in a body
+    import re
+
+    return bool(re.search(r"(^|[^\w.])(return|throw)(\s|$)", s))
 
 
 def _exc_text(exc: dict[str, Any]) -> str:

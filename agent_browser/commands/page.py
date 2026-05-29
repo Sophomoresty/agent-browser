@@ -54,6 +54,18 @@ def select_tab(
             "created": resolved.get("created"),
         }
     page_tabs = [t for t in tabs if t.get("type") == "page"]
+    # Prefer the sticky tab (last go/look/eval target) so screenshot/network/etc.
+    # operate on the same page the agent is working with, not an arbitrary first tab.
+    try:
+        from agent_browser.state import read_refs
+
+        sticky_id = read_refs().get("targetId")
+    except Exception:
+        sticky_id = None
+    if sticky_id:
+        sticky = next((t for t in page_tabs if t.get("id") == sticky_id), None)
+        if sticky:
+            return {"ok": True, "tab": sticky, "error": None}
     tab = page_tabs[0] if page_tabs else None
     return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
 

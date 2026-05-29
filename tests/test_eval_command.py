@@ -1,7 +1,8 @@
 """Unit tests for the `eval` page-context JS command (facade.cmd_eval).
 
-Stubs cdp.eval_tab so no live browser is needed; verifies expression mode,
-statement-body fallback on SyntaxError, async value passthrough, and error surfacing.
+Stubs cdp.eval_tab so no live browser is needed. Verifies the single-execution
+design: static mode selection (expression vs body), no double execution, native
+exceptionDetails (no sentinel), and honest reporting of no-return / errors.
 """
 
 from __future__ import annotations
@@ -29,41 +30,62 @@ def _resp(value=None, exception=None):
     return {"ok": True, "response": {"result": rr}}
 
 
-def test_expression_mode_returns_value(monkeypatch, capsys):
+# --------------------------------------------------------------------------- mode selection
+
+
+def test_expression_mode_for_bare_expr():
+    assert facade._looks_like_statements("1+1") is False
+    assert facade._looks_like_statements("await fetch('/').then(r=>r.status)") is False
+    # semicolon inside a string must NOT trigger body mode
+    assert facade._looks_like_statements("'a;b'.length") is False
+    assert facade._looks_like_statements("({a:1})") is False
+
+
+def test_body_mode_for_statements():
+    assert facade._looks_like_statements("const x=1; return x") is True
+    assert facade._looks_like_statements("return 5") is True
+    assert facade._looks_like_statements("throw new Error('x')") is True
+    assert facade._looks_like_statements("let y = await f(); return y") is True
+
+
+def test_single_execution_no_double_run(monkeypatch, capsys):
+    calls = []
+
+    def fake_eval(port, tid, wrapped, timeout=20):
+        calls.append(wrapped)
+        return _resp(
+            exception={"exception": {"className": "ReferenceError", "description": "ReferenceError: x is not defined"}}
+        )
+
+    monkeypatch.setattr(facade.cdp, "eval_tab", fake_eval)
+    facade.cmd_eval(_args("sideEffect()"))
+    out = capsys.readouterr().out.strip()
+    # exactly one CDP call: a runtime error must NOT trigger a retry (no double exec)
+    assert len(calls) == 1
+    assert "ReferenceError" in out
+
+
+def test_expression_value(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value=2))
     code = facade.cmd_eval(_args("1+1"))
-    out = capsys.readouterr().out.strip()
-    assert code == 0 and out == "2"
+    assert code == 0 and capsys.readouterr().out.strip() == "2"
 
 
 def test_async_value_passthrough(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"status": 200, "ok": True}))
     facade.cmd_eval(_args("await fetch('/').then(r=>({status:r.status,ok:r.ok}))"))
+    assert '"status": 200' in capsys.readouterr().out
+
+
+def test_user_value_with_evalError_key_not_mistaken_for_error(monkeypatch, capsys):
+    # A legit user value that happens to contain __evalError must pass through as data.
+    monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"__evalError": "real data"}))
+    code = facade.cmd_eval(_args("({__evalError:'real data'})"))
     out = capsys.readouterr().out.strip()
-    assert '"status": 200' in out
+    assert code == 0 and "real data" in out and "eval error" not in out
 
 
-def test_statement_body_fallback_on_syntaxerror(monkeypatch, capsys):
-    calls = []
-
-    def fake_eval(port, tid, wrapped, timeout=20):
-        calls.append(wrapped)
-        # First (expression) attempt: SyntaxError. Second (body) attempt: value.
-        if len(calls) == 1:
-            return _resp(
-                exception={
-                    "exception": {"className": "SyntaxError", "description": "SyntaxError: Unexpected token 'return'"}
-                }
-            )
-        return _resp(value={"len": 5})
-
-    monkeypatch.setattr(facade.cdp, "eval_tab", fake_eval)
-    code = facade.cmd_eval(_args("const t = await (await fetch('/')).text(); return {len: t.length};"))
-    out = capsys.readouterr().out.strip()
-    assert code == 0 and len(calls) == 2 and '"len": 5' in out
-
-
-def test_runtime_error_surfaces(monkeypatch, capsys):
+def test_runtime_error_surfaces_via_exceptiondetails(monkeypatch, capsys):
     monkeypatch.setattr(
         facade.cdp,
         "eval_tab",
@@ -71,20 +93,25 @@ def test_runtime_error_surfaces(monkeypatch, capsys):
             exception={"exception": {"className": "ReferenceError", "description": "ReferenceError: x is not defined"}}
         ),
     )
-    code = facade.cmd_eval(_args("x()"))
+    facade.cmd_eval(_args("x()"))
     out = capsys.readouterr().out.strip()
-    assert code != 0 or "eval error" in out
-    assert "ReferenceError" in out
+    assert "ReferenceError" in out and "eval error" in out
 
 
-def test_evalerror_payload_surfaces(monkeypatch, capsys):
-    monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"__evalError": "TypeError: boom"}))
-    facade.cmd_eval(_args("bad"))
+def test_body_no_return_is_honest_not_silent_null(monkeypatch, capsys):
+    monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value=None))
+    facade.cmd_eval(_args("const x=1;"))
     out = capsys.readouterr().out.strip()
-    assert "eval error" in out and "TypeError: boom" in out
+    assert "no return value" in out
+
+
+def test_cdp_failure_surfaces(monkeypatch, capsys):
+    monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: {"ok": False, "error": "tab_not_found"})
+    facade.cmd_eval(_args("1+1"))
+    out = capsys.readouterr().out.strip()
+    assert "eval error" in out and "tab_not_found" in out
 
 
 def test_empty_expression_rejected(capsys):
     facade.cmd_eval(_args("   "))
-    out = capsys.readouterr().out.strip()
-    assert "empty expression" in out
+    assert "empty expression" in capsys.readouterr().out

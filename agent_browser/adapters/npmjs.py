@@ -1,4 +1,5 @@
 """npm registry adapter — package metadata extraction."""
+
 from __future__ import annotations
 
 import re
@@ -38,11 +39,11 @@ class NpmjsAdapter(AdapterBase):
         parsed = urlparse(url)
         path = parsed.path.strip("/")
         # Handle /package/@scope/name or /package/name
-        match = re.match(r'package/((?:@[^/]+/)?[^/]+)', path)
+        match = re.match(r"package/((?:@[^/]+/)?[^/]+)", path)
         if match:
             return match.group(1)
         # Bare path like /@scope/name or /name
-        match = re.match(r'((?:@[^/]+/)?[^/]+)$', path)
+        match = re.match(r"((?:@[^/]+/)?[^/]+)$", path)
         return match.group(1) if match else None
 
     def _extract(self, package_name: str) -> AdapterResult:
@@ -66,12 +67,15 @@ class NpmjsAdapter(AdapterBase):
         except Exception:
             pass
 
-        return AdapterResult(ok=True, data={
-            "name": package_name,
-            "version": latest_version,
-            "description": description,
-            "weekly_downloads": weekly_downloads,
-        })
+        return AdapterResult(
+            ok=True,
+            data={
+                "name": package_name,
+                "version": latest_version,
+                "description": description,
+                "weekly_downloads": weekly_downloads,
+            },
+        )
 
     def health_check(self) -> bool:
         try:

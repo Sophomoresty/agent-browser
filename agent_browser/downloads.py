@@ -53,7 +53,14 @@ def file_sha256(path: Path) -> str:
 
 
 def _landed(path: Path, method: str, **extra: Any) -> dict[str, Any]:
-    return {"ok": True, "path": str(path), "size": path.stat().st_size, "sha256": file_sha256(path), "method": method, **extra}
+    return {
+        "ok": True,
+        "path": str(path),
+        "size": path.stat().st_size,
+        "sha256": file_sha256(path),
+        "method": method,
+        **extra,
+    }
 
 
 def _wsl_to_windows_path(path: Path | str) -> str | None:
@@ -71,10 +78,20 @@ def _prepare_download_paths(output: Path) -> dict[str, Any]:
     output_parent_win = _wsl_to_windows_path(output.parent)
     if output_parent_win:
         output.parent.mkdir(parents=True, exist_ok=True)
-        return {"download_dir": output.parent, "download_dir_win": output_parent_win, "expected": output, "copy_back": False}
+        return {
+            "download_dir": output.parent,
+            "download_dir_win": output_parent_win,
+            "expected": output,
+            "copy_back": False,
+        }
     staging = WINDOWS_HOME / "AppData/Local/agent-browser-cli/downloads"
     staging.mkdir(parents=True, exist_ok=True)
-    return {"download_dir": staging, "download_dir_win": _wsl_to_windows_path(staging), "expected": staging / output.name, "copy_back": True}
+    return {
+        "download_dir": staging,
+        "download_dir_win": _wsl_to_windows_path(staging),
+        "expected": staging / output.name,
+        "copy_back": True,
+    }
 
 
 def _clear_previous(path: Path) -> None:
@@ -121,10 +138,22 @@ def _browser_fetch_from_tab(url: str, output: Path, *, port: int, target_id: str
     if not isinstance(value, dict) or not value.get("bodyBase64"):
         return {"ok": False, "error": "browser_fetch_failed", "details": result}
     if not value.get("ok"):
-        return {"ok": False, "error": "browser_fetch_http_error", "status": value.get("status"), "url": value.get("url")}
+        return {
+            "ok": False,
+            "error": "browser_fetch_http_error",
+            "status": value.get("status"),
+            "url": value.get("url"),
+        }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(base64.b64decode(value["bodyBase64"]))
-    return _landed(output, "browser-fetch", status=value.get("status"), source_url=value.get("url"), contentType=value.get("contentType"), contentDisposition=value.get("contentDisposition"))
+    return _landed(
+        output,
+        "browser-fetch",
+        status=value.get("status"),
+        source_url=value.get("url"),
+        contentType=value.get("contentType"),
+        contentDisposition=value.get("contentDisposition"),
+    )
 
 
 def _close_temp_target_safely(port: int, target_id: str) -> None:
@@ -140,19 +169,36 @@ def _close_temp_target_safely(port: int, target_id: str) -> None:
     bridge.hide_managed_chrome_if_needed()
 
 
-def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0, allow_direct: bool = False) -> dict[str, Any]:
+def browser_download(
+    url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0, allow_direct: bool = False
+) -> dict[str, Any]:
     if url.startswith("data:"):
         return data_url_download(url, output)
     info = cdp.version(port)
     if not info or not info.get("webSocketDebuggerUrl"):
-        return {"ok": False, "error": "bridge_not_ready", "expected_path": str(output), "recovery": "agent-browser-cli bridge-up --compact"}
+        return {
+            "ok": False,
+            "error": "bridge_not_ready",
+            "expected_path": str(output),
+            "recovery": "agent-browser-cli bridge-up --compact",
+        }
     paths = _prepare_download_paths(output)
     expected = Path(paths["expected"])
     _clear_previous(expected)
     download_dir_win = paths.get("download_dir_win")
     if not download_dir_win:
-        return {"ok": False, "error": "download_dir_not_windows_loadable", "expected_path": str(output), "staging": str(paths.get("download_dir"))}
-    res = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": download_dir_win}, timeout=10)
+        return {
+            "ok": False,
+            "error": "download_dir_not_windows_loadable",
+            "expected_path": str(output),
+            "staging": str(paths.get("download_dir")),
+        }
+    res = cdp.node_cdp_call(
+        info["webSocketDebuggerUrl"],
+        "Browser.setDownloadBehavior",
+        {"behavior": "allow", "downloadPath": download_dir_win},
+        timeout=10,
+    )
     if not res.get("ok"):
         return {"ok": False, "error": "set download behavior failed", "details": res}
     created = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.createTarget", {"url": url}, timeout=10)
@@ -161,11 +207,27 @@ def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout
     try:
         ok = wait_stable(expected, timeout=timeout)
         if ok:
-            return _copy_or_move_landed(expected, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id, hideResult=hide_result)
-        candidates = sorted(Path(paths["download_dir"]).glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+            return _copy_or_move_landed(
+                expected,
+                output,
+                method="cdp",
+                downloadDir=download_dir_win,
+                tempTargetId=target_id,
+                hideResult=hide_result,
+            )
+        candidates = sorted(
+            Path(paths["download_dir"]).glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True
+        )
         for candidate in candidates[:5]:
             if candidate.is_file() and not candidate.name.endswith(".crdownload") and wait_stable(candidate, timeout=2):
-                return _copy_or_move_landed(candidate, output, method="cdp", downloadDir=download_dir_win, tempTargetId=target_id, hideResult=hide_result)
+                return _copy_or_move_landed(
+                    candidate,
+                    output,
+                    method="cdp",
+                    downloadDir=download_dir_win,
+                    tempTargetId=target_id,
+                    hideResult=hide_result,
+                )
         if target_id:
             fetched = _browser_fetch_from_tab(url, output, port=port, target_id=target_id, timeout=min(timeout, 60.0))
             if fetched.get("ok"):
@@ -173,8 +235,23 @@ def browser_download(url: str, output: Path, *, port: int = BRIDGE_PORT, timeout
                 fetched["hideResult"] = hide_result
                 return fetched
         if allow_direct:
-            return {"ok": False, "error": "direct_http_fallback_removed", "expected_path": str(output), "target_id": target_id, "hideResult": hide_result, "recovery": "use browser-authenticated download or data: URL fixture"}
-        return {"ok": False, "error": "download_not_landed", "expected_path": str(output), "download_dir": str(paths["download_dir"]), "download_dir_win": download_dir_win, "target_id": target_id, "hideResult": hide_result}
+            return {
+                "ok": False,
+                "error": "direct_http_fallback_removed",
+                "expected_path": str(output),
+                "target_id": target_id,
+                "hideResult": hide_result,
+                "recovery": "use browser-authenticated download or data: URL fixture",
+            }
+        return {
+            "ok": False,
+            "error": "download_not_landed",
+            "expected_path": str(output),
+            "download_dir": str(paths["download_dir"]),
+            "download_dir_win": download_dir_win,
+            "target_id": target_id,
+            "hideResult": hide_result,
+        }
     finally:
         if target_id:
             _close_temp_target_safely(port, str(target_id))

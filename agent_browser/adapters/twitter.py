@@ -1,4 +1,5 @@
 """Twitter/X adapter — tweet extraction via cookie-based access."""
+
 from __future__ import annotations
 
 import re
@@ -31,26 +32,32 @@ class TwitterAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _extract_tweet_id(self, url: str) -> str | None:
-        match = re.search(r'/status/(\d+)', url)
+        match = re.search(r"/status/(\d+)", url)
         return match.group(1) if match else None
 
     def _extract(self, tweet_id: str) -> AdapterResult:
         syndication_url = f"https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&token=0"
         try:
-            data = self._http_json(syndication_url, headers={
-                "Referer": "https://platform.twitter.com/",
-            })
+            data = self._http_json(
+                syndication_url,
+                headers={
+                    "Referer": "https://platform.twitter.com/",
+                },
+            )
             user = data.get("user", {})
-            return AdapterResult(ok=True, data={
-                "text": data.get("text", ""),
-                "author": user.get("name", ""),
-                "author_handle": user.get("screen_name", ""),
-                "likes": data.get("favorite_count", 0),
-                "retweets": data.get("conversation_count", 0),
-                "replies": data.get("reply_count", 0),
-                "tweet_id": tweet_id,
-                "created_at": data.get("created_at", ""),
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "text": data.get("text", ""),
+                    "author": user.get("name", ""),
+                    "author_handle": user.get("screen_name", ""),
+                    "likes": data.get("favorite_count", 0),
+                    "retweets": data.get("conversation_count", 0),
+                    "replies": data.get("reply_count", 0),
+                    "tweet_id": tweet_id,
+                    "created_at": data.get("created_at", ""),
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

@@ -1,4 +1,5 @@
 """Security: domain allowlist, action policy, auth vault, content boundaries."""
+
 from __future__ import annotations
 
 import json
@@ -95,7 +96,13 @@ class ActionPolicy:
                 return {"allowed": False, "reason": "action_denied_by_policy", "action": action, "pattern": pattern}
         for pattern in self._confirm:
             if self._matches(pattern, action, context):
-                return {"allowed": False, "reason": "action_needs_confirmation", "action": action, "pattern": pattern, "confirm_required": True}
+                return {
+                    "allowed": False,
+                    "reason": "action_needs_confirmation",
+                    "action": action,
+                    "pattern": pattern,
+                    "confirm_required": True,
+                }
         return {"allowed": True}
 
     @staticmethod
@@ -118,6 +125,7 @@ class AuthVault:
     def _derive_key(self) -> bytes:
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
         machine_id = self._machine_id()
         kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=machine_id.encode(), iterations=100000)
         return kdf.derive(b"agent-browser-vault-key")
@@ -136,6 +144,7 @@ class AuthVault:
             return
         try:
             from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
             raw = VAULT_FILE.read_bytes()
             nonce, ciphertext = raw[:12], raw[12:]
             key = self._derive_key()
@@ -149,6 +158,7 @@ class AuthVault:
         import secrets
 
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         key = self._derive_key()
         aesgcm = AESGCM(key)

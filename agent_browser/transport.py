@@ -1,4 +1,5 @@
 """CDP WebSocket transport — persistent connection, thread-isolated event loop."""
+
 from __future__ import annotations
 
 import asyncio
@@ -84,9 +85,7 @@ class WsTransport:
     def command(self, method: str, params: dict[str, Any] | None = None, *, timeout: float = 10.0) -> dict[str, Any]:
         if self._closed or not self._ws:
             return {"ok": False, "error": "transport_closed"}
-        future = asyncio.run_coroutine_threadsafe(
-            self._send_command(method, params or {}), self._loop
-        )
+        future = asyncio.run_coroutine_threadsafe(self._send_command(method, params or {}), self._loop)
         try:
             result = future.result(timeout=timeout)
             if "error" in result:
@@ -160,10 +159,11 @@ class WsTransportPool:
 
     def _resolve_ws_url(self, target_id: str) -> str:
         import urllib.request
+
         try:
-            data = json.loads(urllib.request.urlopen(
-                f"http://127.0.0.1:{self._chrome_port}/json/list", timeout=3
-            ).read())
+            data = json.loads(
+                urllib.request.urlopen(f"http://127.0.0.1:{self._chrome_port}/json/list", timeout=3).read()
+            )
         except Exception as exc:
             raise ConnectionError(f"Cannot reach Chrome on port {self._chrome_port}: {exc}")
         for tab in data:
@@ -183,8 +183,9 @@ def get_pool(chrome_port: int = 19221) -> WsTransportPool:
         return _pools[chrome_port]
 
 
-def ws_cdp_call(target_id: str, method: str, params: dict | None = None, *,
-                chrome_port: int = 19221, timeout: float = 10.0) -> dict[str, Any]:
+def ws_cdp_call(
+    target_id: str, method: str, params: dict | None = None, *, chrome_port: int = 19221, timeout: float = 10.0
+) -> dict[str, Any]:
     pool = get_pool(chrome_port)
     try:
         transport = pool.get(target_id)

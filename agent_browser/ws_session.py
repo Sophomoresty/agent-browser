@@ -1,4 +1,5 @@
 """CDP WebSocket session management — event recording, domain enable, Fetch intercept."""
+
 from __future__ import annotations
 
 import threading
@@ -35,11 +36,15 @@ class CdpSession:
         return self._transport.command(method, params, timeout=timeout)
 
     def evaluate(self, expression: str, *, timeout: float = 10.0, await_promise: bool = True) -> dict:
-        result = self.command("Runtime.evaluate", {
-            "expression": expression,
-            "awaitPromise": await_promise,
-            "returnByValue": True,
-        }, timeout=timeout)
+        result = self.command(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "awaitPromise": await_promise,
+                "returnByValue": True,
+            },
+            timeout=timeout,
+        )
         if not result.get("ok"):
             return result
         resp = result.get("response", {}).get("result", {})
@@ -60,13 +65,15 @@ class CdpSession:
                 return
             with self._lock:
                 if len(self._events) < self._event_limit:
-                    self._events.append({
-                        "type": "request",
-                        "url": url,
-                        "method": params.get("request", {}).get("method"),
-                        "requestId": params.get("requestId"),
-                        "timestamp": time.time(),
-                    })
+                    self._events.append(
+                        {
+                            "type": "request",
+                            "url": url,
+                            "method": params.get("request", {}).get("method"),
+                            "requestId": params.get("requestId"),
+                            "timestamp": time.time(),
+                        }
+                    )
 
         def on_response(msg):
             if not self._recording:
@@ -77,13 +84,15 @@ class CdpSession:
                 return
             with self._lock:
                 if len(self._events) < self._event_limit:
-                    self._events.append({
-                        "type": "response",
-                        "url": url,
-                        "status": params.get("response", {}).get("status"),
-                        "requestId": params.get("requestId"),
-                        "timestamp": time.time(),
-                    })
+                    self._events.append(
+                        {
+                            "type": "response",
+                            "url": url,
+                            "status": params.get("response", {}).get("status"),
+                            "requestId": params.get("requestId"),
+                            "timestamp": time.time(),
+                        }
+                    )
 
         self.enable("Network")
         self._transport.subscribe("Network.requestWillBeSent", on_request)
@@ -93,9 +102,9 @@ class CdpSession:
 
     def stop_recording(self) -> list[dict]:
         self._recording = False
-        if hasattr(self, '_on_request_cb'):
+        if hasattr(self, "_on_request_cb"):
             self._transport.unsubscribe("Network.requestWillBeSent", self._on_request_cb)
-        if hasattr(self, '_on_response_cb'):
+        if hasattr(self, "_on_response_cb"):
             self._transport.unsubscribe("Network.responseReceived", self._on_response_cb)
         with self._lock:
             return list(self._events)
@@ -136,8 +145,10 @@ class CdpSession:
 
     def wait_load(self, timeout: float = 15.0) -> bool:
         loaded = threading.Event()
+
         def on_load(msg):
             loaded.set()
+
         self._transport.subscribe("Page.loadEventFired", on_load)
         self.enable("Page")
         result = loaded.wait(timeout=timeout)

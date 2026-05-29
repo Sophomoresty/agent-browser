@@ -12,7 +12,7 @@ from .config import STATE_DIR
 
 LIVE_SCRIPT = STATE_DIR / "live-bridge.cjs"
 
-NODE_LIVE_BRIDGE = r'''
+NODE_LIVE_BRIDGE = r"""
 const http = require('http');
 const WebSocket = require('ws');
 const listenPort = Number(process.env.AGENT_BROWSER_LIVE_PORT || 28765);
@@ -101,7 +101,7 @@ function runCommand(sessionId, code, timeoutSec) {
 }
 
 server.listen(listenPort, '127.0.0.1');
-'''
+"""
 
 
 def live_status(port: int) -> dict[str, Any]:
@@ -119,7 +119,11 @@ def live_status(port: int) -> dict[str, Any]:
 def live_link_status(port: int) -> dict[str, Any]:
     try:
         sessions = live_sessions(port)
-        return {"ok": bool(sessions.get("ok")), "port": sessions.get("port"), "session_count": len(sessions.get("sessions", []))}
+        return {
+            "ok": bool(sessions.get("ok")),
+            "port": sessions.get("port"),
+            "session_count": len(sessions.get("sessions", [])),
+        }
     except Exception:
         return {"ok": False, "port": port}
 
@@ -130,7 +134,14 @@ def start_live_bridge(port: int) -> dict[str, Any]:
         return {"ok": True, "already_running": True, "port": port, "status": status}
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     LIVE_SCRIPT.write_text(NODE_LIVE_BRIDGE, encoding="utf-8")
-    proc = subprocess.Popen(["node", str(LIVE_SCRIPT)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "AGENT_BROWSER_LIVE_PORT": str(port)}, start_new_session=True)
+    proc = subprocess.Popen(
+        ["node", str(LIVE_SCRIPT)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "AGENT_BROWSER_LIVE_PORT": str(port)},
+        start_new_session=True,
+    )
     for _ in range(20):
         status = live_status(port)
         if status.get("ok"):
@@ -168,10 +179,17 @@ const payload = {json.dumps(payload, ensure_ascii=False)};
         return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
     data = json.loads(proc.stdout.strip())
     inner = data.get("data", {})
-    return {"ok": bool(data.get("ok")) and "error" not in inner, "port": data.get("port"), "sessions": inner.get("r", []), "raw": inner}
+    return {
+        "ok": bool(data.get("ok")) and "error" not in inner,
+        "port": data.get("port"),
+        "sessions": inner.get("r", []),
+        "raw": inner,
+    }
 
 
-def live_execute(port: int, structured_command: dict[str, Any], *, session_id: str | None = None, timeout: float = 10.0) -> dict[str, Any]:
+def live_execute(
+    port: int, structured_command: dict[str, Any], *, session_id: str | None = None, timeout: float = 10.0
+) -> dict[str, Any]:
     payload = {"cmd": "execute_js", "sessionId": session_id, "code": structured_command, "timeout": timeout}
     data = _link_command(port, payload, timeout=timeout)
     if not data.get("ok"):

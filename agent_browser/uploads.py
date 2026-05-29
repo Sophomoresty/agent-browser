@@ -61,22 +61,26 @@ def prepare_upload_files(raw_files: list[str]) -> dict[str, Any]:
             staging_root.mkdir(parents=True, exist_ok=True)
             target = staging_root / source.name
             if target.exists():
-                target = staging_root / f"{source.stem}-{hashlib.sha1(str(source).encode()).hexdigest()[:8]}{source.suffix}"
+                target = (
+                    staging_root / f"{source.stem}-{hashlib.sha1(str(source).encode()).hexdigest()[:8]}{source.suffix}"
+                )
             shutil.copy2(source, target)
             final_wsl = target
             win_path = _wsl_to_windows_path(target)
             staged = True
         if not win_path:
             return {"ok": False, "error": "file_not_windows_loadable", "file": str(source), "files": prepared}
-        prepared.append({
-            "sourcePath": str(source),
-            "stagedPath": str(final_wsl) if staged else None,
-            "windowsPath": win_path,
-            "name": source.name,
-            "size": source.stat().st_size,
-            "sha256": _sha256(source),
-            "staged": staged,
-        })
+        prepared.append(
+            {
+                "sourcePath": str(source),
+                "stagedPath": str(final_wsl) if staged else None,
+                "windowsPath": win_path,
+                "name": source.name,
+                "size": source.stat().st_size,
+                "sha256": _sha256(source),
+                "staged": staged,
+            }
+        )
     return {"ok": True, "files": prepared, "windowsPaths": [item["windowsPath"] for item in prepared]}
 
 
@@ -152,30 +156,56 @@ ws.on('open', async () => {
 });
 setTimeout(() => out({ok:false, error:'upload_timeout'}, 1), timeoutMs + 5000);
 """
-    proc = subprocess.run(["node", "-e", script, ws_url, json.dumps(selector), json.dumps(files), str(int(timeout * 1000))], capture_output=True, text=True, timeout=timeout + 8)
+    proc = subprocess.run(
+        ["node", "-e", script, ws_url, json.dumps(selector), json.dumps(files), str(int(timeout * 1000))],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 8,
+    )
     raw = (proc.stdout or "").strip()
     try:
         data = json.loads(raw.splitlines()[-1]) if raw else {}
     except Exception as exc:
-        return {"ok": False, "error": "upload_node_non_json", "detail": str(exc), "stdout": raw[:1000], "stderr": proc.stderr[:1000]}
+        return {
+            "ok": False,
+            "error": "upload_node_non_json",
+            "detail": str(exc),
+            "stdout": raw[:1000],
+            "stderr": proc.stderr[:1000],
+        }
     if proc.returncode != 0 and data.get("ok") is not False:
-        data = {"ok": False, "error": "upload_node_failed", "returncode": proc.returncode, "stdout": raw[:1000], "stderr": proc.stderr[:1000]}
+        data = {
+            "ok": False,
+            "error": "upload_node_failed",
+            "returncode": proc.returncode,
+            "stdout": raw[:1000],
+            "stderr": proc.stderr[:1000],
+        }
     return data
 
 
-def set_file_input_files(port: int, target_id: str, raw_files: list[str], *, selector: str = "input[type=file]", timeout: float = 15.0) -> dict[str, Any]:
+def set_file_input_files(
+    port: int, target_id: str, raw_files: list[str], *, selector: str = "input[type=file]", timeout: float = 15.0
+) -> dict[str, Any]:
     prepared = prepare_upload_files(raw_files)
     if not prepared.get("ok"):
         return prepared
     ws_url = _tab_ws_url(port, target_id)
     if not ws_url:
         return {"ok": False, "error": "tab_websocket_unavailable", "targetId": target_id, "prepared": prepared}
-    upload = _set_files_in_single_cdp_session(ws_url, selector=selector, files=prepared["windowsPaths"], timeout=timeout)
+    upload = _set_files_in_single_cdp_session(
+        ws_url, selector=selector, files=prepared["windowsPaths"], timeout=timeout
+    )
     verify = upload.get("verify") if isinstance(upload.get("verify"), dict) else {}
     expected_meta = [{"name": item.get("name"), "size": item.get("size")} for item in prepared.get("files", [])]
-    actual_meta = [{"name": item.get("name"), "size": item.get("size")} for item in (verify.get("files") if isinstance(verify.get("files"), list) else [])]
+    actual_meta = [
+        {"name": item.get("name"), "size": item.get("size")}
+        for item in (verify.get("files") if isinstance(verify.get("files"), list) else [])
+    ]
     metadata_match = actual_meta == expected_meta
-    ok = bool(upload.get("ok")) and int(verify.get("fileCount") or 0) == len(prepared["windowsPaths"]) and metadata_match
+    ok = (
+        bool(upload.get("ok")) and int(verify.get("fileCount") or 0) == len(prepared["windowsPaths"]) and metadata_match
+    )
     return {
         "ok": ok,
         "selector": selector,

@@ -21,7 +21,20 @@ def _active_page_id(tabs: list[dict]) -> str:
 
 def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
     if bool(getattr(args, "dry_run", False)) and bool(getattr(args, "execute", False)):
-        return emit(make(False, getattr(args, "command", "tabs-cleanup") or "tabs-cleanup", "invalid cleanup mode", data={"execute": True, "dryRun": True}, failure={"error_class": "invalid_args", "symptoms": ["--dry-run and --execute are mutually exclusive"], "recovery": {"command": "agent-browser-cli browser-hygiene --phase pre --compact"}}), compact=args.compact)
+        return emit(
+            make(
+                False,
+                getattr(args, "command", "tabs-cleanup") or "tabs-cleanup",
+                "invalid cleanup mode",
+                data={"execute": True, "dryRun": True},
+                failure={
+                    "error_class": "invalid_args",
+                    "symptoms": ["--dry-run and --execute are mutually exclusive"],
+                    "recovery": {"command": "agent-browser-cli browser-hygiene --phase pre --compact"},
+                },
+            ),
+            compact=args.compact,
+        )
     tabs = cdp.tabs(args.port)
     pages = [tab for tab in tabs if tab.get("type") == "page"]
     live_ids = {str(tab.get("id") or "") for tab in tabs if tab.get("id")}
@@ -119,7 +132,9 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
             if cdp.close_tab(args.port, tid):
                 closed += 1
                 release_target(target_id=tid, close=False, port=args.port)
-                append_event("tab.close", {"targetId": tid, "url": tab.get("url"), "reason": ",".join(reasons.get(tid, []))})
+                append_event(
+                    "tab.close", {"targetId": tid, "url": tab.get("url"), "reason": ",".join(reasons.get(tid, []))}
+                )
         sync_owned_state(args.port)
 
     data = {
@@ -139,9 +154,22 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
         "maxOwnedTabs": max_tabs or None,
         "would_close_all_pages": would_close_all_pages,
         "created_keepalive_tab": created_keepalive,
-        "would_close": [{"id": t.get("id"), "url": str(t.get("url", ""))[:160], "reasons": reasons.get(str(t.get("id") or ""), [])} for t in to_close[:30]] if not args.execute else [],
+        "would_close": [
+            {"id": t.get("id"), "url": str(t.get("url", ""))[:160], "reasons": reasons.get(str(t.get("id") or ""), [])}
+            for t in to_close[:30]
+        ]
+        if not args.execute
+        else [],
     }
-    return emit(make(True, getattr(args, "command", "tabs-cleanup") or "tabs-cleanup", "tabs cleanup planned" if not args.execute else "tabs cleanup executed", data=data), compact=args.compact)
+    return emit(
+        make(
+            True,
+            getattr(args, "command", "tabs-cleanup") or "tabs-cleanup",
+            "tabs cleanup planned" if not args.execute else "tabs cleanup executed",
+            data=data,
+        ),
+        compact=args.compact,
+    )
 
 
 def cmd_list_tabs(args: argparse.Namespace) -> int:
@@ -155,41 +183,157 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
         tid = str(tab.get("id") or "")
         item["owned"] = tid in owned
         if tid in leases:
-            item["lease"] = {k: leases[tid].get(k) for k in ("leaseId", "owner", "purpose", "policy", "protected", "ttlSec")}
+            item["lease"] = {
+                k: leases[tid].get(k) for k in ("leaseId", "owner", "purpose", "policy", "protected", "ttlSec")
+            }
         compact_tabs.append(item)
-    return emit(make(True, "list-tabs", "tabs listed", data={"count": len(tabs), "ownedCount": len(owned), "tabs": compact_tabs}), compact=args.compact)
+    return emit(
+        make(
+            True, "list-tabs", "tabs listed", data={"count": len(tabs), "ownedCount": len(owned), "tabs": compact_tabs}
+        ),
+        compact=args.compact,
+    )
 
 
 def cmd_open_tab(args: argparse.Namespace) -> int:
-    result = resolve_target(target=getattr(args, "url", "about:blank"), port=getattr(args, "port", BRIDGE_PORT), open_policy="new", owner="agent-browser", purpose="open-new-tab")
+    result = resolve_target(
+        target=getattr(args, "url", "about:blank"),
+        port=getattr(args, "port", BRIDGE_PORT),
+        open_policy="new",
+        owner="agent-browser",
+        purpose="open-new-tab",
+    )
     ok = bool(result.get("ok"))
-    return emit(make(ok, "open-new-tab", "tab opened" if ok else "tab open failed", data=result, failure=None if ok else {"error_class": "tab_open_failed", "symptoms": [str(result.get("error") or "")], "recovery": {"command": "agent-browser-cli bridge-up --compact"}}), compact=args.compact)
+    return emit(
+        make(
+            ok,
+            "open-new-tab",
+            "tab opened" if ok else "tab open failed",
+            data=result,
+            failure=None
+            if ok
+            else {
+                "error_class": "tab_open_failed",
+                "symptoms": [str(result.get("error") or "")],
+                "recovery": {"command": "agent-browser-cli bridge-up --compact"},
+            },
+        ),
+        compact=args.compact,
+    )
 
 
 def cmd_close_tab(args: argparse.Namespace) -> int:
     target_id = getattr(args, "target_id", "")
     ok = bool(target_id and cdp.close_tab(getattr(args, "port", BRIDGE_PORT), target_id))
-    result = release_target(target_id=target_id, close=False, port=getattr(args, "port", BRIDGE_PORT)) if target_id else {"ok": False, "error": "invalid_args"}
+    result = (
+        release_target(target_id=target_id, close=False, port=getattr(args, "port", BRIDGE_PORT))
+        if target_id
+        else {"ok": False, "error": "invalid_args"}
+    )
     if ok:
         append_event("tab.close", {"targetId": target_id})
-    return emit(make(ok, "close-tab", "tab closed" if ok else "tab close failed", data={"targetId": target_id, **result}, failure=None if ok else {"error_class": "tab_no_match", "symptoms": [target_id], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+    return emit(
+        make(
+            ok,
+            "close-tab",
+            "tab closed" if ok else "tab close failed",
+            data={"targetId": target_id, **result},
+            failure=None
+            if ok
+            else {
+                "error_class": "tab_no_match",
+                "symptoms": [target_id],
+                "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+            },
+        ),
+        compact=args.compact,
+    )
 
 
 def cmd_target(args: argparse.Namespace) -> int:
     action = getattr(args, "target_command", "resolve")
     if action == "resolve":
-        result = resolve_target(target=getattr(args, "target", "current"), port=getattr(args, "port", BRIDGE_PORT), open_policy=getattr(args, "open_policy", "reuse"), owner=getattr(args, "owner", "agent-browser"), purpose=getattr(args, "purpose", "general"), ttl_sec=float(getattr(args, "ttl_sec", 0) or 0), protected=bool(getattr(args, "protect", False)))
+        result = resolve_target(
+            target=getattr(args, "target", "current"),
+            port=getattr(args, "port", BRIDGE_PORT),
+            open_policy=getattr(args, "open_policy", "reuse"),
+            owner=getattr(args, "owner", "agent-browser"),
+            purpose=getattr(args, "purpose", "general"),
+            ttl_sec=float(getattr(args, "ttl_sec", 0) or 0),
+            protected=bool(getattr(args, "protect", False)),
+        )
         ok = bool(result.get("ok"))
-        return emit(make(ok, "target.resolve", "target resolved" if ok else "target resolve failed", data=result, next_command=None if ok else "agent-browser-cli open-new-tab <url> --compact", failure=None if ok else {"error_class": str(result.get("error") or "tab_no_match"), "symptoms": [str(result.get("target") or "")], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+        return emit(
+            make(
+                ok,
+                "target.resolve",
+                "target resolved" if ok else "target resolve failed",
+                data=result,
+                next_command=None if ok else "agent-browser-cli open-new-tab <url> --compact",
+                failure=None
+                if ok
+                else {
+                    "error_class": str(result.get("error") or "tab_no_match"),
+                    "symptoms": [str(result.get("target") or "")],
+                    "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                },
+            ),
+            compact=args.compact,
+        )
     if action == "release":
-        result = release_target(lease_id=getattr(args, "lease_id", None), target_id=getattr(args, "target_id", None), close=bool(getattr(args, "close", False)), port=getattr(args, "port", BRIDGE_PORT))
+        result = release_target(
+            lease_id=getattr(args, "lease_id", None),
+            target_id=getattr(args, "target_id", None),
+            close=bool(getattr(args, "close", False)),
+            port=getattr(args, "port", BRIDGE_PORT),
+        )
         ok = bool(result.get("ok"))
-        return emit(make(ok, "target.release", "target lease released" if ok else "target lease release failed", data=result, failure=None if ok else {"error_class": str(result.get("error") or "target_lease_not_found"), "symptoms": [str(getattr(args, "lease_id", "") or getattr(args, "target_id", "") or "missing target")], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
+        return emit(
+            make(
+                ok,
+                "target.release",
+                "target lease released" if ok else "target lease release failed",
+                data=result,
+                failure=None
+                if ok
+                else {
+                    "error_class": str(result.get("error") or "target_lease_not_found"),
+                    "symptoms": [
+                        str(getattr(args, "lease_id", "") or getattr(args, "target_id", "") or "missing target")
+                    ],
+                    "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                },
+            ),
+            compact=args.compact,
+        )
     if action == "protect":
         tid = getattr(args, "target_id", "")
-        tab = next((item for item in cdp.tabs(getattr(args, "port", BRIDGE_PORT)) if str(item.get("id") or "") == tid), None)
+        tab = next(
+            (item for item in cdp.tabs(getattr(args, "port", BRIDGE_PORT)) if str(item.get("id") or "") == tid), None
+        )
         if not tab:
-            return emit(make(False, "target.protect", "target not found", data={"targetId": tid}, failure={"error_class": "tab_no_match", "symptoms": [tid], "recovery": {"command": "agent-browser-cli list-tabs --compact"}}), compact=args.compact)
-        lease = resolve_target(target=tid, port=getattr(args, "port", BRIDGE_PORT), open_policy="reuse", owner=getattr(args, "owner", "agent-browser"), purpose=getattr(args, "purpose", "protected"), ttl_sec=float(getattr(args, "ttl_sec", 0) or 0), protected=True)
+            return emit(
+                make(
+                    False,
+                    "target.protect",
+                    "target not found",
+                    data={"targetId": tid},
+                    failure={
+                        "error_class": "tab_no_match",
+                        "symptoms": [tid],
+                        "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                    },
+                ),
+                compact=args.compact,
+            )
+        lease = resolve_target(
+            target=tid,
+            port=getattr(args, "port", BRIDGE_PORT),
+            open_policy="reuse",
+            owner=getattr(args, "owner", "agent-browser"),
+            purpose=getattr(args, "purpose", "protected"),
+            ttl_sec=float(getattr(args, "ttl_sec", 0) or 0),
+            protected=True,
+        )
         return emit(make(bool(lease.get("ok")), "target.protect", "target protected", data=lease), compact=args.compact)
     raise RuntimeError(action)

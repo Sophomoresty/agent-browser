@@ -1,4 +1,5 @@
 """Weibo adapter — post content extraction."""
+
 from __future__ import annotations
 
 import re
@@ -31,13 +32,13 @@ class WeiboAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _extract_post_id(self, url: str) -> str | None:
-        match = re.search(r'/(\d+)/([A-Za-z0-9]+)', url)
+        match = re.search(r"/(\d+)/([A-Za-z0-9]+)", url)
         if match:
             return match.group(2)
-        match = re.search(r'weibo\.com/detail/(\d+)', url)
+        match = re.search(r"weibo\.com/detail/(\d+)", url)
         if match:
             return match.group(1)
-        match = re.search(r'mid=(\d+)', url)
+        match = re.search(r"mid=(\d+)", url)
         return match.group(1) if match else None
 
     def _extract(self, post_id: str) -> AdapterResult:
@@ -48,16 +49,19 @@ class WeiboAdapter(AdapterBase):
             user = status.get("user", {})
             pics = status.get("pics", [])
             images = [p.get("large", {}).get("url", "") for p in pics if p.get("large")]
-            text = re.sub(r'<[^>]+>', '', status.get("text", ""))
-            return AdapterResult(ok=True, data={
-                "content": text,
-                "author": user.get("screen_name", ""),
-                "reposts": status.get("reposts_count", 0),
-                "comments": status.get("comments_count", 0),
-                "likes": status.get("attitudes_count", 0),
-                "images": images,
-                "post_id": post_id,
-            })
+            text = re.sub(r"<[^>]+>", "", status.get("text", ""))
+            return AdapterResult(
+                ok=True,
+                data={
+                    "content": text,
+                    "author": user.get("screen_name", ""),
+                    "reposts": status.get("reposts_count", 0),
+                    "comments": status.get("comments_count", 0),
+                    "likes": status.get("attitudes_count", 0),
+                    "images": images,
+                    "post_id": post_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

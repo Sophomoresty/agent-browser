@@ -1,4 +1,5 @@
 """React introspection and Web Vitals commands."""
+
 from __future__ import annotations
 
 import argparse
@@ -85,7 +86,15 @@ def cmd_react(args: argparse.Namespace) -> int:
         result = cdp.eval_tab(port, tab["id"], REACT_TREE_SCRIPT, timeout=10)
         value = result.get("response", {}).get("result", {}).get("result", {}).get("value")
         ok = isinstance(value, dict) and value.get("ok")
-        return emit(make(ok, "react", "react tree extracted" if ok else "no react detected", data=value or {"error": "eval_failed"}), compact=args.compact)
+        return emit(
+            make(
+                ok,
+                "react",
+                "react tree extracted" if ok else "no react detected",
+                data=value or {"error": "eval_failed"},
+            ),
+            compact=args.compact,
+        )
 
     return emit(make(False, "react", f"unknown react command: {react_cmd}"), compact=args.compact)
 
@@ -102,6 +111,14 @@ def cmd_perf(args: argparse.Namespace) -> int:
         result = cdp.eval_tab(port, tab["id"], WEB_VITALS_SCRIPT, timeout=10)
         value = result.get("response", {}).get("result", {}).get("result", {}).get("value")
         ok = isinstance(value, dict) and value.get("ok")
-        return emit(make(ok, "perf", "web vitals collected" if ok else "vitals collection failed", data=value or {"error": "eval_failed"}), compact=args.compact)
+        return emit(
+            make(
+                ok,
+                "perf",
+                "web vitals collected" if ok else "vitals collection failed",
+                data=value or {"error": "eval_failed"},
+            ),
+            compact=args.compact,
+        )
 
     return emit(make(False, "perf", f"unknown perf command: {perf_cmd}"), compact=args.compact)

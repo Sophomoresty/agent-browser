@@ -1,4 +1,5 @@
 """Juejin (掘金) adapter — article extraction via content API."""
+
 from __future__ import annotations
 
 import re
@@ -34,7 +35,7 @@ class JuejinAdapter(AdapterBase):
         return self._extract(article_id)
 
     def _extract_article_id(self, url: str) -> str | None:
-        match = re.search(r'/post/(\d+)', url)
+        match = re.search(r"/post/(\d+)", url)
         return match.group(1) if match else None
 
     def _extract(self, article_id: str) -> AdapterResult:
@@ -61,13 +62,16 @@ class JuejinAdapter(AdapterBase):
             article_info = data.get("article_info", {})
             author_info = data.get("author_user_info", {})
 
-            return AdapterResult(ok=True, data={
-                "title": article_info.get("title", ""),
-                "author": author_info.get("user_name", ""),
-                "likes": int(article_info.get("digg_count", 0)),
-                "views": int(article_info.get("view_count", 0)),
-                "article_id": article_id,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": article_info.get("title", ""),
+                    "author": author_info.get("user_name", ""),
+                    "likes": int(article_info.get("digg_count", 0)),
+                    "views": int(article_info.get("view_count", 0)),
+                    "article_id": article_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

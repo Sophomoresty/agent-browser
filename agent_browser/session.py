@@ -1,4 +1,5 @@
 """Session manager — multi-profile Chrome isolation with per-session state."""
+
 from __future__ import annotations
 
 import json
@@ -10,10 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-_SESSION_DIR = Path(os.environ.get(
-    "AB_SESSION_DIR",
-    os.path.expanduser("~/.local/share/agent-browser/sessions")
-))
+_SESSION_DIR = Path(os.environ.get("AB_SESSION_DIR", os.path.expanduser("~/.local/share/agent-browser/sessions")))
 _MAX_SESSIONS = int(os.environ.get("AB_MAX_SESSIONS", "4"))
 _BASE_PORT = 19221
 
@@ -32,9 +30,15 @@ class Session:
             return False
         try:
             result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-Command",
-                 f"Get-Process -Id {self.pid} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id"],
-                capture_output=True, text=True, timeout=5
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    f"Get-Process -Id {self.pid} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             return str(self.pid) in result.stdout
         except Exception:
@@ -42,6 +46,7 @@ class Session:
 
     def health_check(self) -> bool:
         import urllib.request
+
         try:
             resp = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/version", timeout=3)
             return resp.status == 200
@@ -85,6 +90,7 @@ class SessionManager:
             port = self._next_port()
             if not profile_dir:
                 from agent_browser.config import WINDOWS_HOME
+
                 profile_dir = str(WINDOWS_HOME / "AppData" / "Local" / f"CodexChrome-{name}")
 
             chrome_exe = self._find_chrome()
@@ -103,10 +109,7 @@ class SessionManager:
                 args.append(f"--proxy-server={proxy}")
             args.append("about:blank")
 
-            proc = subprocess.run(
-                ["cmd.exe", "/c", "start", "/b", "", *args],
-                capture_output=True, text=True, timeout=10
-            )
+            subprocess.run(["cmd.exe", "/c", "start", "/b", "", *args], capture_output=True, text=True, timeout=10)
 
             pid = self._find_chrome_pid(port)
             session = Session(name=name, port=port, profile_dir=profile_dir, pid=pid, proxy=proxy)
@@ -137,9 +140,14 @@ class SessionManager:
             if session.pid and session.is_alive():
                 try:
                     subprocess.run(
-                        ["powershell.exe", "-NoProfile", "-Command",
-                         f"Stop-Process -Id {session.pid} -Force -ErrorAction SilentlyContinue"],
-                        capture_output=True, timeout=5
+                        [
+                            "powershell.exe",
+                            "-NoProfile",
+                            "-Command",
+                            f"Stop-Process -Id {session.pid} -Force -ErrorAction SilentlyContinue",
+                        ],
+                        capture_output=True,
+                        timeout=5,
                     )
                 except Exception:
                     pass
@@ -168,7 +176,10 @@ class SessionManager:
             "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
         ]
         import glob
-        cft = glob.glob(os.path.expanduser("~/.local/share/agent-browser-cli/chrome-for-testing/*/chrome-win64/chrome.exe"))
+
+        cft = glob.glob(
+            os.path.expanduser("~/.local/share/agent-browser-cli/chrome-for-testing/*/chrome-win64/chrome.exe")
+        )
         if cft:
             candidates = cft + candidates
         for path in candidates:
@@ -182,9 +193,15 @@ class SessionManager:
     def _find_chrome_pid(self, port: int) -> int | None:
         try:
             result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-Command",
-                 f"(Get-Process chrome -ErrorAction SilentlyContinue | Where-Object {{$_.CommandLine -like '*--remote-debugging-port={port}*'}}).Id"],
-                capture_output=True, text=True, timeout=5
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-Process chrome -ErrorAction SilentlyContinue | Where-Object {{$_.CommandLine -like '*--remote-debugging-port={port}*'}}).Id",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             pid_str = result.stdout.strip()
             if pid_str and pid_str.isdigit():

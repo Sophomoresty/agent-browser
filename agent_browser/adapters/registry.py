@@ -1,4 +1,5 @@
 """Adapter registry — auto-discover, URL matching, tier routing."""
+
 from __future__ import annotations
 
 import fnmatch
@@ -34,9 +35,12 @@ class AdapterRegistry:
                 mod = importlib.import_module(module_name)
                 for attr_name in dir(mod):
                     attr = getattr(mod, attr_name)
-                    if (isinstance(attr, type) and issubclass(attr, AdapterBase)
-                            and attr is not AdapterBase
-                            and (attr.domain or getattr(attr, 'domain_patterns', None))):
+                    if (
+                        isinstance(attr, type)
+                        and issubclass(attr, AdapterBase)
+                        and attr is not AdapterBase
+                        and (attr.domain or getattr(attr, "domain_patterns", None))
+                    ):
                         self.register(attr)
             except Exception:
                 pass
@@ -44,6 +48,7 @@ class AdapterRegistry:
 
     def match_url(self, url: str) -> type[AdapterBase] | None:
         from urllib.parse import urlparse
+
         parsed = urlparse(url)
         host = parsed.netloc.lower()
 
@@ -78,20 +83,27 @@ class AdapterRegistry:
         result = []
         for name, cls in sorted(self._adapters.items()):
             instance = cls()
-            result.append({
-                "name": name,
-                "domain": cls.domain,
-                "auth_mode": cls.auth_mode.value,
-                "tier": cls.tier,
-                "requires_jsh": cls.requires_jsh,
-                "actions": list(instance.actions.keys()),
-            })
+            result.append(
+                {
+                    "name": name,
+                    "domain": cls.domain,
+                    "auth_mode": cls.auth_mode.value,
+                    "tier": cls.tier,
+                    "requires_jsh": cls.requires_jsh,
+                    "actions": list(instance.actions.keys()),
+                }
+            )
         return result
 
-    def run(self, url: str, action: str, *,
-            cookies: dict[str, str] | None = None,
-            vault: dict[str, str] | None = None,
-            **kwargs) -> AdapterResult:
+    def run(
+        self,
+        url: str,
+        action: str,
+        *,
+        cookies: dict[str, str] | None = None,
+        vault: dict[str, str] | None = None,
+        **kwargs,
+    ) -> AdapterResult:
         self.discover()
         adapter_cls = self.match_url(url)
         if not adapter_cls:
@@ -102,20 +114,19 @@ class AdapterRegistry:
         if instance.requires_jsh and instance.min_jsh_version:
             if not _check_jsh_version(instance.min_jsh_version):
                 return AdapterResult(
-                    ok=False,
-                    error=f"requires jsh >= {instance.min_jsh_version}",
-                    exit_code=EX_UNAVAILABLE
+                    ok=False, error=f"requires jsh >= {instance.min_jsh_version}", exit_code=EX_UNAVAILABLE
                 )
 
         if instance.auth_mode in (AuthMode.COOKIE, AuthMode.TOKEN, AuthMode.INTERCEPT):
             if not cookies:
                 from agent_browser.media_common import get_cookies_for_domain
+
                 cookies = get_cookies_for_domain(adapter_cls.domain)
             if not cookies and instance.auth_mode != AuthMode.PUBLIC:
                 return AdapterResult(
                     ok=False,
                     error=f"authentication required. Run: ab cookie-sync --domain {adapter_cls.domain} --execute",
-                    exit_code=EX_NOPERM
+                    exit_code=EX_NOPERM,
                 )
 
         instance.setup(cookies=cookies, vault=vault)
@@ -144,6 +155,7 @@ class AdapterRegistry:
 
 def _check_jsh_version(min_version: str) -> bool:
     import subprocess
+
     try:
         result = subprocess.run(["jsh", "--version"], capture_output=True, text=True, timeout=5)
         if result.returncode != 0:
@@ -156,7 +168,8 @@ def _check_jsh_version(min_version: str) -> bool:
 
 def _version_gte(current: str, minimum: str) -> bool:
     def parse(v):
-        return [int(x) for x in re.findall(r'\d+', v)]
+        return [int(x) for x in re.findall(r"\d+", v)]
+
     return parse(current) >= parse(minimum)
 
 

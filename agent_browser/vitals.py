@@ -1,4 +1,5 @@
 """Web Vitals collection — LCP, CLS, TTFB, FCP, INP via CDP injection."""
+
 from __future__ import annotations
 
 import json
@@ -74,10 +75,15 @@ _VITALS_SCRIPT = """
 
 
 def collect_vitals(target_id: str, *, chrome_port: int = 19221) -> dict[str, Any]:
-    result = ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": _VITALS_SCRIPT,
-        "returnByValue": True,
-    }, chrome_port=chrome_port)
+    result = ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": _VITALS_SCRIPT,
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+    )
 
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error", "CDP call failed")}

@@ -1,6 +1,8 @@
 """Unit tests for jq_filter module — no Chrome needed."""
+
 import pytest
-from agent_browser.jq_filter import apply_filter, JqFilterError, format_output
+
+from agent_browser.jq_filter import JqFilterError, apply_filter, format_output
 
 
 class TestBasicPaths:
@@ -48,17 +50,17 @@ class TestPipe:
 class TestSelect:
     def test_select_eq(self):
         data = [{"status": 200}, {"status": 404}, {"status": 200}]
-        result = apply_filter(data, 'select(.status == 200)')
+        result = apply_filter(data, "select(.status == 200)")
         assert len(result) == 2
 
     def test_select_neq(self):
         data = [{"ok": True}, {"ok": False}]
-        result = apply_filter(data, 'select(.ok != false)')
+        result = apply_filter(data, "select(.ok != false)")
         assert len(result) == 1
 
     def test_select_gt(self):
         data = [{"size": 10}, {"size": 100}, {"size": 5}]
-        result = apply_filter(data, 'select(.size > 50)')
+        result = apply_filter(data, "select(.size > 50)")
         assert result == [{"size": 100}]
 
 

@@ -1,4 +1,5 @@
 """HLS download engine — m3u8 parsing, segment download, AES decryption."""
+
 from __future__ import annotations
 
 import os
@@ -39,6 +40,7 @@ def download_hls(
 
     if cookies is None:
         from urllib.parse import urlparse
+
         domain = urlparse(m3u8_url).netloc
         cookies = get_cookies_for_domain(domain)
 
@@ -177,6 +179,7 @@ def _decrypt_aes128(data: bytes, seg, base_url: str, headers: dict, key_cache: d
     decrypted = decryptor.update(data) + decryptor.finalize()
 
     from cryptography.hazmat.primitives.padding import PKCS7
+
     try:
         unpadder = PKCS7(128).unpadder()
         decrypted = unpadder.update(decrypted) + unpadder.finalize()
@@ -187,6 +190,7 @@ def _decrypt_aes128(data: bytes, seg, base_url: str, headers: dict, key_cache: d
 
 def _cleanup_tmp(tmp_dir: str):
     import shutil
+
     try:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     except Exception:

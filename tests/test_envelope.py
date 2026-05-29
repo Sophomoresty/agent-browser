@@ -1,11 +1,9 @@
 """Unit tests for envelope and exitcodes — no Chrome needed."""
-import json
-import pytest
-from io import StringIO
-from unittest.mock import patch
 
-from agent_browser.envelope import make, emit, set_emit_globals
-from agent_browser.exitcodes import exit_for_http, exit_for_exception, EX_OK, EX_TEMPFAIL, EX_NOPERM, EX_UNAVAILABLE
+import json
+
+from agent_browser.envelope import emit, make, set_emit_globals
+from agent_browser.exitcodes import EX_NOPERM, EX_OK, EX_TEMPFAIL, EX_UNAVAILABLE, exit_for_exception, exit_for_http
 
 
 class TestMakeEnvelope:
@@ -52,7 +50,7 @@ class TestEmit:
 
     def test_emit_with_jq_filter(self, capsys):
         set_emit_globals(jq_filter=".ok")
-        result = emit(make(True, "test", "ok"), compact=True)
+        emit(make(True, "test", "ok"), compact=True)
         captured = capsys.readouterr()
         assert captured.out.strip() == "true"
         set_emit_globals(jq_filter="")

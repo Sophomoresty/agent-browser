@@ -1,4 +1,5 @@
 """Adapter auto-generation — rule-based analysis of page structure to produce adapter skeleton."""
+
 from __future__ import annotations
 
 import re
@@ -8,7 +9,9 @@ from urllib.parse import urlparse
 from agent_browser.adapters.base import AuthMode
 
 
-def generate_adapter(url: str, *, page_html: str | None = None, network_requests: list[dict] | None = None) -> dict[str, Any]:
+def generate_adapter(
+    url: str, *, page_html: str | None = None, network_requests: list[dict] | None = None
+) -> dict[str, Any]:
     """Analyze a URL and generate an adapter skeleton.
 
     Uses rule-based heuristics (no LLM):
@@ -55,9 +58,9 @@ def _domain_to_class_name(domain: str) -> str:
 
 def _detect_auth_mode(html: str | None, requests: list[dict] | None) -> AuthMode:
     if html:
-        if re.search(r'<form[^>]*login|<input[^>]*password|sign.?in', html, re.I):
+        if re.search(r"<form[^>]*login|<input[^>]*password|sign.?in", html, re.I):
             return AuthMode.COOKIE
-        if re.search(r'Bearer\s+[A-Za-z0-9\-._~+/]+=*', html):
+        if re.search(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", html):
             return AuthMode.TOKEN
 
     if requests:
@@ -77,11 +80,11 @@ def _detect_content_type(html: str | None, requests: list[dict] | None) -> str:
 
     if re.search(r'<video|<source[^>]+type=["\']video|\.m3u8|\.mp4', html, re.I):
         return "video"
-    if len(re.findall(r'<img[^>]+src=', html)) > 10:
+    if len(re.findall(r"<img[^>]+src=", html)) > 10:
         return "gallery"
-    if re.search(r'<table[^>]*>.*?<tr.*?<td', html, re.DOTALL | re.I):
+    if re.search(r"<table[^>]*>.*?<tr.*?<td", html, re.DOTALL | re.I):
         return "table"
-    if re.search(r'<article|<p[^>]*>.*?</p>.*?<p', html, re.DOTALL | re.I):
+    if re.search(r"<article|<p[^>]*>.*?</p>.*?<p", html, re.DOTALL | re.I):
         return "article"
 
     return "generic"
@@ -97,7 +100,9 @@ def _detect_api_endpoints(requests: list[dict]) -> list[str]:
     return list(set(endpoints))[:5]
 
 
-def _render_template(*, class_name: str, domain: str, auth_mode: AuthMode, tier: int, content_type: str, api_endpoints: list[str]) -> str:
+def _render_template(
+    *, class_name: str, domain: str, auth_mode: AuthMode, tier: int, content_type: str, api_endpoints: list[str]
+) -> str:
     actions_code = _actions_for_content_type(content_type)
     execute_code = _execute_for_content_type(content_type)
     api_comment = ""
@@ -146,11 +151,11 @@ def _actions_for_content_type(content_type: str) -> str:
 
 
 def _execute_for_content_type(content_type: str) -> str:
-    return '''        if action == "extract":
+    return """        if action == "extract":
             try:
                 resp = self._http_get(url)
                 # TODO: Parse response and extract structured data
                 return AdapterResult(ok=True, data={"url": url, "status": resp.status_code})
             except Exception as exc:
                 return AdapterResult(ok=False, error=str(exc))
-        return AdapterResult(ok=False, error=f"action '{action}' not implemented")'''
+        return AdapterResult(ok=False, error=f"action '{action}' not implemented")"""

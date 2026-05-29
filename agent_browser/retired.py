@@ -1,4 +1,5 @@
 """Retired commands mapping: legacy → replacement."""
+
 from __future__ import annotations
 
 from .config import TOOL_NAME
@@ -13,8 +14,8 @@ RETIRED_COMMANDS = {
     "switch-tab": f"{TOOL_NAME} observe --url <url> --compact",
     "open-url": f"{TOOL_NAME} go <url>",
     "open": f"{TOOL_NAME} go <url>",
-    "execute-js": f"{TOOL_NAME} browser-cdp-command Runtime.evaluate --params-json '{{\"expression\":\"...\"}}'  --compact",
-    "js": f"{TOOL_NAME} browser-cdp-command Runtime.evaluate --params-json '{{\"expression\":\"...\"}}' --compact",
+    "execute-js": f'{TOOL_NAME} browser-cdp-command Runtime.evaluate --params-json \'{{"expression":"..."}}\'  --compact',
+    "js": f'{TOOL_NAME} browser-cdp-command Runtime.evaluate --params-json \'{{"expression":"..."}}\' --compact',
     "cdp-command": f"{TOOL_NAME} browser-cdp-command <method> --params-json '{{}}' --compact",
     "cdp-batch": f"{TOOL_NAME} browser-cdp-command <method> --params-json '{{}}' --compact",
     "get-cookies": f"{TOOL_NAME} cookie-sync --domain <domain> --dry-run --compact",

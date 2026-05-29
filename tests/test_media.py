@@ -1,5 +1,5 @@
 """Unit tests for media modules — no Chrome needed."""
-import pytest
+
 from agent_browser.media_dash import _parse_iso_duration, _parse_mpd
 
 
@@ -31,19 +31,19 @@ class TestIsoDuration:
 
 class TestParseMpd:
     def test_segment_template_with_duration(self):
-        mpd = '''<MPD mediaPresentationDuration="PT10M">
+        mpd = """<MPD mediaPresentationDuration="PT10M">
           <Period><AdaptationSet mimeType="video/mp4">
             <Representation id="1" bandwidth="5000000">
               <SegmentTemplate media="seg_$Number$.m4s" initialization="init.mp4"
                                startNumber="1" timescale="1000" duration="4000"/>
             </Representation>
           </AdaptationSet></Period>
-        </MPD>'''
+        </MPD>"""
         segments = _parse_mpd(mpd, "https://cdn.example.com/", None)
         assert len(segments) == 151  # 1 init + 150 data (600s / 4s)
 
     def test_segment_timeline(self):
-        mpd = '''<MPD>
+        mpd = """<MPD>
           <Period><AdaptationSet mimeType="video/mp4">
             <Representation id="1" bandwidth="3000000">
               <SegmentTemplate media="seg_$Number$.m4s" initialization="init.mp4" startNumber="0" timescale="90000">
@@ -53,12 +53,12 @@ class TestParseMpd:
               </SegmentTemplate>
             </Representation>
           </AdaptationSet></Period>
-        </MPD>'''
+        </MPD>"""
         segments = _parse_mpd(mpd, "https://cdn.example.com/", None)
         assert len(segments) == 6  # 1 init + 5 data (r=4 means 5 repeats)
 
     def test_segment_list(self):
-        mpd = '''<MPD>
+        mpd = """<MPD>
           <Period><AdaptationSet mimeType="video/mp4">
             <Representation id="1" bandwidth="2000000">
               <SegmentList>
@@ -69,12 +69,12 @@ class TestParseMpd:
               </SegmentList>
             </Representation>
           </AdaptationSet></Period>
-        </MPD>'''
+        </MPD>"""
         segments = _parse_mpd(mpd, "https://cdn.example.com/", None)
         assert len(segments) == 4  # 1 init + 3 data
 
     def test_quality_selection(self):
-        mpd = '''<MPD mediaPresentationDuration="PT1M">
+        mpd = """<MPD mediaPresentationDuration="PT1M">
           <Period><AdaptationSet mimeType="video/mp4">
             <Representation id="low" bandwidth="1000000" height="480">
               <SegmentTemplate media="low_$Number$.m4s" initialization="init_low.mp4"
@@ -85,19 +85,19 @@ class TestParseMpd:
                                startNumber="1" timescale="1000" duration="4000"/>
             </Representation>
           </AdaptationSet></Period>
-        </MPD>'''
+        </MPD>"""
         segments = _parse_mpd(mpd, "https://cdn.example.com/", "1080p")
         assert "high_" in segments[1]
 
     def test_no_duration_fallback(self):
-        mpd = '''<MPD>
+        mpd = """<MPD>
           <Period><AdaptationSet mimeType="video/mp4">
             <Representation id="1" bandwidth="5000000">
               <SegmentTemplate media="seg_$Number$.m4s" initialization="init.mp4"
                                startNumber="1" timescale="1000" duration="4000"/>
             </Representation>
           </AdaptationSet></Period>
-        </MPD>'''
+        </MPD>"""
         segments = _parse_mpd(mpd, "https://cdn.example.com/", None)
         # Falls back to 7200s (2h) when no mediaPresentationDuration
         assert len(segments) == 1801  # 1 init + 1800 data

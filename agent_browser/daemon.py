@@ -1,4 +1,5 @@
 """Unix socket daemon mode for reduced startup latency."""
+
 from __future__ import annotations
 
 import json

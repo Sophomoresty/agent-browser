@@ -1,4 +1,5 @@
 """DASH download engine — MPD parsing (SegmentTemplate/SegmentList), segment download."""
+
 from __future__ import annotations
 
 import os
@@ -25,7 +26,7 @@ def _parse_iso_duration(s: str) -> float:
     """Parse ISO 8601 duration (PT1H2M3.4S) to seconds."""
     if not s:
         return 0.0
-    m = _re.match(r'P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?', s)
+    m = _re.match(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?", s)
     if not m:
         return 0.0
     days = int(m.group(1) or 0)
@@ -50,6 +51,7 @@ def download_dash(
 
     if cookies is None:
         from urllib.parse import urlparse
+
         domain = urlparse(mpd_url).netloc
         cookies = get_cookies_for_domain(domain)
 
@@ -119,9 +121,11 @@ def download_dash(
         pass
     else:
         import shutil
+
         shutil.copy2(raw_output, final_output)
 
     import shutil
+
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
     file_size = os.path.getsize(final_output) if os.path.exists(final_output) else 0
@@ -149,12 +153,13 @@ def _parse_mpd(mpd_xml: str, base_url: str, quality: str | None) -> list[str]:
         periods = [root]
 
     period = periods[0]
-    adaptation_sets = period.findall(".//{urn:mpeg:dash:schema:mpd:2011}AdaptationSet") or \
-                      period.findall(".//AdaptationSet")
+    adaptation_sets = period.findall(".//{urn:mpeg:dash:schema:mpd:2011}AdaptationSet") or period.findall(
+        ".//AdaptationSet"
+    )
 
-    video_sets = [a for a in adaptation_sets
-                  if a.get("mimeType", "").startswith("video") or
-                  a.get("contentType") == "video"]
+    video_sets = [
+        a for a in adaptation_sets if a.get("mimeType", "").startswith("video") or a.get("contentType") == "video"
+    ]
 
     if not video_sets:
         video_sets = adaptation_sets[:1]
@@ -163,8 +168,9 @@ def _parse_mpd(mpd_xml: str, base_url: str, quality: str | None) -> list[str]:
         raise ValueError("No AdaptationSet found")
 
     adaptation = video_sets[0]
-    representations = adaptation.findall("{urn:mpeg:dash:schema:mpd:2011}Representation") or \
-                      adaptation.findall("Representation")
+    representations = adaptation.findall("{urn:mpeg:dash:schema:mpd:2011}Representation") or adaptation.findall(
+        "Representation"
+    )
 
     if not representations:
         raise ValueError("No Representation found")
@@ -235,7 +241,8 @@ def _segments_from_template(template, rep, base_url: str, mpd_duration: float = 
         url = url.replace("$Number$", str(number))
         url = url.replace("$Time$", str(time_val))
         import re
-        url = re.sub(r'\$Number%(\d+)d\$', lambda m: str(number).zfill(int(m.group(1))), url)
+
+        url = re.sub(r"\$Number%(\d+)d\$", lambda m: str(number).zfill(int(m.group(1))), url)
         return url
 
     segments = []

@@ -1,4 +1,5 @@
 """Reddit adapter — extract post metadata."""
+
 from __future__ import annotations
 
 from agent_browser.adapters.base import ActionDef, AdapterBase, AdapterResult, AuthMode
@@ -29,14 +30,17 @@ class RedditAdapter(AdapterBase):
         try:
             data = self._http_json(json_url, headers={"Accept": "application/json"})
             post = data[0]["data"]["children"][0]["data"]
-            return AdapterResult(ok=True, data={
-                "title": post.get("title", ""),
-                "score": post.get("score", 0),
-                "comments": post.get("num_comments", 0),
-                "author": post.get("author", ""),
-                "subreddit": post.get("subreddit", ""),
-                "url": post.get("url", ""),
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": post.get("title", ""),
+                    "score": post.get("score", 0),
+                    "comments": post.get("num_comments", 0),
+                    "author": post.get("author", ""),
+                    "subreddit": post.get("subreddit", ""),
+                    "url": post.get("url", ""),
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

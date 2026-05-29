@@ -19,21 +19,40 @@ def _prune_owned_tabs(port: int, *, max_owned: int = MAX_OWNED_TABS) -> dict[str
     return prune_owned_tabs(port, max_owned=max_owned)
 
 
-def select_tab(port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False) -> dict[str, Any]:
+def select_tab(
+    port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False
+) -> dict[str, Any]:
     if open_new and url:
         resolved = resolve_target(target=url, port=port, open_policy="new", owner="agent-browser", purpose="page")
         if not resolved.get("ok"):
             return resolved
-        return {"ok": True, "tab": resolved.get("target"), "owned": True, "tabGc": resolved.get("tabGc"), "lease": resolved.get("lease"), "matched": resolved.get("matched")}
+        return {
+            "ok": True,
+            "tab": resolved.get("target"),
+            "owned": True,
+            "tabGc": resolved.get("tabGc"),
+            "lease": resolved.get("lease"),
+            "matched": resolved.get("matched"),
+        }
     tabs = cdp.tabs(port)
     if target_id:
         tab = next((t for t in tabs if t.get("id") == target_id), None)
         return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
     if url:
-        resolved = resolve_target(target=url, port=port, open_policy="reuse-or-new", owner="agent-browser", purpose="page")
+        resolved = resolve_target(
+            target=url, port=port, open_policy="reuse-or-new", owner="agent-browser", purpose="page"
+        )
         if not resolved.get("ok"):
             return resolved
-        return {"ok": True, "tab": resolved.get("target"), "owned": True, "tabGc": resolved.get("tabGc"), "lease": resolved.get("lease"), "matched": resolved.get("matched"), "created": resolved.get("created")}
+        return {
+            "ok": True,
+            "tab": resolved.get("target"),
+            "owned": True,
+            "tabGc": resolved.get("tabGc"),
+            "lease": resolved.get("lease"),
+            "matched": resolved.get("matched"),
+            "created": resolved.get("created"),
+        }
     page_tabs = [t for t in tabs if t.get("type") == "page"]
     tab = page_tabs[0] if page_tabs else None
     return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
@@ -43,11 +62,18 @@ def wait_ready(port: int, target_id: str, *, timeout: float = 10.0, expected_url
     deadline = time.time() + timeout
     last: dict[str, Any] = {}
     while time.time() < deadline:
-        result = cdp.eval_tab(port, target_id, "({url:location.href, readyState:document.readyState, title:document.title})", timeout=5)
-        value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+        result = cdp.eval_tab(
+            port, target_id, "({url:location.href, readyState:document.readyState, title:document.title})", timeout=5
+        )
+        value = (
+            result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+        )
         if isinstance(value, dict):
             last = value
-            if (not expected_url or value.get("url") != "about:blank") and value.get("readyState") in {"interactive", "complete"}:
+            if (not expected_url or value.get("url") != "about:blank") and value.get("readyState") in {
+                "interactive",
+                "complete",
+            }:
                 return {"ok": True, "state": value}
         time.sleep(0.3)
     return {"ok": False, "state": last}
@@ -120,9 +146,12 @@ def _snapshot_script() -> str:
 """
 
 
-def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 30, offset: int = 0, filter_opts: dict | None = None) -> dict[str, Any]:
+def page_snapshot(
+    port: int, target_id: str, *, mode: str = "all", limit: int = 30, offset: int = 0, filter_opts: dict | None = None
+) -> dict[str, Any]:
     if filter_opts and any(filter_opts.values()):
         from agent_browser.commands.snapshot_filter import build_filter_script
+
         script = build_filter_script(**filter_opts)
     else:
         script = _snapshot_script()
@@ -142,7 +171,7 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
     if len(text) > TEXT_INLINE_LIMIT:
         path = _artifact_path(target_id, "text.txt")
         path.write_text(text, encoding="utf-8")
-        value["text"] = text[offset: offset + TEXT_INLINE_LIMIT]
+        value["text"] = text[offset : offset + TEXT_INLINE_LIMIT]
         value["truncated"] = True
         value["full_text_artifact"] = str(path)
         value["textOffset"] = offset
@@ -163,7 +192,7 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
         if len(article_text) > TEXT_INLINE_LIMIT:
             path = _artifact_path(target_id, "article.txt")
             path.write_text(article_text, encoding="utf-8")
-            candidate["textContent"] = article_text[offset: offset + TEXT_INLINE_LIMIT]
+            candidate["textContent"] = article_text[offset : offset + TEXT_INLINE_LIMIT]
             candidate["truncated"] = True
             candidate["full_text_artifact"] = str(path)
             candidate["textOffset"] = offset
@@ -176,13 +205,40 @@ def page_snapshot(port: int, target_id: str, *, mode: str = "all", limit: int = 
     elif mode == "links":
         value = {k: value[k] for k in ("url", "title", "readyState", "links", "counts") if k in value}
     elif mode == "text":
-        value = {k: value[k] for k in ("url", "title", "readyState", "text", "counts", "truncated", "full_text_artifact", "textOffset", "textLimit") if k in value}
+        value = {
+            k: value[k]
+            for k in (
+                "url",
+                "title",
+                "readyState",
+                "text",
+                "counts",
+                "truncated",
+                "full_text_artifact",
+                "textOffset",
+                "textLimit",
+            )
+            if k in value
+        }
     elif mode == "article":
         article = _article(value)
-        value = {"url": value.get("url"), "title": article.get("title") or value.get("title"), "article": article, "counts": value.get("counts"), "truncated": value.get("truncated"), "full_text_artifact": value.get("full_text_artifact"), "readability": {"ok": bool(readability and readability.get("ok")), "error": (readability or {}).get("error") if readability else None}}
+        value = {
+            "url": value.get("url"),
+            "title": article.get("title") or value.get("title"),
+            "article": article,
+            "counts": value.get("counts"),
+            "truncated": value.get("truncated"),
+            "full_text_artifact": value.get("full_text_artifact"),
+            "readability": {
+                "ok": bool(readability and readability.get("ok")),
+                "error": (readability or {}).get("error") if readability else None,
+            },
+        }
     if "refs" in value:
         value["refs"] = value.get("refs", [])[:limit]
-        write_refs({"targetId": target_id, "url": value.get("url"), "refs": value.get("refs", []), "generated_at": time.time()})
+        write_refs(
+            {"targetId": target_id, "url": value.get("url"), "refs": value.get("refs", []), "generated_at": time.time()}
+        )
     seq = append_event("observe", {"targetId": target_id, "url": value.get("url"), "mode": mode})
     return {"ok": True, "snapshot": value, "artifacts": artifacts, "seq": seq}
 
@@ -211,19 +267,51 @@ def _article(snapshot: dict[str, Any]) -> dict[str, Any]:
         }
     text = str(snapshot.get("text") or "")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return {"title": snapshot.get("title"), "byline": "", "siteName": "", "excerpt": "", "source": "body-fallback", "selector": "body", "fallback": True, "confidence": 0.25, "textContent": "\n".join(lines), "content": "", "length": len(text), "truncated": bool(snapshot.get("truncated")), "full_text_artifact": snapshot.get("full_text_artifact")}
+    return {
+        "title": snapshot.get("title"),
+        "byline": "",
+        "siteName": "",
+        "excerpt": "",
+        "source": "body-fallback",
+        "selector": "body",
+        "fallback": True,
+        "confidence": 0.25,
+        "textContent": "\n".join(lines),
+        "content": "",
+        "length": len(text),
+        "truncated": bool(snapshot.get("truncated")),
+        "full_text_artifact": snapshot.get("full_text_artifact"),
+    }
 
 
 def extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any]:
-    if mode == "text": return {"text": snapshot.get("text", ""), "truncated": snapshot.get("truncated"), "full_text_artifact": snapshot.get("full_text_artifact")}
-    if mode == "links": return {"links": snapshot.get("links", [])}
-    if mode == "images": return {"images": snapshot.get("images", [])}
+    if mode == "text":
+        return {
+            "text": snapshot.get("text", ""),
+            "truncated": snapshot.get("truncated"),
+            "full_text_artifact": snapshot.get("full_text_artifact"),
+        }
+    if mode == "links":
+        return {"links": snapshot.get("links", [])}
+    if mode == "images":
+        return {"images": snapshot.get("images", [])}
     if mode == "article":
-        if isinstance(snapshot.get("article"), dict): return {"article": snapshot.get("article")}
+        if isinstance(snapshot.get("article"), dict):
+            return {"article": snapshot.get("article")}
         return {"article": _article(snapshot)}
-    if mode == "json": return {"page": snapshot}
-    if mode == "tables": return {"tables": [], "note": "table extraction has no table-specific records in compact snapshot"}
-    if mode == "adapter": return {"records": [], "diagnostic": {"url": snapshot.get("url"), "title": snapshot.get("title"), "goal": "adapter promotion requires site-specific extractor"}}
+    if mode == "json":
+        return {"page": snapshot}
+    if mode == "tables":
+        return {"tables": [], "note": "table extraction has no table-specific records in compact snapshot"}
+    if mode == "adapter":
+        return {
+            "records": [],
+            "diagnostic": {
+                "url": snapshot.get("url"),
+                "title": snapshot.get("title"),
+                "goal": "adapter promotion requires site-specific extractor",
+            },
+        }
     return {"page": snapshot}
 
 
@@ -235,10 +323,26 @@ def spa_degrade_hint(snapshot: dict[str, Any]) -> dict[str, Any] | None:
         return {"degraded": True, "data_source": "hydration", "keys": snapshot.get("hydrationKeys")}
     endpoints = snapshot.get("endpointHints") or []
     if endpoints:
-        return {"degraded": True, "data_source": "api", "endpoint": endpoints[0], "next_command": "agent-browser-cli page-fetch " + quote(str(endpoints[0]), safe=':/?&=%') + " --compact"}
+        return {
+            "degraded": True,
+            "data_source": "api",
+            "endpoint": endpoints[0],
+            "next_command": "agent-browser-cli page-fetch " + quote(str(endpoints[0]), safe=":/?&=%") + " --compact",
+        }
     return None
 
 
 def dom_signature(snapshot: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(snapshot, dict): return {}
-    return {"url": snapshot.get("url"), "title": snapshot.get("title"), "refs": len(snapshot.get("refs") or []), "links": len(snapshot.get("links") or []), "textLength": ((snapshot.get("counts") or {}).get("textLength") if isinstance(snapshot.get("counts"), dict) else len(str(snapshot.get("text") or "")))}
+    if not isinstance(snapshot, dict):
+        return {}
+    return {
+        "url": snapshot.get("url"),
+        "title": snapshot.get("title"),
+        "refs": len(snapshot.get("refs") or []),
+        "links": len(snapshot.get("links") or []),
+        "textLength": (
+            (snapshot.get("counts") or {}).get("textLength")
+            if isinstance(snapshot.get("counts"), dict)
+            else len(str(snapshot.get("text") or ""))
+        ),
+    }

@@ -16,7 +16,19 @@ def set_emit_globals(*, max_output: int = 0, content_boundaries: bool = False, j
     _emit_jq_filter = jq_filter
 
 
-def make(ok: bool, phase: str, summary: str, *, data: dict[str, Any] | None = None, next_command: str | None = None, failure: dict[str, Any] | None = None, artifacts: list[Any] | None = None, decision: str | None = None, confidence: float = 1.0, diagnostics: dict[str, Any] | None = None) -> dict[str, Any]:
+def make(
+    ok: bool,
+    phase: str,
+    summary: str,
+    *,
+    data: dict[str, Any] | None = None,
+    next_command: str | None = None,
+    failure: dict[str, Any] | None = None,
+    artifacts: list[Any] | None = None,
+    decision: str | None = None,
+    confidence: float = 1.0,
+    diagnostics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return {
         "ok": bool(ok),
         "schema": "ab.envelope.v1",
@@ -33,7 +45,14 @@ def make(ok: bool, phase: str, summary: str, *, data: dict[str, Any] | None = No
     }
 
 
-def emit(payload: dict[str, Any], *, compact: bool = False, exit_code: int | None = None, max_output: int = 0, content_boundaries: bool = False) -> int:
+def emit(
+    payload: dict[str, Any],
+    *,
+    compact: bool = False,
+    exit_code: int | None = None,
+    max_output: int = 0,
+    content_boundaries: bool = False,
+) -> int:
     effective_max = max_output or _emit_max_output
     effective_boundaries = content_boundaries or _emit_content_boundaries
 
@@ -41,12 +60,14 @@ def emit(payload: dict[str, Any], *, compact: bool = False, exit_code: int | Non
     if _emit_jq_filter:
         try:
             from agent_browser.jq_filter import apply_filter, format_output
+
             output_data = apply_filter(payload, _emit_jq_filter)
             raw = format_output(output_data)
             if effective_max > 0 and len(raw) > effective_max:
                 raw = raw[:effective_max]
             if effective_boundaries:
                 from agent_browser.security import wrap_content_boundaries
+
                 raw = wrap_content_boundaries(raw)
             print(raw)
             if exit_code is not None:
@@ -55,15 +76,20 @@ def emit(payload: dict[str, Any], *, compact: bool = False, exit_code: int | Non
         except Exception:
             pass
 
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2)
+    raw = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
+    )
     if effective_max > 0 and len(raw) > effective_max:
         payload["data"] = _truncate_data(payload.get("data", {}), effective_max - 200)
         payload["truncated_output"] = True
-        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2)
+        raw = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
+        )
         if len(raw) > effective_max:
             raw = raw[:effective_max]
     if effective_boundaries:
         from agent_browser.security import wrap_content_boundaries
+
         raw = wrap_content_boundaries(raw)
     print(raw)
     if exit_code is not None:
@@ -76,12 +102,12 @@ def _truncate_data(data: dict[str, Any], budget: int) -> dict[str, Any]:
     if len(serialized) <= budget:
         return data
     if isinstance(data.get("text"), str) and len(data["text"]) > 500:
-        data["text"] = data["text"][:budget // 2] + "...[truncated]"
+        data["text"] = data["text"][: budget // 2] + "...[truncated]"
         data["truncated"] = True
     if isinstance(data.get("snapshot"), dict):
         snap = data["snapshot"]
         if isinstance(snap.get("text"), str) and len(snap["text"]) > 500:
-            snap["text"] = snap["text"][:budget // 3] + "...[truncated]"
+            snap["text"] = snap["text"][: budget // 3] + "...[truncated]"
             snap["truncated"] = True
         if isinstance(snap.get("refs"), list) and len(snap["refs"]) > 20:
             snap["refs"] = snap["refs"][:20]
@@ -89,6 +115,19 @@ def _truncate_data(data: dict[str, Any], budget: int) -> dict[str, Any]:
     return data
 
 
-def fail(phase: str, summary: str, *, error_class: str = "command_failed", recovery: str | None = None, data: dict[str, Any] | None = None, compact: bool = False, exit_code: int = 1) -> int:
-    failure = {"error_class": error_class, "symptoms": [summary], "recovery": {"command": recovery} if recovery else None}
+def fail(
+    phase: str,
+    summary: str,
+    *,
+    error_class: str = "command_failed",
+    recovery: str | None = None,
+    data: dict[str, Any] | None = None,
+    compact: bool = False,
+    exit_code: int = 1,
+) -> int:
+    failure = {
+        "error_class": error_class,
+        "symptoms": [summary],
+        "recovery": {"command": recovery} if recovery else None,
+    }
     return emit(make(False, phase, summary, data=data, failure=failure), compact=compact, exit_code=exit_code)

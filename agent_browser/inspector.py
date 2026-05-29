@@ -1,4 +1,5 @@
 """React/Vue/Svelte inspector — extract component tree via CDP."""
+
 from __future__ import annotations
 
 import json
@@ -103,17 +104,29 @@ _VUE_INSPECT_SCRIPT = """
 
 def inspect_react(target_id: str, *, max_depth: int = 5, chrome_port: int = 19221) -> dict[str, Any]:
     script = _REACT_INSPECT_SCRIPT.replace("MAXDEPTH", str(max_depth))
-    result = ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": script, "returnByValue": True,
-    }, chrome_port=chrome_port)
+    result = ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": script,
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+    )
     return _parse_inspect_result(result)
 
 
 def inspect_vue(target_id: str, *, max_depth: int = 5, chrome_port: int = 19221) -> dict[str, Any]:
     script = _VUE_INSPECT_SCRIPT.replace("MAXDEPTH", str(max_depth))
-    result = ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": script, "returnByValue": True,
-    }, chrome_port=chrome_port)
+    result = ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": script,
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+    )
     return _parse_inspect_result(result)
 
 

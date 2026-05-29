@@ -1,4 +1,5 @@
 """Minimal jq-like JSON path filter for --jq flag on all commands."""
+
 from __future__ import annotations
 
 import json
@@ -56,7 +57,7 @@ def _eval_part(data: Any, part: str) -> Any:
             return list(data.values())
         raise JqFilterError(f"Cannot iterate over {type(data).__name__}")
 
-    select_match = re.match(r'^select\((.+)\)$', part)
+    select_match = re.match(r"^select\((.+)\)$", part)
     if select_match:
         return _eval_select(data, select_match.group(1))
 
@@ -118,7 +119,7 @@ def _tokenize_path(path: str) -> list[str]:
                 bracket_end = path.index("]", i)
             except ValueError:
                 raise JqFilterError(f"Unclosed bracket in path: {path}")
-            tokens.append(path[i:bracket_end + 1])
+            tokens.append(path[i : bracket_end + 1])
             i = bracket_end
         else:
             current += ch
@@ -140,7 +141,7 @@ def _eval_select(data: Any, condition: str) -> Any:
     if not isinstance(data, list):
         raise JqFilterError("select() requires array input")
 
-    match = re.match(r'(.+?)\s*(==|!=|>|<|>=|<=)\s*(.+)', condition)
+    match = re.match(r"(.+?)\s*(==|!=|>|<|>=|<=)\s*(.+)", condition)
     if not match:
         raise JqFilterError(f"Unsupported select condition: {condition}")
 

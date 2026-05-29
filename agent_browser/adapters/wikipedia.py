@@ -1,4 +1,5 @@
 """Wikipedia adapter — extract article title and summary via API."""
+
 from __future__ import annotations
 
 from urllib.parse import unquote, urlparse
@@ -30,18 +31,18 @@ class WikipediaAdapter(AdapterBase):
         if not title:
             return AdapterResult(ok=False, error="cannot extract article title from URL")
         try:
-            api_url = (
-                f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/"
-                f"{title}"
-            )
+            api_url = f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{title}"
             data = self._http_json(api_url)
-            return AdapterResult(ok=True, data={
-                "title": data.get("title", ""),
-                "summary": data.get("extract", ""),
-                "description": data.get("description", ""),
-                "lang": lang,
-                "page_url": data.get("content_urls", {}).get("desktop", {}).get("page", ""),
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": data.get("title", ""),
+                    "summary": data.get("extract", ""),
+                    "description": data.get("description", ""),
+                    "lang": lang,
+                    "page_url": data.get("content_urls", {}).get("desktop", {}).get("page", ""),
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
@@ -61,9 +62,7 @@ class WikipediaAdapter(AdapterBase):
 
     def health_check(self) -> bool:
         try:
-            data = self._http_json(
-                "https://en.wikipedia.org/api/rest_v1/page/summary/Main_Page"
-            )
+            data = self._http_json("https://en.wikipedia.org/api/rest_v1/page/summary/Main_Page")
             return "title" in data
         except Exception:
             return False

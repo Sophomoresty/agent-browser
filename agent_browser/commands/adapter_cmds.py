@@ -1,4 +1,5 @@
 """Adapter CLI commands — list, run, test, info, generate."""
+
 from __future__ import annotations
 
 import argparse
@@ -50,10 +51,16 @@ def _adapter_run(args: argparse.Namespace) -> int:
 
     if not result.ok:
         from agent_browser.exitcodes import EX_UNAVAILABLE
-        exit_code = result.exit_code or EX_UNAVAILABLE
-        return emit(make(False, "adapter.run", result.error or "failed", data=result.to_dict()), compact=args.compact) or exit_code
 
-    return emit(make(True, "adapter.run", "success", data=result.to_dict(), artifacts=result.artifacts), compact=args.compact)
+        exit_code = result.exit_code or EX_UNAVAILABLE
+        return (
+            emit(make(False, "adapter.run", result.error or "failed", data=result.to_dict()), compact=args.compact)
+            or exit_code
+        )
+
+    return emit(
+        make(True, "adapter.run", "success", data=result.to_dict(), artifacts=result.artifacts), compact=args.compact
+    )
 
 
 def _adapter_test(args: argparse.Namespace) -> int:
@@ -70,7 +77,10 @@ def _adapter_test(args: argparse.Namespace) -> int:
         return emit(make(True, "adapter.test", f"{passed}/{len(results)} passed", data=data), compact=args.compact)
 
     result = registry.test_adapter(name)
-    return emit(make(result.get("ok", False), "adapter.test", f"{name}: {'ok' if result.get('ok') else 'failed'}", data=result), compact=args.compact)
+    return emit(
+        make(result.get("ok", False), "adapter.test", f"{name}: {'ok' if result.get('ok') else 'failed'}", data=result),
+        compact=args.compact,
+    )
 
 
 def _adapter_info(args: argparse.Namespace) -> int:
@@ -84,8 +94,11 @@ def _adapter_info(args: argparse.Namespace) -> int:
 
 
 def _adapter_generate(args: argparse.Namespace) -> int:
-    url = getattr(args, "url", "")
-    return emit(make(False, "adapter.generate", "not yet implemented — use ab adapter run with generic adapters"), compact=args.compact)
+    getattr(args, "url", "")
+    return emit(
+        make(False, "adapter.generate", "not yet implemented — use ab adapter run with generic adapters"),
+        compact=args.compact,
+    )
 
 
 def register_adapter_parser(subparsers) -> None:

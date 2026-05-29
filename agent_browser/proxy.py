@@ -1,4 +1,5 @@
 """Proxy management — per-session proxy configuration."""
+
 from __future__ import annotations
 
 import json
@@ -6,14 +7,10 @@ import os
 from pathlib import Path
 from typing import Any
 
-_PROXY_FILE = Path(os.environ.get(
-    "AB_PROXY_FILE",
-    os.path.expanduser("~/.local/share/agent-browser/proxies.txt")
-))
-_STATE_FILE = Path(os.environ.get(
-    "AB_PROXY_STATE",
-    os.path.expanduser("~/.local/share/agent-browser/proxy_state.json")
-))
+_PROXY_FILE = Path(os.environ.get("AB_PROXY_FILE", os.path.expanduser("~/.local/share/agent-browser/proxies.txt")))
+_STATE_FILE = Path(
+    os.environ.get("AB_PROXY_STATE", os.path.expanduser("~/.local/share/agent-browser/proxy_state.json"))
+)
 
 
 def set_proxy(proxy_url: str) -> dict[str, Any]:

@@ -1,7 +1,7 @@
 """Unit tests for adapter registry and generic adapters — no Chrome needed."""
-import pytest
+
+from agent_browser.adapters.base import AuthMode
 from agent_browser.adapters.registry import AdapterRegistry
-from agent_browser.adapters.base import AdapterBase, AuthMode
 
 
 class TestRegistryDiscover:
@@ -67,6 +67,7 @@ class TestRegistryGet:
 class TestGenericFormAdapter:
     def setup_method(self):
         from agent_browser.adapters.generic import GenericFormAdapter
+
         self.adapter = GenericFormAdapter()
 
     def test_actions(self):

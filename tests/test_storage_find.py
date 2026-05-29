@@ -17,18 +17,20 @@ def run_storage(capsys, tmp_path, *, include_sensitive: bool = False, decode_jwt
     token = jwt({"sub": "u1", "exp": 1999999999, "iat": 1, "token_version": "v1"})
     fixture = tmp_path / "storage.json"
     fixture.write_text(json.dumps({"localStorage": {"authToken": token}}, ensure_ascii=False), encoding="utf-8")
-    code = cmd_storage_find(Namespace(
-        origin="https://ctf.local",
-        key="authToken",
-        profile="Default",
-        type="localStorage",
-        decode_jwt=decode_jwt,
-        include_sensitive=include_sensitive,
-        fixture_json=str(fixture),
-        target_id=None,
-        port=0,
-        compact=True,
-    ))
+    code = cmd_storage_find(
+        Namespace(
+            origin="https://ctf.local",
+            key="authToken",
+            profile="Default",
+            type="localStorage",
+            decode_jwt=decode_jwt,
+            include_sensitive=include_sensitive,
+            fixture_json=str(fixture),
+            target_id=None,
+            port=0,
+            compact=True,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     return code, payload, token
 

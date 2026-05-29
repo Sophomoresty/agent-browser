@@ -6,34 +6,68 @@ Inspired by vercel-labs/agent-browser approach:
 - Detects cursor-interactive elements via JS injection
 - Provides stable refs across page mutations
 """
+
 from __future__ import annotations
 
 from typing import Any
 
 from agent_browser.transport import ws_cdp_call
 
-INTERACTIVE_ROLES = frozenset([
-    "button", "link", "textbox", "checkbox", "radio", "combobox",
-    "menuitem", "tab", "switch", "slider", "spinbutton", "searchbox",
-    "option", "menuitemcheckbox", "menuitemradio", "treeitem",
-])
+INTERACTIVE_ROLES = frozenset(
+    [
+        "button",
+        "link",
+        "textbox",
+        "checkbox",
+        "radio",
+        "combobox",
+        "menuitem",
+        "tab",
+        "switch",
+        "slider",
+        "spinbutton",
+        "searchbox",
+        "option",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "treeitem",
+    ]
+)
 
-CONTENT_ROLES = frozenset([
-    "heading", "cell", "listitem", "img", "figure", "paragraph",
-    "blockquote", "code", "navigation", "banner", "main",
-])
+CONTENT_ROLES = frozenset(
+    [
+        "heading",
+        "cell",
+        "listitem",
+        "img",
+        "figure",
+        "paragraph",
+        "blockquote",
+        "code",
+        "navigation",
+        "banner",
+        "main",
+    ]
+)
 
-SKIP_ROLES = frozenset([
-    "none", "presentation", "generic", "group", "LineBreak",
-    "InlineTextBox", "StaticText",
-])
+SKIP_ROLES = frozenset(
+    [
+        "none",
+        "presentation",
+        "generic",
+        "group",
+        "LineBreak",
+        "InlineTextBox",
+        "StaticText",
+    ]
+)
 
 
-def get_ax_snapshot(target_id: str, *, chrome_port: int = 19221,
-                    interactive_only: bool = False, max_depth: int = 0) -> dict[str, Any]:
+def get_ax_snapshot(
+    target_id: str, *, chrome_port: int = 19221, interactive_only: bool = False, max_depth: int = 0
+) -> dict[str, Any]:
     """Get accessibility tree snapshot with stable refs."""
-    result = ws_cdp_call(target_id, "Accessibility.getFullAXTree", {},
-                         chrome_port=chrome_port, timeout=15.0)
+    result = ws_cdp_call(target_id, "Accessibility.getFullAXTree", {}, chrome_port=chrome_port, timeout=15.0)
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error", "AX tree fetch failed")}
 
@@ -69,23 +103,27 @@ def get_ax_snapshot(target_id: str, *, chrome_port: int = 19221,
 
         if should_ref:
             ref_label = f"@e{ref_counter}"
-            refs.append({
-                "ref": ref_label,
-                "role": role,
-                "name": name[:80],
-                "backendNodeId": backend_id,
-                "interactive": True,
-            })
+            refs.append(
+                {
+                    "ref": ref_label,
+                    "role": role,
+                    "name": name[:80],
+                    "backendNodeId": backend_id,
+                    "interactive": True,
+                }
+            )
             ref_counter += 1
         elif is_content:
             ref_label = f"@e{ref_counter}"
-            refs.append({
-                "ref": ref_label,
-                "role": role,
-                "name": name[:80],
-                "backendNodeId": backend_id,
-                "interactive": False,
-            })
+            refs.append(
+                {
+                    "ref": ref_label,
+                    "role": role,
+                    "name": name[:80],
+                    "backendNodeId": backend_id,
+                    "interactive": False,
+                }
+            )
             ref_counter += 1
 
         props = _format_properties(node)
@@ -144,13 +182,20 @@ def _detect_cursor_interactive(target_id: str, chrome_port: int) -> set[int]:
   });
 })()
 """
-    ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": script, "returnByValue": True
-    }, chrome_port=chrome_port, timeout=10.0)
+    ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {"expression": script, "returnByValue": True},
+        chrome_port=chrome_port,
+        timeout=10.0,
+    )
 
     # Get backendNodeIds for marked elements
-    ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": """
+    ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": """
 (() => {
   const marked = document.querySelectorAll('[data-__ab-ci]');
   const ids = [];
@@ -160,12 +205,14 @@ def _detect_cursor_interactive(target_id: str, chrome_port: int) -> set[int]:
   return marked.length;
 })()
 """,
-        "returnByValue": True
-    }, chrome_port=chrome_port, timeout=5.0)
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+        timeout=5.0,
+    )
 
     # Use DOM.querySelectorAll + DOM.describeNode for backend IDs
-    qs_result = ws_cdp_call(target_id, "DOM.getDocument", {"depth": 0},
-                            chrome_port=chrome_port, timeout=5.0)
+    qs_result = ws_cdp_call(target_id, "DOM.getDocument", {"depth": 0}, chrome_port=chrome_port, timeout=5.0)
     if not qs_result.get("ok"):
         return set()
 
@@ -173,27 +220,35 @@ def _detect_cursor_interactive(target_id: str, chrome_port: int) -> set[int]:
     if not root_id:
         return set()
 
-    search_result = ws_cdp_call(target_id, "DOM.querySelectorAll", {
-        "nodeId": root_id,
-        "selector": "[data-__ab-ci]"
-    }, chrome_port=chrome_port, timeout=5.0)
+    search_result = ws_cdp_call(
+        target_id,
+        "DOM.querySelectorAll",
+        {"nodeId": root_id, "selector": "[data-__ab-ci]"},
+        chrome_port=chrome_port,
+        timeout=5.0,
+    )
 
     node_ids = search_result.get("response", {}).get("result", {}).get("nodeIds", [])
     backend_ids = set()
 
     for nid in node_ids[:50]:
-        desc = ws_cdp_call(target_id, "DOM.describeNode", {"nodeId": nid},
-                           chrome_port=chrome_port, timeout=3.0)
+        desc = ws_cdp_call(target_id, "DOM.describeNode", {"nodeId": nid}, chrome_port=chrome_port, timeout=3.0)
         if desc.get("ok"):
             bid = desc.get("response", {}).get("result", {}).get("node", {}).get("backendNodeId", 0)
             if bid:
                 backend_ids.add(bid)
 
     # Cleanup markers
-    ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": "document.querySelectorAll('[data-__ab-ci]').forEach(e=>e.removeAttribute('data-__ab-ci'))",
-        "returnByValue": True
-    }, chrome_port=chrome_port, timeout=3.0)
+    ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": "document.querySelectorAll('[data-__ab-ci]').forEach(e=>e.removeAttribute('data-__ab-ci'))",
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+        timeout=3.0,
+    )
 
     return backend_ids
 

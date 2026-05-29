@@ -1,4 +1,5 @@
 """Auto-recovery: ensure bridge, tab, and retry for facade commands."""
+
 from __future__ import annotations
 
 import time
@@ -17,6 +18,7 @@ def ensure_bridge(port: int = BRIDGE_PORT) -> dict[str, Any]:
         return {"ok": True, "source": "existing"}
 
     from agent_browser.bridge import ensure_bridge as _bridge_up
+
     result = _bridge_up(port=port)
     if result.get("ok"):
         return {"ok": True, "source": "auto_started"}
@@ -41,10 +43,12 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
         if selected.get("ok"):
             return {"ok": True, "tab": selected["tab"], "source": "existing"}
         from agent_browser.target_lifecycle import resolve_target
+
         resolved = resolve_target(target=url, port=port, open_policy="reuse-or-new", owner="facade", purpose="go")
         if resolved.get("ok"):
             time.sleep(0.8)
             from agent_browser.commands.page import wait_ready
+
             wait_ready(port, resolved["target"]["id"], timeout=8.0, expected_url=url)
             return {"ok": True, "tab": resolved["target"], "source": "auto_opened"}
         return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}

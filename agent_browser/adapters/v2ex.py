@@ -1,4 +1,5 @@
 """V2EX adapter — topic extraction via public API."""
+
 from __future__ import annotations
 
 import re
@@ -34,7 +35,7 @@ class V2exAdapter(AdapterBase):
         return self._extract(topic_id)
 
     def _extract_topic_id(self, url: str) -> str | None:
-        match = re.search(r'/t/(\d+)', url)
+        match = re.search(r"/t/(\d+)", url)
         return match.group(1) if match else None
 
     def _extract(self, topic_id: str) -> AdapterResult:
@@ -46,13 +47,16 @@ class V2exAdapter(AdapterBase):
             preview = content[:200].strip()
             if len(content) > 200:
                 preview += "..."
-            return AdapterResult(ok=True, data={
-                "title": result.get("title", ""),
-                "content_preview": preview,
-                "author": result.get("member", {}).get("username", ""),
-                "replies": result.get("replies", 0),
-                "topic_id": topic_id,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": result.get("title", ""),
+                    "content_preview": preview,
+                    "author": result.get("member", {}).get("username", ""),
+                    "replies": result.get("replies", 0),
+                    "topic_id": topic_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

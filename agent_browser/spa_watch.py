@@ -1,4 +1,5 @@
 """SPA navigation detection — pushState/popState/hashchange hooks."""
+
 from __future__ import annotations
 
 import time
@@ -44,18 +45,28 @@ _CHECK_NAV_SCRIPT = """
 
 
 def inject_spa_hooks(target_id: str, chrome_port: int = 19221) -> dict[str, Any]:
-    result = ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": _SPA_INJECT_SCRIPT,
-        "returnByValue": True,
-    }, chrome_port=chrome_port)
+    result = ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": _SPA_INJECT_SCRIPT,
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+    )
     return {"ok": result.get("ok", False), "injected": True}
 
 
 def check_navigation(target_id: str, chrome_port: int = 19221) -> dict[str, Any]:
-    result = ws_cdp_call(target_id, "Runtime.evaluate", {
-        "expression": _CHECK_NAV_SCRIPT,
-        "returnByValue": True,
-    }, chrome_port=chrome_port)
+    result = ws_cdp_call(
+        target_id,
+        "Runtime.evaluate",
+        {
+            "expression": _CHECK_NAV_SCRIPT,
+            "returnByValue": True,
+        },
+        chrome_port=chrome_port,
+    )
 
     if not result.get("ok"):
         return {"navigation_detected": False, "events": [], "error": result.get("error")}
@@ -63,6 +74,7 @@ def check_navigation(target_id: str, chrome_port: int = 19221) -> dict[str, Any]
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value", "{}")
     try:
         import json
+
         data = json.loads(value) if isinstance(value, str) else value
     except Exception:
         data = {}

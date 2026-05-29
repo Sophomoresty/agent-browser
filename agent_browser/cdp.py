@@ -49,7 +49,9 @@ def close_tab(port: int, target_id: str) -> bool:
         return False
 
 
-def tab_cdp_call(port: int, target_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
+def tab_cdp_call(
+    port: int, target_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0
+) -> dict[str, Any]:
     # Fast path: route through the ab-accel daemon's pooled, persistent CDP
     # WebSocket (no per-call node spawn). Falls back to node subprocess when the
     # daemon is unavailable or errors, preserving the legacy response shape.
@@ -87,11 +89,21 @@ def _SOCKET_PATH_EXISTS() -> bool:
     return os.path.exists(sock)
 
 
-def eval_tab(port: int, target_id: str, expression: str, *, timeout: float = 10.0, await_promise: bool = True) -> dict[str, Any]:
-    return tab_cdp_call(port, target_id, "Runtime.evaluate", {"expression": expression, "awaitPromise": await_promise, "returnByValue": True}, timeout=timeout)
+def eval_tab(
+    port: int, target_id: str, expression: str, *, timeout: float = 10.0, await_promise: bool = True
+) -> dict[str, Any]:
+    return tab_cdp_call(
+        port,
+        target_id,
+        "Runtime.evaluate",
+        {"expression": expression, "awaitPromise": await_promise, "returnByValue": True},
+        timeout=timeout,
+    )
 
 
-def node_cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
+def node_cdp_call(
+    ws_url: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0
+) -> dict[str, Any]:
     script = f"""
 const WebSocket = require('ws');
 const ws = new WebSocket({json.dumps(ws_url)});

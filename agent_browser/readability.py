@@ -81,7 +81,9 @@ def extract_readability_article(port: int, target_id: str, *, timeout: float = 1
     if not isinstance(value, dict) or not value.get("ok"):
         return {
             "ok": False,
-            "error": (value or {}).get("error") if isinstance(value, dict) else result.get("error", "readability_eval_failed"),
+            "error": (value or {}).get("error")
+            if isinstance(value, dict)
+            else result.get("error", "readability_eval_failed"),
             "raw": result if not isinstance(value, dict) else None,
         }
     article = value.get("article") if isinstance(value.get("article"), dict) else {}

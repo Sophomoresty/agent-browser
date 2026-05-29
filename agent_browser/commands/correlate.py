@@ -27,7 +27,15 @@ def _match_signed(signed: dict[str, Any], events: list[dict[str, Any]]) -> list[
         text = _event_text(event)
         hit_values = [v for v in values if v and v in text]
         if hit_values:
-            matches.append({"eventSeq": event.get("seq"), "library": event.get("library"), "method": event.get("method"), "hitValues": hit_values[:5], "hitParams": []})
+            matches.append(
+                {
+                    "eventSeq": event.get("seq"),
+                    "library": event.get("library"),
+                    "method": event.get("method"),
+                    "hitValues": hit_values[:5],
+                    "hitParams": [],
+                }
+            )
     return matches
 
 
@@ -50,6 +58,25 @@ def cmd_correlate(args: argparse.Namespace) -> int:
     ctx = update_correlations(domain, verified, uncorrelated)
     diag = diagnose_correlation(ctx)
     ok = bool(verified) or (not signed and not events)
-    data = {"domain": domain, "context": {"path": ctx.get("path"), "phase": ctx.get("phase")}, "signedCount": len(signed), "hookEventCount": len(events), "verified": verified[:50], "uncorrelatedSigned": uncorrelated[:50]}
+    data = {
+        "domain": domain,
+        "context": {"path": ctx.get("path"), "phase": ctx.get("phase")},
+        "signedCount": len(signed),
+        "hookEventCount": len(events),
+        "verified": verified[:50],
+        "uncorrelatedSigned": uncorrelated[:50],
+    }
     summary = f"{len(verified)} correlations" if verified else "no signature/runtime correlation yet"
-    return emit(make(ok, "correlate", summary, data=data, next_command=diag["next_action"], diagnostics=diag, confidence=1.0 if verified else 0.45), compact=args.compact, exit_code=0)
+    return emit(
+        make(
+            ok,
+            "correlate",
+            summary,
+            data=data,
+            next_command=diag["next_action"],
+            diagnostics=diag,
+            confidence=1.0 if verified else 0.45,
+        ),
+        compact=args.compact,
+        exit_code=0,
+    )

@@ -1,4 +1,5 @@
 """Cloud browser provider integration: browserless, browserbase."""
+
 from __future__ import annotations
 
 import json
@@ -38,7 +39,13 @@ class BrowserProvider:
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode())
-                return {"ok": True, "provider": "browserbase", "session_id": data.get("id"), "ws_url": data.get("connectUrl"), "type": "websocket"}
+                return {
+                    "ok": True,
+                    "provider": "browserbase",
+                    "session_id": data.get("id"),
+                    "ws_url": data.get("connectUrl"),
+                    "type": "websocket",
+                }
         except Exception as exc:
             return {"ok": False, "error": f"browserbase connect failed: {exc}"}
 

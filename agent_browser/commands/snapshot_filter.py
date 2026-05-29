@@ -1,4 +1,5 @@
 """Snapshot filtering: --interactive-only, --compact-ax, --depth, --selector, --include-urls."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -20,6 +21,7 @@ def build_filter_script(
         "includeUrls": include_urls,
     }
     import json
+
     opts_json = json.dumps(opts)
     return rf"""
 (() => {{
@@ -119,11 +121,19 @@ PLACEHOLDER_FILTER_APPLY = True  # marker for append
 
 def apply_filter_to_snapshot(snapshot: dict[str, Any], *, mode: str, limit: int = 30) -> dict[str, Any]:
     if mode in {"refs", "ax-tree"}:
-        return {k: snapshot[k] for k in ("url", "title", "readyState", "refs", "counts", "filtered", "filterOpts", "scopeSelector") if k in snapshot}
+        return {
+            k: snapshot[k]
+            for k in ("url", "title", "readyState", "refs", "counts", "filtered", "filterOpts", "scopeSelector")
+            if k in snapshot
+        }
     if mode == "links":
         return {k: snapshot[k] for k in ("url", "title", "readyState", "links", "counts", "filtered") if k in snapshot}
     if mode == "text":
-        return {k: snapshot[k] for k in ("url", "title", "readyState", "text", "counts", "filtered", "truncated", "full_text_artifact") if k in snapshot}
+        return {
+            k: snapshot[k]
+            for k in ("url", "title", "readyState", "text", "counts", "filtered", "truncated", "full_text_artifact")
+            if k in snapshot
+        }
     return snapshot
 
 

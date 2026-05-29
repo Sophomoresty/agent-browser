@@ -1,4 +1,5 @@
 """Xiaohongshu (小红书) adapter — note extract & media download."""
+
 from __future__ import annotations
 
 import os
@@ -40,9 +41,9 @@ class XiaohongshuAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _extract_note_id(self, url: str) -> str | None:
-        match = re.search(r'/explore/([a-f0-9]+)', url) or re.search(r'/discovery/item/([a-f0-9]+)', url)
+        match = re.search(r"/explore/([a-f0-9]+)", url) or re.search(r"/discovery/item/([a-f0-9]+)", url)
         if not match:
-            match = re.search(r'note_id=([a-f0-9]+)', url)
+            match = re.search(r"note_id=([a-f0-9]+)", url)
         return match.group(1) if match else None
 
     def _extract(self, note_id: str) -> AdapterResult:
@@ -56,15 +57,18 @@ class XiaohongshuAdapter(AdapterBase):
             interact = note.get("interact_info", {})
             image_list = note.get("image_list", [])
             images = [img.get("url_default", "") for img in image_list if img.get("url_default")]
-            return AdapterResult(ok=True, data={
-                "title": note.get("title", ""),
-                "content": note.get("desc", ""),
-                "author": note.get("user", {}).get("nickname", ""),
-                "likes": interact.get("liked_count", "0"),
-                "collects": interact.get("collected_count", "0"),
-                "images": images,
-                "note_id": note_id,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": note.get("title", ""),
+                    "content": note.get("desc", ""),
+                    "author": note.get("user", {}).get("nickname", ""),
+                    "likes": interact.get("liked_count", "0"),
+                    "collects": interact.get("collected_count", "0"),
+                    "images": images,
+                    "note_id": note_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
@@ -74,10 +78,11 @@ class XiaohongshuAdapter(AdapterBase):
             return extract_result
 
         images = extract_result.data.get("images", [])
-        video_url = extract_result.data.get("video_url")
+        extract_result.data.get("video_url")
         artifacts = []
 
         import httpx
+
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/148.0.0.0",
             "Referer": "https://www.xiaohongshu.com/",
@@ -96,9 +101,14 @@ class XiaohongshuAdapter(AdapterBase):
         except Exception as exc:
             return AdapterResult(ok=False, error=f"download failed: {exc}")
 
-        return AdapterResult(ok=True, artifacts=artifacts, data={
-            "count": len(artifacts), "note_id": note_id,
-        })
+        return AdapterResult(
+            ok=True,
+            artifacts=artifacts,
+            data={
+                "count": len(artifacts),
+                "note_id": note_id,
+            },
+        )
 
     def health_check(self) -> bool:
         try:

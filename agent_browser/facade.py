@@ -1,4 +1,5 @@
 """Agent facade: go/look/do/fetch/wait — high-level, auto-recovering, minimal output."""
+
 from __future__ import annotations
 
 import argparse
@@ -72,7 +73,15 @@ def cmd_go(args: argparse.Namespace) -> int:
     if is_agent_mode(args):
         return emit_agent(format_refs(refs, url=snap.get("url", url), title=snap.get("title", "")))
 
-    return emit(make(True, "go", "page loaded", data={"url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")}), compact=True)
+    return emit(
+        make(
+            True,
+            "go",
+            "page loaded",
+            data={"url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")},
+        ),
+        compact=True,
+    )
 
 
 def cmd_look(args: argparse.Namespace) -> int:
@@ -92,8 +101,10 @@ def cmd_look(args: argparse.Namespace) -> int:
     if a11y:
         from agent_browser.ax_tree import get_ax_snapshot
         from agent_browser.config import CHROME_PORT
+
         result = get_ax_snapshot(
-            tab["id"], chrome_port=CHROME_PORT,
+            tab["id"],
+            chrome_port=CHROME_PORT,
             interactive_only=not getattr(args, "all", False),
             max_depth=int(getattr(args, "depth", 0) or 0),
         )
@@ -112,23 +123,45 @@ def cmd_look(args: argparse.Namespace) -> int:
                 name = ref.get("name", "")
                 r = ref.get("ref", "")
                 marker = "*" if ref.get("interactive") else " "
-                lines.append(f"{r}{marker} [{role}] \"{name}\"")
+                lines.append(f'{r}{marker} [{role}] "{name}"')
             return emit_agent("\n".join(lines))
         return emit(make(True, "look", "AX tree snapshot", data=result), compact=True)
 
     if simplified:
         html_result = cdp.eval_tab(port, tab["id"], "document.documentElement.outerHTML", timeout=10)
-        raw_html = html_result.get("response", {}).get("result", {}).get("result", {}).get("value", "") if html_result.get("ok") else ""
+        raw_html = (
+            html_result.get("response", {}).get("result", {}).get("result", {}).get("value", "")
+            if html_result.get("ok")
+            else ""
+        )
         if raw_html:
             from agent_browser.simplify import estimate_token_reduction, simplify_html
+
             simple = simplify_html(raw_html)
             reduction = estimate_token_reduction(raw_html, simple)
             if is_agent_mode(args):
                 url_r = cdp.eval_tab(port, tab["id"], "location.href", timeout=5)
-                page_url = url_r.get("response", {}).get("result", {}).get("result", {}).get("value", "") if url_r.get("ok") else ""
+                page_url = (
+                    url_r.get("response", {}).get("result", {}).get("result", {}).get("value", "")
+                    if url_r.get("ok")
+                    else ""
+                )
                 header = f"[{page_url}] simplified ({reduction:.0%} reduced)"
                 return emit_agent(f"{header}\n{simple[:8000]}")
-            return emit(make(True, "look", "simplified DOM", data={"simplified": simple[:12000], "reduction": f"{reduction:.0%}", "original_chars": len(raw_html), "simplified_chars": len(simple)}), compact=True)
+            return emit(
+                make(
+                    True,
+                    "look",
+                    "simplified DOM",
+                    data={
+                        "simplified": simple[:12000],
+                        "reduction": f"{reduction:.0%}",
+                        "original_chars": len(raw_html),
+                        "simplified_chars": len(simple),
+                    },
+                ),
+                compact=True,
+            )
         if is_agent_mode(args):
             return emit_agent_error("failed to get page HTML")
         return emit(make(False, "look", "failed to get HTML"), compact=True)
@@ -140,7 +173,9 @@ def cmd_look(args: argparse.Namespace) -> int:
         "selector": selector,
         "include_urls": True,
     }
-    snapshot = page_snapshot(port, tab["id"], mode="refs", limit=int(getattr(args, "limit", 80) or 80), filter_opts=filter_opts)
+    snapshot = page_snapshot(
+        port, tab["id"], mode="refs", limit=int(getattr(args, "limit", 80) or 80), filter_opts=filter_opts
+    )
 
     if not snapshot.get("ok"):
         if is_agent_mode(args):
@@ -153,7 +188,10 @@ def cmd_look(args: argparse.Namespace) -> int:
 
     if is_agent_mode(args):
         return emit_agent(format_refs(refs, url=snap.get("url", ""), title=snap.get("title", "")))
-    return emit(make(True, "look", "page observed", data={"url": snap.get("url"), "refs": refs, "counts": snap.get("counts")}), compact=True)
+    return emit(
+        make(True, "look", "page observed", data={"url": snap.get("url"), "refs": refs, "counts": snap.get("counts")}),
+        compact=True,
+    )
 
 
 def cmd_do(args: argparse.Namespace) -> int:
@@ -208,7 +246,15 @@ def cmd_do(args: argparse.Namespace) -> int:
         line = format_action_result(result, ref=ref, action=action)
         change_line = format_changes(changes)
         return emit_agent(f"{line}\n{change_line}" if change_line else line)
-    return emit(make(result.get("ok", False), "do", "action done" if result.get("ok") else "action failed", data={"ref": ref, "action": action, "result": result, "changes": changes}), compact=True)
+    return emit(
+        make(
+            result.get("ok", False),
+            "do",
+            "action done" if result.get("ok") else "action failed",
+            data={"ref": ref, "action": action, "result": result, "changes": changes},
+        ),
+        compact=True,
+    )
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -230,7 +276,74 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if is_agent_mode(args):
         return emit_agent(format_fetch_result(value))
     ok = isinstance(value, dict) and value.get("ok")
-    return emit(make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}), compact=True)
+    return emit(
+        make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}),
+        compact=True,
+    )
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Evaluate arbitrary JavaScript in the current page context and return the value.
+
+    Runs on the page target (so document/fetch/window exist) with awaitPromise so
+    async expressions (e.g. `await fetch(...)`) resolve. This is the page-context
+    eval that `do get` (element-only) and `browser-cdp-command Runtime.evaluate`
+    (browser target, no page context) cannot do.
+    """
+    port = getattr(args, "port", BRIDGE_PORT)
+    expression = getattr(args, "expression", "") or ""
+    timeout = float(getattr(args, "timeout", 20.0) or 20.0)
+    if not expression.strip():
+        if is_agent_mode(args):
+            return emit_agent_error("empty expression. Use: ab eval '<js>'")
+        return emit(make(False, "eval", "empty expression", data={}), compact=True)
+
+    tab_result = ensure_tab(port)
+    if not tab_result["ok"]:
+        if is_agent_mode(args):
+            return emit_agent_error("no page open. Use: ab go <url>")
+        return emit(make(False, "eval", "no tab available", data=tab_result), compact=True)
+
+    tab = tab_result["tab"]
+
+    # Two eval shapes: expression mode wraps `return (<expr>)` so bare expressions
+    # and `await ...` return a value; body mode runs the code as a function body so
+    # multi-statement exploits (with their own `return`) work. Try expression first,
+    # fall back to body on a SyntaxError.
+    def _run(wrapped: str) -> tuple[Any, str | None]:
+        res = cdp.eval_tab(port, tab["id"], wrapped, timeout=timeout)
+        if not res.get("ok"):
+            return None, res.get("error") or "cdp eval failed"
+        rr = res.get("response", {}).get("result", {})
+        val = rr.get("result", {}).get("value")
+        if isinstance(val, dict) and "__evalError" in val:
+            return None, val["__evalError"]
+        if rr.get("exceptionDetails"):
+            return None, _exc_text(rr["exceptionDetails"])
+        return val, None
+
+    expr_wrap = (
+        f"(async () => {{ return ({expression}\n); }})().catch(e => ({{__evalError: String(e && e.stack || e)}}))"
+    )
+    value, err = _run(expr_wrap)
+    if err and "SyntaxError" in err:
+        body_wrap = f"(async () => {{ {expression}\n }})().then(v => v === undefined ? null : v).catch(e => ({{__evalError: String(e && e.stack || e)}}))"
+        value, err = _run(body_wrap)
+
+    if is_agent_mode(args):
+        if err:
+            return emit_agent_error(f"eval error: {err}")
+        return emit_agent(json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value)
+    ok = err is None
+    return emit(
+        make(ok, "eval", "eval done" if ok else "eval failed", data={"value": value, "error": err}),
+        compact=True,
+    )
+
+
+def _exc_text(exc: dict[str, Any]) -> str:
+    detail = exc.get("exception") or {}
+    return str(detail.get("description") or detail.get("className") or exc.get("text") or exc)[:500]
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
@@ -250,7 +363,15 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
     if is_agent_mode(args):
         return emit_agent(format_wait_result(satisfied, condition=condition, value=value or ""))
-    return emit(make(satisfied, "wait", "wait satisfied" if satisfied else "wait timeout", data={"condition": condition, "value": value, "satisfied": satisfied}), compact=True)
+    return emit(
+        make(
+            satisfied,
+            "wait",
+            "wait satisfied" if satisfied else "wait timeout",
+            data={"condition": condition, "value": value, "satisfied": satisfied},
+        ),
+        compact=True,
+    )
 
 
 def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -304,7 +425,9 @@ def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any
 }})({payload})
 """
     result = cdp.eval_tab(port, target_id, script, timeout=10)
-    value_out = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+    value_out = (
+        result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+    )
     if isinstance(value_out, dict):
         return value_out
     return {"ok": False, "error": "eval failed"}
@@ -329,7 +452,12 @@ def _execute_wait(port: int, target_id: str, condition_str: str, *, timeout: flo
             if val:
                 return True
         elif cond_type == "text":
-            r = cdp.eval_tab(port, target_id, f"(document.body&&document.body.innerText||'').includes({json.dumps(cond_value)})", timeout=5)
+            r = cdp.eval_tab(
+                port,
+                target_id,
+                f"(document.body&&document.body.innerText||'').includes({json.dumps(cond_value)})",
+                timeout=5,
+            )
             val = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
             if val:
                 return True
@@ -343,6 +471,7 @@ def _execute_wait(port: int, target_id: str, condition_str: str, *, timeout: flo
 def cmd_hook(args: argparse.Namespace) -> int:
     """Route hook/intercept requests to jsh automatically."""
     import subprocess
+
     pattern = getattr(args, "pattern", "") or "*"
     port = getattr(args, "port", BRIDGE_PORT)
 
@@ -369,9 +498,13 @@ def cmd_hook(args: argparse.Namespace) -> int:
                 count = data.get("count", 0) or data.get("counts", {}).get("network", 0)
                 target_url = data.get("target", {}).get("url", "")
                 if count > 0:
-                    return emit_agent(f"Captured {count} requests matching '{pattern}' on {target_url}\nArtifact: {data.get('artifact', '')}")
+                    return emit_agent(
+                        f"Captured {count} requests matching '{pattern}' on {target_url}\nArtifact: {data.get('artifact', '')}"
+                    )
                 else:
-                    return emit_agent(f"No requests matching '{pattern}' on {target_url}. Try interacting with the page first.")
+                    return emit_agent(
+                        f"No requests matching '{pattern}' on {target_url}. Try interacting with the page first."
+                    )
             except json.JSONDecodeError:
                 return emit_agent(output[:3000] if output else "hook activated")
         print(result.stdout)
@@ -389,6 +522,7 @@ def cmd_hook(args: argparse.Namespace) -> int:
 def cmd_capture(args: argparse.Namespace) -> int:
     """Route network capture to jsh or ab network."""
     import subprocess
+
     filter_str = getattr(args, "filter", "") or ""
     jsh_args = ["jsh", "cdp", "capture-current", "--filter", filter_str, "--compact"]
     try:
@@ -413,6 +547,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         return result.returncode
     except FileNotFoundError:
         from agent_browser.commands.interaction import cmd_observe
+
         args.command = "observe"
         args.mode = "all"
         return cmd_observe(args)
@@ -420,4 +555,3 @@ def cmd_capture(args: argparse.Namespace) -> int:
         if is_agent_mode(args):
             return emit_agent_error("capture timed out")
         return emit(make(False, "capture", "timeout"), compact=True)
-

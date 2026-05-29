@@ -1,4 +1,5 @@
 """Snapshot diff: compare two snapshots or two URLs."""
+
 from __future__ import annotations
 
 import argparse
@@ -16,6 +17,7 @@ def _snapshot_for_url(port: int, url: str, args: argparse.Namespace) -> dict[str
     if not selected.get("ok"):
         return {"ok": False, "error": selected.get("error")}
     import time
+
     time.sleep(1.0)
     tab = selected["tab"]
     filter_opts = _build_filter_opts(args)
@@ -35,7 +37,9 @@ def _diff_snapshots(before: dict[str, Any], after: dict[str, Any]) -> dict[str, 
     changed = []
     for ref in set(b_refs) & set(a_refs):
         if b_refs[ref].get("text") != a_refs[ref].get("text"):
-            changed.append({"ref": ref, "before": b_refs[ref].get("text", "")[:80], "after": a_refs[ref].get("text", "")[:80]})
+            changed.append(
+                {"ref": ref, "before": b_refs[ref].get("text", "")[:80], "after": a_refs[ref].get("text", "")[:80]}
+            )
 
     b_counts = b_snap.get("counts", {})
     a_counts = a_snap.get("counts", {})
@@ -77,7 +81,15 @@ def cmd_diff(args: argparse.Namespace) -> int:
         before_event = next((e for e in events if e.get("seq") == before_seq), None)
         after_event = next((e for e in events if e.get("seq") == after_seq), None)
         if not before_event or not after_event:
-            return emit(make(False, "diff", "seq events not found", data={"before_seq": before_seq, "after_seq": after_seq, "total_events": len(events)}), compact=args.compact)
+            return emit(
+                make(
+                    False,
+                    "diff",
+                    "seq events not found",
+                    data={"before_seq": before_seq, "after_seq": after_seq, "total_events": len(events)},
+                ),
+                compact=args.compact,
+            )
         diff_result = {
             "before_seq": before_seq,
             "after_seq": after_seq,

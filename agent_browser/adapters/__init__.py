@@ -1,4 +1,5 @@
 """Adapter registry package init."""
+
 from agent_browser.adapters.base import ActionDef, AdapterBase, AdapterResult, AuthMode
 from agent_browser.adapters.registry import AdapterRegistry, get_registry
 

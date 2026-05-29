@@ -1,4 +1,5 @@
 """Jianshu (简书) adapter — article extraction via page scraping."""
+
 from __future__ import annotations
 
 import re
@@ -34,7 +35,7 @@ class JianshuAdapter(AdapterBase):
         return self._extract(url, slug)
 
     def _extract_slug(self, url: str) -> str | None:
-        match = re.search(r'/p/([a-zA-Z0-9]+)', url)
+        match = re.search(r"/p/([a-zA-Z0-9]+)", url)
         return match.group(1) if match else None
 
     def _extract(self, url: str, slug: str) -> AdapterResult:
@@ -42,13 +43,16 @@ class JianshuAdapter(AdapterBase):
         headers = {"Accept": "application/json"}
         try:
             data = self._http_json(api_url, headers=headers)
-            return AdapterResult(ok=True, data={
-                "title": data.get("public_title", "") or data.get("title", ""),
-                "author": data.get("user", {}).get("nickname", ""),
-                "word_count": data.get("wordage", 0) or data.get("word_count", 0),
-                "likes": data.get("likes_count", 0) or data.get("total_likes_count", 0),
-                "slug": slug,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": data.get("public_title", "") or data.get("title", ""),
+                    "author": data.get("user", {}).get("nickname", ""),
+                    "word_count": data.get("wordage", 0) or data.get("word_count", 0),
+                    "likes": data.get("likes_count", 0) or data.get("total_likes_count", 0),
+                    "slug": slug,
+                },
+            )
         except Exception:
             pass
 
@@ -56,18 +60,21 @@ class JianshuAdapter(AdapterBase):
         try:
             resp = self._http_get(url)
             html = resp.text
-            title = self._re_extract(r'<title[^>]*>([^<]+)</title>', html, "")
+            title = self._re_extract(r"<title[^>]*>([^<]+)</title>", html, "")
             title = title.replace(" - 简书", "").strip()
             author = self._re_extract(r'"nickname":"([^"]+)"', html, "")
             word_count = self._re_extract(r'"wordage":(\d+)', html, "0")
             likes = self._re_extract(r'"likes_count":(\d+)', html, "0")
-            return AdapterResult(ok=True, data={
-                "title": title,
-                "author": author,
-                "word_count": int(word_count),
-                "likes": int(likes),
-                "slug": slug,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": title,
+                    "author": author,
+                    "word_count": int(word_count),
+                    "likes": int(likes),
+                    "slug": slug,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

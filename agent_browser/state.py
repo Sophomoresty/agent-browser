@@ -98,22 +98,31 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
         key = str(lease.get("leaseId") or "")
         target_id = str(lease.get("targetId") or "")
         kept = [
-            item for item in leases
+            item
+            for item in leases
             if not (key and str(item.get("leaseId") or "") == key)
-            and not (target_id and str(item.get("targetId") or "") == target_id and str(item.get("purpose") or "") == str(lease.get("purpose") or ""))
+            and not (
+                target_id
+                and str(item.get("targetId") or "") == target_id
+                and str(item.get("purpose") or "") == str(lease.get("purpose") or "")
+            )
         ]
         kept.append(lease)
         _write_leases_unlocked({"leases": kept})
     return lease
 
 
-def remove_lease(*, lease_id: str | None = None, target_id: str | None = None, owner: str | None = None, purpose: str | None = None) -> list[dict[str, Any]]:
+def remove_lease(
+    *, lease_id: str | None = None, target_id: str | None = None, owner: str | None = None, purpose: str | None = None
+) -> list[dict[str, Any]]:
     with lease_file_lock():
         state = _read_leases_unlocked()
         removed: list[dict[str, Any]] = []
         kept: list[dict[str, Any]] = []
         for item in [it for it in state.get("leases", []) if isinstance(it, dict)]:
-            matched = bool(lease_id and str(item.get("leaseId") or "") == lease_id) or bool(target_id and str(item.get("targetId") or "") == target_id)
+            matched = bool(lease_id and str(item.get("leaseId") or "") == lease_id) or bool(
+                target_id and str(item.get("targetId") or "") == target_id
+            )
             if matched and owner is not None:
                 matched = str(item.get("owner") or "") == str(owner)
             if matched and purpose is not None:
@@ -145,8 +154,10 @@ def write_refs(value: dict[str, Any]) -> None:
 def read_events() -> dict[str, Any]:
     return read_json(EVENTS_FILE, {"seq": 0, "events": []})
 
+
 def write_events(value: dict[str, Any]) -> None:
     write_json(EVENTS_FILE, value)
+
 
 def append_event(kind: str, payload: dict[str, Any] | None = None) -> int:
     state = read_events()
@@ -157,6 +168,7 @@ def append_event(kind: str, payload: dict[str, Any] | None = None) -> int:
     state["events"] = events[-2000:]
     write_events(state)
     return seq
+
 
 def events_since(seq: int) -> list[dict[str, Any]]:
     events = read_events().get("events")

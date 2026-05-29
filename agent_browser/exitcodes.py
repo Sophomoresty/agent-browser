@@ -1,4 +1,5 @@
 """Unix sysexits-style exit codes for agent-friendly error classification."""
+
 from __future__ import annotations
 
 EX_OK = 0

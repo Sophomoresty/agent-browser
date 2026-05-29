@@ -4,9 +4,8 @@ These avoid a live browser by stubbing the accel client; they verify the
 daemon path normalizes to the legacy {ok, response:{result}} shape and that
 fallback to node happens cleanly when the daemon is unavailable or errors.
 """
-from __future__ import annotations
 
-import os
+from __future__ import annotations
 
 import pytest
 

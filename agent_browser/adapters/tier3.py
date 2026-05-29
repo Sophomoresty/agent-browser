@@ -1,4 +1,5 @@
 """Tier 3 adapters — require jsh for signature/crypto operations."""
+
 from __future__ import annotations
 
 from agent_browser.adapters.base import ActionDef, AdapterBase, AdapterResult, AuthMode
@@ -15,7 +16,11 @@ class DouyinApiAdapter(AdapterBase):
     @property
     def actions(self) -> dict[str, ActionDef]:
         return {
-            "signed_request": ActionDef(name="signed_request", description="Make signed API request with X-Bogus", params={"api_path": "API path", "params": "query params JSON"}),
+            "signed_request": ActionDef(
+                name="signed_request",
+                description="Make signed API request with X-Bogus",
+                params={"api_path": "API path", "params": "query params JSON"},
+            ),
         }
 
     def execute(self, action: str, url: str, **kwargs) -> AdapterResult:
@@ -45,7 +50,11 @@ class BilibiliWbiAdapter(AdapterBase):
     @property
     def actions(self) -> dict[str, ActionDef]:
         return {
-            "signed_request": ActionDef(name="signed_request", description="Make WBI-signed API request", params={"api_url": "full API URL with params"}),
+            "signed_request": ActionDef(
+                name="signed_request",
+                description="Make WBI-signed API request",
+                params={"api_url": "full API URL with params"},
+            ),
         }
 
     def execute(self, action: str, url: str, **kwargs) -> AdapterResult:
@@ -72,7 +81,9 @@ class XiaohongshuXsAdapter(AdapterBase):
     @property
     def actions(self) -> dict[str, ActionDef]:
         return {
-            "signed_request": ActionDef(name="signed_request", description="Make X-s signed API request", params={"api_url": "API URL"}),
+            "signed_request": ActionDef(
+                name="signed_request", description="Make X-s signed API request", params={"api_url": "API URL"}
+            ),
         }
 
     def execute(self, action: str, url: str, **kwargs) -> AdapterResult:
@@ -99,7 +110,9 @@ class WeiboSignedAdapter(AdapterBase):
     @property
     def actions(self) -> dict[str, ActionDef]:
         return {
-            "signed_request": ActionDef(name="signed_request", description="Make signed Weibo API request", params={"api_url": "API URL"}),
+            "signed_request": ActionDef(
+                name="signed_request", description="Make signed Weibo API request", params={"api_url": "API URL"}
+            ),
         }
 
     def execute(self, action: str, url: str, **kwargs) -> AdapterResult:
@@ -127,7 +140,9 @@ class ZhihuZseAdapter(AdapterBase):
     @property
     def actions(self) -> dict[str, ActionDef]:
         return {
-            "signed_request": ActionDef(name="signed_request", description="Make x-zse-96 signed request", params={"api_url": "API URL"}),
+            "signed_request": ActionDef(
+                name="signed_request", description="Make x-zse-96 signed request", params={"api_url": "API URL"}
+            ),
         }
 
     def execute(self, action: str, url: str, **kwargs) -> AdapterResult:

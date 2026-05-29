@@ -62,7 +62,6 @@ def test_usage_audit_non_strict_reports_but_does_not_fail(capsys, tmp_path):
     assert payload["data"]["findings"]
 
 
-
 def test_usage_audit_does_not_treat_artifact_path_as_download_task(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
@@ -74,7 +73,6 @@ def test_usage_audit_does_not_treat_artifact_path_as_download_task(capsys, tmp_p
     assert code == 0
     assert payload["ok"] is True
     assert payload["data"]["blockingFindings"] == []
-
 
 
 def test_usage_audit_strict_fails_missing_explicit_session(capsys, tmp_path):
@@ -127,8 +125,6 @@ def test_usage_audit_accepts_jshook_handoff_word(capsys, tmp_path):
     assert payload["data"]["blockingFindings"] == []
 
 
-
-
 def test_usage_audit_blocks_download_intent_without_task_download(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
@@ -173,8 +169,6 @@ def test_usage_audit_blocks_reverse_page_fetch_without_jsh(capsys, tmp_path):
     assert "reverse_like_page_fetch_without_jsh" in codes
 
 
-
-
 def test_usage_audit_blocks_repeated_observe_only_without_high_level(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
@@ -189,7 +183,9 @@ def test_usage_audit_blocks_repeated_observe_only_without_high_level(capsys, tmp
 
 def test_audit_fails_when_usage_session_has_p3(monkeypatch, capsys, tmp_path):
     session = tmp_path / "bad.jsonl"
-    session.write_text("agent-browser-cli observe --compact\nagent-browser-cli page-fetch /x --compact\n", encoding="utf-8")
+    session.write_text(
+        "agent-browser-cli observe --compact\nagent-browser-cli page-fetch /x --compact\n", encoding="utf-8"
+    )
 
     monkeypatch.setattr(schema.bridge, "_windows_extension_dir", lambda: {"ok": True})
     monkeypatch.setattr(schema.cdp, "version", lambda port: None)

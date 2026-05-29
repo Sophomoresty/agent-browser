@@ -22,7 +22,12 @@ def _run_json(command: list[str], *, timeout: float = 8.0) -> dict[str, Any]:
         except Exception:
             parsed = None
         summary = parsed.get("summary") if isinstance(parsed, dict) else None
-        return {"ok": proc.returncode == 0, "returncode": proc.returncode, "summary": summary, "schema": parsed.get("schema") if isinstance(parsed, dict) else None}
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "summary": summary,
+            "schema": parsed.get("schema") if isinstance(parsed, dict) else None,
+        }
     except FileNotFoundError:
         return {"ok": False, "error": "command_not_found", "command": command[0]}
     except Exception as exc:
@@ -61,7 +66,20 @@ def _camofox_status() -> dict[str, Any]:
 def cmd_engine(args: argparse.Namespace) -> int:
     action = getattr(args, "engine_command", "doctor")
     if action != "doctor":
-        return emit(make(False, "engine", f"unsupported engine action: {action}", failure={"error_class": "invalid_args", "symptoms": [action], "recovery": {"command": "agent-browser-cli engine doctor --compact"}}), compact=args.compact, exit_code=2)
+        return emit(
+            make(
+                False,
+                "engine",
+                f"unsupported engine action: {action}",
+                failure={
+                    "error_class": "invalid_args",
+                    "symptoms": [action],
+                    "recovery": {"command": "agent-browser-cli engine doctor --compact"},
+                },
+            ),
+            compact=args.compact,
+            exit_code=2,
+        )
     port = getattr(args, "port", BRIDGE_PORT)
     devtools = cdp.version(port)
     chrome_state = _run_json(["agent-browser-cli", "chrome-state", "--compact"], timeout=12)
@@ -109,5 +127,17 @@ def cmd_engine(args: argparse.Namespace) -> int:
     if not readability.get("exists"):
         symptoms.append("Readability.js package data missing")
         recovery = "reinstall agent-browser-cli package from source and verify pyproject package-data"
-    failure = None if ok else {"error_class": "engine_doctor_failed", "symptoms": symptoms, "recovery": {"command": recovery}}
-    return emit(make(ok, "engine.doctor", "engine doctor completed" if ok else "engine doctor found gaps", data=data, next_command=None if ok else recovery, failure=failure), compact=args.compact)
+    failure = (
+        None if ok else {"error_class": "engine_doctor_failed", "symptoms": symptoms, "recovery": {"command": recovery}}
+    )
+    return emit(
+        make(
+            ok,
+            "engine.doctor",
+            "engine doctor completed" if ok else "engine doctor found gaps",
+            data=data,
+            next_command=None if ok else recovery,
+            failure=failure,
+        ),
+        compact=args.compact,
+    )

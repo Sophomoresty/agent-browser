@@ -1,4 +1,5 @@
 """GitHub adapter — extract repository metadata."""
+
 from __future__ import annotations
 
 from urllib.parse import urlparse
@@ -30,15 +31,18 @@ class GithubAdapter(AdapterBase):
             return AdapterResult(ok=False, error="cannot parse owner/repo from URL")
         try:
             data = self._http_json(f"https://api.github.com/repos/{owner}/{repo}")
-            return AdapterResult(ok=True, data={
-                "owner": owner,
-                "repo": repo,
-                "description": data.get("description", ""),
-                "stars": data.get("stargazers_count", 0),
-                "forks": data.get("forks_count", 0),
-                "language": data.get("language", ""),
-                "topics": data.get("topics", []),
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "owner": owner,
+                    "repo": repo,
+                    "description": data.get("description", ""),
+                    "stars": data.get("stargazers_count", 0),
+                    "forks": data.get("forks_count", 0),
+                    "language": data.get("language", ""),
+                    "topics": data.get("topics", []),
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

@@ -1,4 +1,5 @@
 """Batch execution: run multiple commands with conditional logic, parallel fork, and variable passing."""
+
 from __future__ import annotations
 
 import argparse
@@ -20,7 +21,9 @@ def cmd_batch(args: argparse.Namespace) -> int:
         try:
             commands = json.loads(commands_json)
         except json.JSONDecodeError as exc:
-            return emit(make(False, "batch", f"invalid JSON: {exc}", data={"input": commands_json[:500]}), compact=args.compact)
+            return emit(
+                make(False, "batch", f"invalid JSON: {exc}", data={"input": commands_json[:500]}), compact=args.compact
+            )
     else:
         stdin_data = sys.stdin.read()
         if stdin_data.strip():
@@ -30,7 +33,10 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 return emit(make(False, "batch", f"invalid stdin JSON: {exc}"), compact=args.compact)
 
     if not isinstance(commands, list) or not commands:
-        return emit(make(False, "batch", "commands must be a non-empty JSON array", data={"type": type(commands).__name__}), compact=args.compact)
+        return emit(
+            make(False, "batch", "commands must be a non-empty JSON array", data={"type": type(commands).__name__}),
+            compact=args.compact,
+        )
 
     from agent_browser.cli import NEW_COMMANDS
 
@@ -54,7 +60,9 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 results.append({"index": i, "ok": True, "skipped": True, "reason": "if_prev_ok=true but prev failed"})
                 continue
             if not if_prev_ok and prev_ok:
-                results.append({"index": i, "ok": True, "skipped": True, "reason": "if_prev_ok=false but prev succeeded"})
+                results.append(
+                    {"index": i, "ok": True, "skipped": True, "reason": "if_prev_ok=false but prev succeeded"}
+                )
                 continue
 
         if_var = cmd_spec.get("if_var")
@@ -64,13 +72,22 @@ def cmd_batch(args: argparse.Namespace) -> int:
             var_val = if_var.get("value")
             actual = variables.get(var_name)
             if not _check_condition(actual, var_op, var_val):
-                results.append({"index": i, "ok": True, "skipped": True, "reason": f"if_var {var_name} {var_op} {var_val} not met"})
+                results.append(
+                    {"index": i, "ok": True, "skipped": True, "reason": f"if_var {var_name} {var_op} {var_val} not met"}
+                )
                 continue
 
         parallel_cmds = cmd_spec.get("parallel")
         if parallel_cmds and isinstance(parallel_cmds, list):
             parallel_results = _run_parallel(parallel_cmds, NEW_COMMANDS, variables, args)
-            results.append({"index": i, "ok": all(r.get("ok") for r in parallel_results), "parallel": True, "results": parallel_results})
+            results.append(
+                {
+                    "index": i,
+                    "ok": all(r.get("ok") for r in parallel_results),
+                    "parallel": True,
+                    "results": parallel_results,
+                }
+            )
             if not results[-1]["ok"] and stop_on_error:
                 failed = True
                 break
@@ -112,10 +129,20 @@ def cmd_batch(args: argparse.Namespace) -> int:
         "variables": {k: str(v)[:200] for k, v in variables.items()} if variables else None,
         "results": results,
     }
-    return emit(make(all_ok, "batch", f"batch {'completed' if all_ok else 'failed'}: {data['passed']}/{data['total']} passed", data=data), compact=args.compact)
+    return emit(
+        make(
+            all_ok,
+            "batch",
+            f"batch {'completed' if all_ok else 'failed'}: {data['passed']}/{data['total']} passed",
+            data=data,
+        ),
+        compact=args.compact,
+    )
 
 
-def _execute_single(index: int, cmd_name: str, cmd_args: Any, new_commands: set, args: argparse.Namespace) -> dict[str, Any]:
+def _execute_single(
+    index: int, cmd_name: str, cmd_args: Any, new_commands: set, args: argparse.Namespace
+) -> dict[str, Any]:
     from agent_browser.cli import build_parser
 
     argv = [cmd_name]
@@ -138,6 +165,7 @@ def _execute_single(index: int, cmd_name: str, cmd_args: Any, new_commands: set,
 
         import io
         from contextlib import redirect_stdout
+
         buf = io.StringIO()
         with redirect_stdout(buf):
             ret = int(parsed.func(parsed) or 0)

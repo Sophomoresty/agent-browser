@@ -1,4 +1,5 @@
 """Screenshot command with ref annotation overlay."""
+
 from __future__ import annotations
 
 import argparse
@@ -39,6 +40,7 @@ def _annotate_image(png_bytes: bytes, positions: list[dict[str, Any]]) -> bytes:
         import io
 
         from PIL import Image, ImageDraw, ImageFont
+
         img = Image.open(io.BytesIO(png_bytes))
         draw = ImageDraw.Draw(img, "RGBA")
         try:
@@ -47,10 +49,10 @@ def _annotate_image(png_bytes: bytes, positions: list[dict[str, Any]]) -> bytes:
             font = ImageFont.load_default()
 
         colors = [
-            (255, 59, 48, 200),   # red
-            (0, 122, 255, 200),   # blue
-            (52, 199, 89, 200),   # green
-            (255, 149, 0, 200),   # orange
+            (255, 59, 48, 200),  # red
+            (0, 122, 255, 200),  # blue
+            (52, 199, 89, 200),  # green
+            (255, 149, 0, 200),  # orange
             (175, 82, 222, 200),  # purple
         ]
 
@@ -86,7 +88,13 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         metrics = cdp.tab_cdp_call(port, tab["id"], "Page.getLayoutMetrics", {})
         content_size = (metrics.get("response", {}).get("result", {}) or {}).get("contentSize", {})
         if content_size:
-            params["clip"] = {"x": 0, "y": 0, "width": content_size.get("width", 1280), "height": content_size.get("height", 800), "scale": 1}
+            params["clip"] = {
+                "x": 0,
+                "y": 0,
+                "width": content_size.get("width", 1280),
+                "height": content_size.get("height", 800),
+                "scale": 1,
+            }
 
     result = cdp.tab_cdp_call(port, tab["id"], "Page.captureScreenshot", params)
     b64_data = (result.get("response", {}).get("result", {}) or {}).get("data", "")
@@ -116,4 +124,13 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         "full_page": getattr(args, "full_page", False),
         "url": tab.get("url"),
     }
-    return emit(make(True, "screenshot", "screenshot captured", data=data, artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}]), compact=args.compact)
+    return emit(
+        make(
+            True,
+            "screenshot",
+            "screenshot captured",
+            data=data,
+            artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}],
+        ),
+        compact=args.compact,
+    )

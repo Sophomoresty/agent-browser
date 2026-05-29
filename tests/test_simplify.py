@@ -1,6 +1,6 @@
 """Unit tests for simplify module — no Chrome needed."""
-import pytest
-from agent_browser.simplify import simplify_html, simplify_refs, estimate_token_reduction
+
+from agent_browser.simplify import estimate_token_reduction, simplify_html, simplify_refs
 
 
 class TestSimplifyHtml:

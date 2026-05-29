@@ -1,4 +1,5 @@
 """Hacker News adapter — extract story metadata via Firebase API."""
+
 from __future__ import annotations
 
 import re
@@ -35,15 +36,18 @@ class HackernewsAdapter(AdapterBase):
             data = self._http_json(api_url)
             if not data:
                 return AdapterResult(ok=False, error="item not found")
-            return AdapterResult(ok=True, data={
-                "id": data.get("id"),
-                "title": data.get("title", ""),
-                "score": data.get("score", 0),
-                "author": data.get("by", ""),
-                "comments": len(data.get("kids", [])),
-                "url": data.get("url", ""),
-                "type": data.get("type", ""),
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "id": data.get("id"),
+                    "title": data.get("title", ""),
+                    "score": data.get("score", 0),
+                    "author": data.get("by", ""),
+                    "comments": len(data.get("kids", [])),
+                    "url": data.get("url", ""),
+                    "type": data.get("type", ""),
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
@@ -52,7 +56,7 @@ class HackernewsAdapter(AdapterBase):
         qs = parse_qs(parsed.query)
         if "id" in qs:
             return qs["id"][0]
-        match = re.search(r'item\?id=(\d+)', url)
+        match = re.search(r"item\?id=(\d+)", url)
         return match.group(1) if match else None
 
     def health_check(self) -> bool:

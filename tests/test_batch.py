@@ -1,6 +1,6 @@
 """Unit tests for batch execution — no Chrome needed."""
-import pytest
-from agent_browser.commands.batch import _interpolate_vars, _check_condition
+
+from agent_browser.commands.batch import _check_condition, _interpolate_vars
 
 
 class TestInterpolateVars:

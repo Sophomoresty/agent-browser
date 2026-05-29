@@ -1,4 +1,5 @@
 """Network body capture — full response body storage and HAR export."""
+
 from __future__ import annotations
 
 import base64
@@ -10,10 +11,9 @@ from typing import Any
 
 from agent_browser.transport import ws_cdp_call
 
-_BODY_CACHE_DIR = Path(os.environ.get(
-    "AB_NETWORK_BODY_DIR",
-    os.path.expanduser("~/.local/share/agent-browser/network_bodies")
-))
+_BODY_CACHE_DIR = Path(
+    os.environ.get("AB_NETWORK_BODY_DIR", os.path.expanduser("~/.local/share/agent-browser/network_bodies"))
+)
 _MAX_BODY_MEMORY = 1024 * 1024  # 1MB — larger bodies go to disk
 
 
@@ -31,9 +31,11 @@ class NetworkBodyCapture:
             return self._bodies[request_id]
 
         result = ws_cdp_call(
-            self._target_id, "Network.getResponseBody",
+            self._target_id,
+            "Network.getResponseBody",
             {"requestId": request_id},
-            chrome_port=self._chrome_port, timeout=15.0
+            chrome_port=self._chrome_port,
+            timeout=15.0,
         )
         if not result.get("ok"):
             return {"ok": False, "error": result.get("error", "failed to get body")}

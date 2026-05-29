@@ -1,4 +1,5 @@
 """Douyin (抖音) adapter — video download with quality selection."""
+
 from __future__ import annotations
 
 import re
@@ -41,7 +42,7 @@ class DouyinAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _extract_video_id(self, url: str) -> str | None:
-        match = re.search(r'/video/(\d+)', url)
+        match = re.search(r"/video/(\d+)", url)
         return match.group(1) if match else None
 
     def _extract(self, url: str, video_id: str) -> AdapterResult:
@@ -50,16 +51,19 @@ class DouyinAdapter(AdapterBase):
             resp = self._http_get(api_url, headers={"Referer": "https://www.douyin.com/"})
             data = resp.json()
             detail = data.get("aweme_detail", {})
-            return AdapterResult(ok=True, data={
-                "title": detail.get("desc", ""),
-                "author": detail.get("author", {}).get("nickname", ""),
-                "author_id": detail.get("author", {}).get("unique_id", ""),
-                "likes": detail.get("statistics", {}).get("digg_count", 0),
-                "comments": detail.get("statistics", {}).get("comment_count", 0),
-                "shares": detail.get("statistics", {}).get("share_count", 0),
-                "duration_s": detail.get("video", {}).get("duration", 0) / 1000,
-                "video_id": video_id,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": detail.get("desc", ""),
+                    "author": detail.get("author", {}).get("nickname", ""),
+                    "author_id": detail.get("author", {}).get("unique_id", ""),
+                    "likes": detail.get("statistics", {}).get("digg_count", 0),
+                    "comments": detail.get("statistics", {}).get("comment_count", 0),
+                    "shares": detail.get("statistics", {}).get("share_count", 0),
+                    "duration_s": detail.get("video", {}).get("duration", 0) / 1000,
+                    "video_id": video_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
@@ -70,6 +74,7 @@ class DouyinAdapter(AdapterBase):
             data = resp.json()
         except Exception as exc:
             from agent_browser.exitcodes import EX_TEMPFAIL
+
             return AdapterResult(ok=False, error=f"API request failed: {exc}", exit_code=EX_TEMPFAIL)
 
         detail = data.get("aweme_detail", {})
@@ -86,10 +91,11 @@ class DouyinAdapter(AdapterBase):
 
         if not output:
             title = detail.get("desc", video_id)[:50].strip()
-            safe_title = re.sub(r'[<>:"/\\|?*]', '_', title)
+            safe_title = re.sub(r'[<>:"/\\|?*]', "_", title)
             output = f"{safe_title}_{video_id}.mp4"
 
         import httpx
+
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/148.0.0.0",
             "Referer": "https://www.douyin.com/",
@@ -102,6 +108,7 @@ class DouyinAdapter(AdapterBase):
                 with client.stream("GET", video_url, headers=headers) as resp:
                     resp.raise_for_status()
                     from agent_browser.media_common import ensure_output_dir
+
                     ensure_output_dir(output)
                     with open(output, "wb") as f:
                         for chunk in resp.iter_bytes(chunk_size=65536):
@@ -110,12 +117,17 @@ class DouyinAdapter(AdapterBase):
             return AdapterResult(ok=False, error=f"download failed: {exc}")
 
         import os
+
         size = os.path.getsize(output) if os.path.exists(output) else 0
-        return AdapterResult(ok=True, artifacts=[output], data={
-            "size_bytes": size,
-            "quality": quality,
-            "video_id": video_id,
-        })
+        return AdapterResult(
+            ok=True,
+            artifacts=[output],
+            data={
+                "size_bytes": size,
+                "quality": quality,
+                "video_id": video_id,
+            },
+        )
 
     def _select_quality_url(self, video: dict, quality: str) -> str | None:
         bit_rate = video.get("bit_rate", [])

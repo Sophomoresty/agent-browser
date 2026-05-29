@@ -15,9 +15,13 @@ from .config import BRIDGE_PORT, CDP_SESSION_PID_FILE, CDP_SESSION_PORT, CDP_SES
 from .reverse_context import update_browser_session
 
 
-def _http_json(port: int, path: str, *, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 4.0) -> dict[str, Any]:
+def _http_json(
+    port: int, path: str, *, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 4.0
+) -> dict[str, Any]:
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json"})
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json"}
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     parsed = json.loads(raw) if raw else {}
@@ -87,7 +91,9 @@ def _wait_status_down(port: int, *, previous_pid: int = 0, timeout: float = 2.0)
     return not status(port).get("ok")
 
 
-def ensure_session(*, port: int = CDP_SESSION_PORT, target_port: int = BRIDGE_PORT, force_restart: bool = False) -> dict[str, Any]:
+def ensure_session(
+    *, port: int = CDP_SESSION_PORT, target_port: int = BRIDGE_PORT, force_restart: bool = False
+) -> dict[str, Any]:
     current = status(port)
     current_target = int(current.get("targetPort") or current.get("target_port") or 0) if current.get("ok") else 0
     if current.get("ok") and not force_restart and current_target == int(target_port):
@@ -107,23 +113,51 @@ def ensure_session(*, port: int = CDP_SESSION_PORT, target_port: int = BRIDGE_PO
             pass
     if force_restart and not _wait_status_down(port, previous_pid=old_status_pid):
         still = status(port)
-        return {"ok": False, "error": "cdp_session_port_still_bound", "port": port, "targetPort": still.get("targetPort"), "pid": still.get("pid"), "expectedTargetPort": target_port}
+        return {
+            "ok": False,
+            "error": "cdp_session_port_still_bound",
+            "port": port,
+            "targetPort": still.get("targetPort"),
+            "pid": still.get("pid"),
+            "expectedTargetPort": target_port,
+        }
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     CDP_SESSION_SCRIPT.write_text(CDP_SESSION_NODE, encoding="utf-8")
     env = {**os.environ, "AGENT_BROWSER_CDP_SESSION_PORT": str(port), "AGENT_BROWSER_CDP_TARGET_PORT": str(target_port)}
-    proc = subprocess.Popen(["node", str(CDP_SESSION_SCRIPT)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+    proc = subprocess.Popen(
+        ["node", str(CDP_SESSION_SCRIPT)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )
     CDP_SESSION_PID_FILE.write_text(str(proc.pid), encoding="utf-8")
     deadline = time.time() + 5.0
     last: dict[str, Any] = {"ok": False}
     while time.time() < deadline:
         last = status(port)
-        if last.get("ok") and int(last.get("targetPort") or 0) == int(target_port) and int(last.get("pid") or proc.pid) == proc.pid:
+        if (
+            last.get("ok")
+            and int(last.get("targetPort") or 0) == int(target_port)
+            and int(last.get("pid") or proc.pid) == proc.pid
+        ):
             break
         if proc.poll() is not None:
-            last = {"ok": False, "error": "cdp_session_process_exited", "returncode": proc.returncode, "port": port, "expectedTargetPort": target_port}
+            last = {
+                "ok": False,
+                "error": "cdp_session_process_exited",
+                "returncode": proc.returncode,
+                "port": port,
+                "expectedTargetPort": target_port,
+            }
             break
         time.sleep(0.2)
-    ok = bool(last.get("ok")) and int(last.get("targetPort") or 0) == int(target_port) and int(last.get("pid") or proc.pid) == proc.pid
+    ok = (
+        bool(last.get("ok"))
+        and int(last.get("targetPort") or 0) == int(target_port)
+        and int(last.get("pid") or proc.pid) == proc.pid
+    )
     if not ok:
         last.setdefault("error", "cdp_session_start_verification_failed")
         last["expectedTargetPort"] = target_port
@@ -148,26 +182,51 @@ def stop_session(*, pid_file: Any = CDP_SESSION_PID_FILE) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
-def attach(target_id: str = "", *, domains: list[str] | None = None, filter_text: str = "", port: int = CDP_SESSION_PORT, target_port: int = BRIDGE_PORT) -> dict[str, Any]:
+def attach(
+    target_id: str = "",
+    *,
+    domains: list[str] | None = None,
+    filter_text: str = "",
+    port: int = CDP_SESSION_PORT,
+    target_port: int = BRIDGE_PORT,
+) -> dict[str, Any]:
     ensure_session(port=port, target_port=target_port)
-    return _http_json(port, "/attach", method="POST", payload={"targetId": target_id, "domains": domains or ["Network"], "filter": filter_text})
+    return _http_json(
+        port,
+        "/attach",
+        method="POST",
+        payload={"targetId": target_id, "domains": domains or ["Network"], "filter": filter_text},
+    )
 
 
 def detach(target_id: str, *, port: int = CDP_SESSION_PORT) -> dict[str, Any]:
     return _http_json(port, "/detach", method="POST", payload={"targetId": target_id})
 
 
-def events(*, target_id: str = "", since: int = 0, domain: str = "", limit: int = 200, port: int = CDP_SESSION_PORT) -> dict[str, Any]:
+def events(
+    *, target_id: str = "", since: int = 0, domain: str = "", limit: int = 200, port: int = CDP_SESSION_PORT
+) -> dict[str, Any]:
     query = urllib.parse.urlencode({"targetId": target_id, "since": since, "domain": domain, "limit": limit})
     return _http_json(port, f"/events?{query}")
 
 
-def command(target_id: str, method: str, params: dict[str, Any] | None = None, *, port: int = CDP_SESSION_PORT) -> dict[str, Any]:
-    return _http_json(port, "/command", method="POST", payload={"targetId": target_id, "method": method, "params": params or {}})
+def command(
+    target_id: str, method: str, params: dict[str, Any] | None = None, *, port: int = CDP_SESSION_PORT
+) -> dict[str, Any]:
+    return _http_json(
+        port, "/command", method="POST", payload={"targetId": target_id, "method": method, "params": params or {}}
+    )
 
 
-def intercept(target_id: str, *, enabled: bool, patterns: list[dict[str, Any]] | None = None, port: int = CDP_SESSION_PORT) -> dict[str, Any]:
-    return _http_json(port, "/intercept", method="POST", payload={"targetId": target_id, "enabled": enabled, "patterns": patterns or []})
+def intercept(
+    target_id: str, *, enabled: bool, patterns: list[dict[str, Any]] | None = None, port: int = CDP_SESSION_PORT
+) -> dict[str, Any]:
+    return _http_json(
+        port,
+        "/intercept",
+        method="POST",
+        payload={"targetId": target_id, "enabled": enabled, "patterns": patterns or []},
+    )
 
 
 def pending(*, target_id: str = "", port: int = CDP_SESSION_PORT) -> dict[str, Any]:

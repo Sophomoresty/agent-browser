@@ -1,4 +1,5 @@
 """Spotify adapter — track/playlist metadata extraction."""
+
 from __future__ import annotations
 
 import re
@@ -31,7 +32,7 @@ class SpotifyAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _parse_url(self, url: str) -> dict | None:
-        match = re.search(r'open\.spotify\.com/(track|album|playlist)/([A-Za-z0-9]+)', url)
+        match = re.search(r"open\.spotify\.com/(track|album|playlist)/([A-Za-z0-9]+)", url)
         if match:
             return {"type": match.group(1), "id": match.group(2)}
         return None
@@ -44,6 +45,7 @@ class SpotifyAdapter(AdapterBase):
             resp = self._http_get(embed_url, headers={"Referer": "https://open.spotify.com/"})
             html = resp.text
             import json
+
             match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html)
             if not match:
                 return AdapterResult(ok=False, error="cannot parse embed page")
@@ -51,21 +53,29 @@ class SpotifyAdapter(AdapterBase):
             props = data.get("props", {}).get("pageProps", {})
             state = props.get("state", {}).get("data", {}).get("entity", {})
             if res_type == "track":
-                return AdapterResult(ok=True, data={
-                    "name": state.get("name", ""),
-                    "artist": state.get("artists", [{}])[0].get("name", "") if state.get("artists") else "",
-                    "duration_ms": state.get("duration_ms", 0),
-                    "type": "track",
-                    "id": res_id,
-                })
+                return AdapterResult(
+                    ok=True,
+                    data={
+                        "name": state.get("name", ""),
+                        "artist": state.get("artists", [{}])[0].get("name", "") if state.get("artists") else "",
+                        "duration_ms": state.get("duration_ms", 0),
+                        "type": "track",
+                        "id": res_id,
+                    },
+                )
             else:
-                return AdapterResult(ok=True, data={
-                    "name": state.get("name", ""),
-                    "artist": state.get("artists", [{}])[0].get("name", "") if state.get("artists") else state.get("owner", {}).get("name", ""),
-                    "track_count": state.get("trackCount", 0),
-                    "type": res_type,
-                    "id": res_id,
-                })
+                return AdapterResult(
+                    ok=True,
+                    data={
+                        "name": state.get("name", ""),
+                        "artist": state.get("artists", [{}])[0].get("name", "")
+                        if state.get("artists")
+                        else state.get("owner", {}).get("name", ""),
+                        "track_count": state.get("trackCount", 0),
+                        "type": res_type,
+                        "id": res_id,
+                    },
+                )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

@@ -1,4 +1,5 @@
 """LinkedIn adapter — profile extraction (requires cookie)."""
+
 from __future__ import annotations
 
 import re
@@ -31,24 +32,30 @@ class LinkedinAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _extract_username(self, url: str) -> str | None:
-        match = re.search(r'/in/([^/?#]+)', url)
+        match = re.search(r"/in/([^/?#]+)", url)
         return match.group(1) if match else None
 
     def _extract(self, username: str, url: str) -> AdapterResult:
         api_url = f"https://www.linkedin.com/voyager/api/identity/profiles/{username}/profileView"
         try:
-            data = self._http_json(api_url, headers={
-                "Referer": "https://www.linkedin.com/",
-                "csrf-token": self.cookies.get("JSESSIONID", "").strip('"'),
-            })
+            data = self._http_json(
+                api_url,
+                headers={
+                    "Referer": "https://www.linkedin.com/",
+                    "csrf-token": self.cookies.get("JSESSIONID", "").strip('"'),
+                },
+            )
             profile = data.get("profile", {})
-            return AdapterResult(ok=True, data={
-                "name": f"{profile.get('firstName', '')} {profile.get('lastName', '')}".strip(),
-                "headline": profile.get("headline", ""),
-                "connections": profile.get("connectionCount", 0),
-                "location": profile.get("locationName", ""),
-                "username": username,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "name": f"{profile.get('firstName', '')} {profile.get('lastName', '')}".strip(),
+                    "headline": profile.get("headline", ""),
+                    "connections": profile.get("connectionCount", 0),
+                    "location": profile.get("locationName", ""),
+                    "username": username,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

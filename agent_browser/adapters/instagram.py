@@ -1,4 +1,5 @@
 """Instagram adapter — post extraction & media download."""
+
 from __future__ import annotations
 
 import os
@@ -40,37 +41,46 @@ class InstagramAdapter(AdapterBase):
         return AdapterResult(ok=False, error=f"unknown action: {action}")
 
     def _extract_shortcode(self, url: str) -> str | None:
-        match = re.search(r'/(p|reel|reels)/([A-Za-z0-9_-]+)', url)
+        match = re.search(r"/(p|reel|reels)/([A-Za-z0-9_-]+)", url)
         return match.group(2) if match else None
 
     def _extract(self, shortcode: str) -> AdapterResult:
         api_url = f"https://www.instagram.com/api/v1/media/by/shortcode/{shortcode}/"
         try:
-            data = self._http_json(api_url, headers={
-                "Referer": "https://www.instagram.com/",
-                "X-IG-App-ID": "936619743392459",
-            })
+            data = self._http_json(
+                api_url,
+                headers={
+                    "Referer": "https://www.instagram.com/",
+                    "X-IG-App-ID": "936619743392459",
+                },
+            )
             items = data.get("items", [data]) if "items" in data else [data]
             item = items[0] if items else {}
             caption = item.get("caption", {}) or {}
             user = item.get("user", {})
-            return AdapterResult(ok=True, data={
-                "caption": caption.get("text", ""),
-                "author": user.get("username", ""),
-                "likes": item.get("like_count", 0),
-                "comments": item.get("comment_count", 0),
-                "shortcode": shortcode,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "caption": caption.get("text", ""),
+                    "author": user.get("username", ""),
+                    "likes": item.get("like_count", 0),
+                    "comments": item.get("comment_count", 0),
+                    "shortcode": shortcode,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
     def _download(self, shortcode: str, output_dir: str) -> AdapterResult:
         api_url = f"https://www.instagram.com/api/v1/media/by/shortcode/{shortcode}/"
         try:
-            data = self._http_json(api_url, headers={
-                "Referer": "https://www.instagram.com/",
-                "X-IG-App-ID": "936619743392459",
-            })
+            data = self._http_json(
+                api_url,
+                headers={
+                    "Referer": "https://www.instagram.com/",
+                    "X-IG-App-ID": "936619743392459",
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=f"API failed: {exc}")
 
@@ -97,6 +107,7 @@ class InstagramAdapter(AdapterBase):
             return AdapterResult(ok=False, error="no media URLs found")
 
         import httpx
+
         os.makedirs(output_dir, exist_ok=True)
         artifacts = []
         headers = {
@@ -116,9 +127,14 @@ class InstagramAdapter(AdapterBase):
         except Exception as exc:
             return AdapterResult(ok=False, error=f"download failed: {exc}")
 
-        return AdapterResult(ok=True, artifacts=artifacts, data={
-            "count": len(artifacts), "shortcode": shortcode,
-        })
+        return AdapterResult(
+            ok=True,
+            artifacts=artifacts,
+            data={
+                "count": len(artifacts),
+                "shortcode": shortcode,
+            },
+        )
 
     def health_check(self) -> bool:
         try:

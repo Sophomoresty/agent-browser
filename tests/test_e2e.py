@@ -4,12 +4,12 @@ These tests require a running Chrome instance (bridge-up).
 Run with: pytest tests/test_e2e.py -v --timeout=60
 Skip if no Chrome: pytest tests/test_e2e.py -v -k "not e2e"
 """
+
 from __future__ import annotations
 
 import json
 import os
 import subprocess
-import time
 
 import pytest
 
@@ -37,13 +37,11 @@ def chrome_available() -> bool:
     return result.get("ok", False)
 
 
-skip_no_chrome = pytest.mark.skipif(
-    not chrome_available(),
-    reason="Chrome bridge not running (run: ab bridge-up)"
-)
+skip_no_chrome = pytest.mark.skipif(not chrome_available(), reason="Chrome bridge not running (run: ab bridge-up)")
 
 
 # === Scenario 1: CLI basics ===
+
 
 class TestCliBasics:
     def test_schema(self):
@@ -59,14 +57,12 @@ class TestCliBasics:
         assert r.returncode != 0
 
     def test_jq_filter(self):
-        r = subprocess.run(
-            [AB, "--jq", ".ok", "schema"],
-            capture_output=True, text=True, timeout=10
-        )
+        r = subprocess.run([AB, "--jq", ".ok", "schema"], capture_output=True, text=True, timeout=10)
         assert "true" in r.stdout.strip()
 
 
 # === Scenario 2: Adapter system ===
+
 
 class TestAdapters:
     def test_adapter_list(self):
@@ -86,9 +82,12 @@ class TestAdapters:
 
 # === Scenario 3: DOM simplify ===
 
+
 class TestDomSimplify:
     def test_simplify_via_accel(self):
-        html = "<html><head><style>x{}</style></head><body><h1>Title</h1><script>x()</script><p>Content</p></body></html>"
+        html = (
+            "<html><head><style>x{}</style></head><body><h1>Title</h1><script>x()</script><p>Content</p></body></html>"
+        )
         payload = json.dumps({"html": html, "mode": "simplified"})
         r = subprocess.run(["ab-accel", "dom-simplify"], input=payload, capture_output=True, text=True, timeout=10)
         data = json.loads(r.stdout)
@@ -100,35 +99,43 @@ class TestDomSimplify:
 
 # === Scenario 4: Batch execution ===
 
+
 class TestBatch:
     def test_batch_sequential(self):
-        commands = json.dumps([
-            {"cmd": "doctor"},
-            {"cmd": "doctor"},
-        ])
+        commands = json.dumps(
+            [
+                {"cmd": "doctor"},
+                {"cmd": "doctor"},
+            ]
+        )
         result = ab("batch", "--commands", commands)
         assert result.get("ok") is True
         assert result.get("data", {}).get("passed") == 2
 
     def test_batch_conditional_skip(self):
-        commands = json.dumps([
-            {"cmd": "doctor"},
-            {"cmd": "doctor", "if_prev_ok": True},
-        ])
+        commands = json.dumps(
+            [
+                {"cmd": "doctor"},
+                {"cmd": "doctor", "if_prev_ok": True},
+            ]
+        )
         result = ab("batch", "--commands", commands)
         assert result.get("ok") is True
         assert result.get("data", {}).get("passed") == 2
 
     def test_batch_variable_store(self):
-        commands = json.dumps([
-            {"cmd": "doctor", "store_as": "doc_result"},
-        ])
+        commands = json.dumps(
+            [
+                {"cmd": "doctor", "store_as": "doc_result"},
+            ]
+        )
         result = ab("batch", "--commands", commands)
         assert result.get("ok") is True
         assert result.get("data", {}).get("variables") is not None
 
 
 # === Scenario 5: Vault ===
+
 
 class TestVault:
     def test_vault_lifecycle(self):
@@ -142,6 +149,7 @@ class TestVault:
 
 # === Scenario 6: Exit codes ===
 
+
 class TestExitCodes:
     def test_success_exit_0(self):
         r = subprocess.run([AB, "schema", "--compact"], capture_output=True, text=True)
@@ -153,6 +161,7 @@ class TestExitCodes:
 
 
 # === Scenario 7-12: Chrome-dependent tests ===
+
 
 @skip_no_chrome
 class TestNavigation:
@@ -197,6 +206,7 @@ class TestNetwork:
 
 
 # === Scenario 13: ab-accel daemon ===
+
 
 class TestAccelDaemon:
     def test_accel_subprocess(self):

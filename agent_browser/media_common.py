@@ -1,4 +1,5 @@
 """Common media download utilities — shared by HLS and DASH engines."""
+
 from __future__ import annotations
 
 import os
@@ -39,6 +40,7 @@ def get_cookies_for_domain(domain: str, port: int = 19222) -> dict[str, str]:
     """Get cookies from browser for a domain via cookie-sync read."""
     try:
         from agent_browser.cookies import read_cookies_for_domain
+
         cookies = read_cookies_for_domain(domain, port)
         return {c["name"]: c["value"] for c in cookies if c.get("name")}
     except Exception:
@@ -69,10 +71,10 @@ def merge_segments(segment_paths: list[str], output_path: str) -> bool:
 def try_ffmpeg_remux(input_path: str, output_path: str) -> bool:
     """Try to remux .ts to .mp4 using ffmpeg if available."""
     import subprocess
+
     try:
         result = subprocess.run(
-            ["ffmpeg", "-y", "-i", input_path, "-c", "copy", output_path],
-            capture_output=True, timeout=120
+            ["ffmpeg", "-y", "-i", input_path, "-c", "copy", output_path], capture_output=True, timeout=120
         )
         return result.returncode == 0 and os.path.exists(output_path)
     except (FileNotFoundError, subprocess.TimeoutExpired):

@@ -1,4 +1,5 @@
 """Zhihu (知乎) adapter — answer/article extraction via API."""
+
 from __future__ import annotations
 
 import re
@@ -38,11 +39,11 @@ class ZhihuAdapter(AdapterBase):
         return AdapterResult(ok=False, error="cannot extract answer or article ID from URL")
 
     def _extract_answer_id(self, url: str) -> str | None:
-        match = re.search(r'/answer/(\d+)', url)
+        match = re.search(r"/answer/(\d+)", url)
         return match.group(1) if match else None
 
     def _extract_article_id(self, url: str) -> str | None:
-        match = re.search(r'/p/(\d+)', url)
+        match = re.search(r"/p/(\d+)", url)
         return match.group(1) if match else None
 
     def _extract_answer(self, answer_id: str) -> AdapterResult:
@@ -52,16 +53,19 @@ class ZhihuAdapter(AdapterBase):
             data = self._http_json(api_url + params)
             content = data.get("content", "")
             # Strip HTML tags for preview
-            text = re.sub(r'<[^>]+>', '', content)
+            text = re.sub(r"<[^>]+>", "", content)
             preview = text[:500].strip()
             if len(text) > 500:
                 preview += "..."
-            return AdapterResult(ok=True, data={
-                "content_preview": preview,
-                "author": data.get("author", {}).get("name", ""),
-                "upvotes": data.get("voteup_count", 0),
-                "answer_id": answer_id,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "content_preview": preview,
+                    "author": data.get("author", {}).get("name", ""),
+                    "upvotes": data.get("voteup_count", 0),
+                    "answer_id": answer_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
@@ -70,17 +74,20 @@ class ZhihuAdapter(AdapterBase):
         try:
             data = self._http_json(api_url)
             content = data.get("content", "")
-            text = re.sub(r'<[^>]+>', '', content)
+            text = re.sub(r"<[^>]+>", "", content)
             preview = text[:500].strip()
             if len(text) > 500:
                 preview += "..."
-            return AdapterResult(ok=True, data={
-                "title": data.get("title", ""),
-                "content_preview": preview,
-                "author": data.get("author", {}).get("name", ""),
-                "upvotes": data.get("voteup_count", 0),
-                "article_id": article_id,
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": data.get("title", ""),
+                    "content_preview": preview,
+                    "author": data.get("author", {}).get("name", ""),
+                    "upvotes": data.get("voteup_count", 0),
+                    "article_id": article_id,
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 

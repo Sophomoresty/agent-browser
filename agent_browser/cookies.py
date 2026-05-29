@@ -29,7 +29,11 @@ def _fallback_cookie_paths(primary: Path, *, all_profiles: bool = False) -> list
     user_data = WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data"
     profiles = ["Profile 1", "Default"]
     if all_profiles and user_data.exists():
-        profiles.extend(p.name for p in sorted(user_data.iterdir()) if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile ")))
+        profiles.extend(
+            p.name
+            for p in sorted(user_data.iterdir())
+            if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile "))
+        )
     for profile in profiles:
         p = user_data / profile / "Network/Cookies"
         if p not in paths:
@@ -71,8 +75,14 @@ def get_chrome_master_key() -> bytes | None:
         if encrypted.startswith(b"DPAPI"):
             encrypted = encrypted[5:]
         b64 = base64.b64encode(encrypted).decode()
-        ps = "Add-Type -AssemblyName System.Security; " + f"$b=[Convert]::FromBase64String('{b64}'); " + "$p=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Convert]::ToBase64String($p)"
-        proc = subprocess.run(["win-tool", "pwsh", "--", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20)
+        ps = (
+            "Add-Type -AssemblyName System.Security; "
+            + f"$b=[Convert]::FromBase64String('{b64}'); "
+            + "$p=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Convert]::ToBase64String($p)"
+        )
+        proc = subprocess.run(
+            ["win-tool", "pwsh", "--", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20
+        )
         wrapper = json.loads(proc.stdout)
         if wrapper.get("ok") and wrapper.get("returncode") == 0:
             return base64.b64decode(wrapper.get("stdout", "").strip())
@@ -98,12 +108,33 @@ def decrypt_cookie_value(encrypted: bytes, fallback_value: bytes | str | None, m
     return None
 
 
-def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, include_values: bool = False, all_profiles: bool = False) -> dict[str, Any]:
+def read_user_cookie_rows(
+    domain: str | None = None, *, limit: int = 5000, include_values: bool = False, all_profiles: bool = False
+) -> dict[str, Any]:
     copied = _copy_readable(_fallback_cookie_paths(USER_CHROME_COOKIES, all_profiles=all_profiles))
     readable = [item for item in copied if item.get("ok") and item.get("tmp")]
     if not readable:
-        errors = [f"{item.get('path')}: {item.get('error') or 'missing'}" for item in copied if item.get("error") or not item.get("exists")]
-        return {"ok": False, "error": "cookie_db_unreadable", "path": str(USER_CHROME_COOKIES), "checked": [{"path": item.get("path"), "exists": item.get("exists"), "ok": item.get("ok"), "error": item.get("error")} for item in copied], "detail": "; ".join(errors[-5:]), "recovery": "Close user Chrome or set AGENT_BROWSER_USER_CHROME_PROFILE to an unlocked profile."}
+        errors = [
+            f"{item.get('path')}: {item.get('error') or 'missing'}"
+            for item in copied
+            if item.get("error") or not item.get("exists")
+        ]
+        return {
+            "ok": False,
+            "error": "cookie_db_unreadable",
+            "path": str(USER_CHROME_COOKIES),
+            "checked": [
+                {
+                    "path": item.get("path"),
+                    "exists": item.get("exists"),
+                    "ok": item.get("ok"),
+                    "error": item.get("error"),
+                }
+                for item in copied
+            ],
+            "detail": "; ".join(errors[-5:]),
+            "recovery": "Close user Chrome or set AGENT_BROWSER_USER_CHROME_PROFILE to an unlocked profile.",
+        }
     clause, params = _domain_clause(domain)
     rows: list[dict[str, Any]] = []
     master_key = get_chrome_master_key() if include_values else None
@@ -120,13 +151,30 @@ def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, inclu
             try:
                 con = sqlite3.connect(str(tmp_path))
                 try:
-                    cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value,value FROM cookies{clause} LIMIT ?", (*params, remaining))
+                    cur = con.execute(
+                        f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value,value FROM cookies{clause} LIMIT ?",
+                        (*params, remaining),
+                    )
                     raw_rows = cur.fetchall()
                 except sqlite3.OperationalError:
-                    cur = con.execute(f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies{clause} LIMIT ?", (*params, remaining))
+                    cur = con.execute(
+                        f"SELECT host_key,name,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies{clause} LIMIT ?",
+                        (*params, remaining),
+                    )
                     raw_rows = [(*r, b"") for r in cur.fetchall()]
                 for host, name, path, expires, secure, httponly, encrypted, value in raw_rows:
-                    item = {"host_key": host, "name": name, "path": path, "expires_utc": expires, "secure": bool(secure), "httpOnly": bool(httponly), "encrypted_len": len(encrypted or b""), "value_present": bool(value), "profile": profile, "source": str(source)}
+                    item = {
+                        "host_key": host,
+                        "name": name,
+                        "path": path,
+                        "expires_utc": expires,
+                        "secure": bool(secure),
+                        "httpOnly": bool(httponly),
+                        "encrypted_len": len(encrypted or b""),
+                        "value_present": bool(value),
+                        "profile": profile,
+                        "source": str(source),
+                    }
                     if include_values:
                         item["value"] = decrypt_cookie_value(encrypted or b"", value, master_key)
                         item["decrypted"] = item["value"] is not None
@@ -134,16 +182,38 @@ def read_user_cookie_rows(domain: str | None = None, *, limit: int = 5000, inclu
                     profile_count += 1
                     remaining -= 1
                 con.close()
-                profile_summaries.append({"profile": profile, "source": str(source), "count": profile_count, "readable": True})
+                profile_summaries.append(
+                    {"profile": profile, "source": str(source), "count": profile_count, "readable": True}
+                )
             except Exception as exc:
-                profile_summaries.append({"profile": profile, "source": str(source), "count": 0, "readable": False, "error": str(exc)})
+                profile_summaries.append(
+                    {"profile": profile, "source": str(source), "count": 0, "readable": False, "error": str(exc)}
+                )
     finally:
         for copied_item in readable:
             tmp = copied_item.get("tmp")
             if tmp:
                 Path(tmp).unlink(missing_ok=True)
-    primary_source = next((item["source"] for item in profile_summaries if item.get("count")), profile_summaries[0]["source"] if profile_summaries else str(USER_CHROME_COOKIES))
-    return {"ok": True, "domain": domain, "source": primary_source, "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": bool(master_key) if include_values else None, "profiles": profile_summaries, "checked": [{"path": item.get("path"), "exists": item.get("exists"), "ok": item.get("ok"), "error": item.get("error")} for item in copied], "allProfiles": all_profiles, "configuredProfile": USER_CHROME_PROFILE}
+    primary_source = next(
+        (item["source"] for item in profile_summaries if item.get("count")),
+        profile_summaries[0]["source"] if profile_summaries else str(USER_CHROME_COOKIES),
+    )
+    return {
+        "ok": True,
+        "domain": domain,
+        "source": primary_source,
+        "count": len(rows),
+        "cookies": rows,
+        "valuesIncluded": include_values,
+        "masterKeyAvailable": bool(master_key) if include_values else None,
+        "profiles": profile_summaries,
+        "checked": [
+            {"path": item.get("path"), "exists": item.get("exists"), "ok": item.get("ok"), "error": item.get("error")}
+            for item in copied
+        ],
+        "allProfiles": all_profiles,
+        "configuredProfile": USER_CHROME_PROFILE,
+    }
 
 
 def _chrome_expires_to_unix(value: int | float | None) -> float | None:
@@ -229,15 +299,30 @@ def _candidate_cookie_urls(domain: str | None, sessions: list[dict[str, Any]]) -
     return out
 
 
-def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 300, include_values: bool = True, max_attempts: int = 8) -> dict[str, Any]:
+def live_cookie_rows(
+    domain: str | None, *, port: int = LIVE_PORT, limit: int = 300, include_values: bool = True, max_attempts: int = 8
+) -> dict[str, Any]:
     sessions = live.live_sessions(port)
     if not sessions.get("ok"):
         return {"ok": False, "error": "live_bridge_unavailable", "details": sessions}
     session_list = [s for s in sessions.get("sessions", []) if isinstance(s, dict)]
     if not session_list:
-        return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": 0, "cookies": [], "valuesIncluded": include_values, "masterKeyAvailable": None, "attempts": [], "sessionCount": 0}
+        return {
+            "ok": True,
+            "domain": domain,
+            "source": f"live-extension:{port}",
+            "count": 0,
+            "cookies": [],
+            "valuesIncluded": include_values,
+            "masterKeyAvailable": None,
+            "attempts": [],
+            "sessionCount": 0,
+        }
     needle = _normalize_cookie_domain(domain)
-    executor = next((s for s in session_list if needle and _domain_related(_domain_from_url(str(s.get("url") or "")), needle)), session_list[0])
+    executor = next(
+        (s for s in session_list if needle and _domain_related(_domain_from_url(str(s.get("url") or "")), needle)),
+        session_list[0],
+    )
     executor_id = str(executor.get("id"))
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
@@ -246,7 +331,11 @@ def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 
         host = _domain_from_url(url)
         result = live.live_execute(port, {"cmd": "cookies", "url": url}, session_id=executor_id, timeout=10)
         data = (result.get("result") or {}).get("data") if result.get("ok") else None
-        attempt = {"url": url, "ok": bool(result.get("ok")) and isinstance(data, list), "count": len(data) if isinstance(data, list) else 0}
+        attempt = {
+            "url": url,
+            "ok": bool(result.get("ok")) and isinstance(data, list),
+            "count": len(data) if isinstance(data, list) else 0,
+        }
         if not attempt["ok"]:
             attempt["error"] = result.get("error") or result.get("result")
         attempts.append(attempt)
@@ -279,4 +368,14 @@ def live_cookie_rows(domain: str | None, *, port: int = LIVE_PORT, limit: int = 
                 break
         if len(rows) >= limit:
             break
-    return {"ok": True, "domain": domain, "source": f"live-extension:{port}", "count": len(rows), "cookies": rows, "valuesIncluded": include_values, "masterKeyAvailable": None, "attempts": attempts, "sessionCount": len(session_list)}
+    return {
+        "ok": True,
+        "domain": domain,
+        "source": f"live-extension:{port}",
+        "count": len(rows),
+        "cookies": rows,
+        "valuesIncluded": include_values,
+        "masterKeyAvailable": None,
+        "attempts": attempts,
+        "sessionCount": len(session_list),
+    }

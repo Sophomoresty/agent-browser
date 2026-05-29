@@ -1,26 +1,81 @@
 """DOM simplification — reduce page content to agent-friendly minimal structure."""
+
 from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
 
-_REMOVE_TAGS = frozenset([
-    "script", "style", "svg", "noscript", "iframe", "template",
-    "link", "meta", "head", "comment",
-])
+_REMOVE_TAGS = frozenset(
+    [
+        "script",
+        "style",
+        "svg",
+        "noscript",
+        "iframe",
+        "template",
+        "link",
+        "meta",
+        "head",
+        "comment",
+    ]
+)
 
-_SEMANTIC_TAGS = frozenset([
-    "h1", "h2", "h3", "h4", "h5", "h6", "p", "a", "button", "input",
-    "select", "textarea", "img", "table", "tr", "td", "th", "ul", "ol",
-    "li", "nav", "main", "article", "section", "form", "label", "video",
-    "audio", "source", "figcaption", "blockquote", "code", "pre",
-])
+_SEMANTIC_TAGS = frozenset(
+    [
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "a",
+        "button",
+        "input",
+        "select",
+        "textarea",
+        "img",
+        "table",
+        "tr",
+        "td",
+        "th",
+        "ul",
+        "ol",
+        "li",
+        "nav",
+        "main",
+        "article",
+        "section",
+        "form",
+        "label",
+        "video",
+        "audio",
+        "source",
+        "figcaption",
+        "blockquote",
+        "code",
+        "pre",
+    ]
+)
 
-_KEEP_ATTRS = frozenset([
-    "href", "src", "alt", "placeholder", "aria-label", "role",
-    "type", "name", "value", "action", "method", "title",
-    "data-e2e", "data-testid",
-])
+_KEEP_ATTRS = frozenset(
+    [
+        "href",
+        "src",
+        "alt",
+        "placeholder",
+        "aria-label",
+        "role",
+        "type",
+        "name",
+        "value",
+        "action",
+        "method",
+        "title",
+        "data-e2e",
+        "data-testid",
+    ]
+)
 
 
 class _SimplifyParser(HTMLParser):
@@ -75,7 +130,7 @@ class _SimplifyParser(HTMLParser):
             return
         text = data.strip()
         if text:
-            text = re.sub(r'\s+', ' ', text)
+            text = re.sub(r"\s+", " ", text)
             if len(text) > 200:
                 text = text[:200] + "..."
             self._output.append(text)
@@ -95,6 +150,7 @@ def simplify_html(html: str) -> str:
 
 def _try_accel(html: str) -> str | None:
     from agent_browser.accel_client import get_accel
+
     client = get_accel()
     if not client.is_available():
         return None

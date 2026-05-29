@@ -11,7 +11,20 @@ from urllib.parse import parse_qsl, urlparse
 
 from .config import REVERSE_CONTEXT_DIR
 
-SIGN_PARAM_NAMES = {"sign", "signature", "sig", "token", "w_rid", "wts", "nonce", "timestamp", "ts", "auth", "authorization", "access_key"}
+SIGN_PARAM_NAMES = {
+    "sign",
+    "signature",
+    "sig",
+    "token",
+    "w_rid",
+    "wts",
+    "nonce",
+    "timestamp",
+    "ts",
+    "auth",
+    "authorization",
+    "access_key",
+}
 
 
 def now_ts() -> float:
@@ -48,11 +61,20 @@ def empty_context(domain: str) -> dict[str, Any]:
         "phase": "discovered",
         "updated_at": now_ts(),
         "browser": {"cdp_session": {"ok": False}},
-        "network": {"monitoring": False, "captured_count": 0, "signed_count": 0, "signed_requests": [], "last_target_id": ""},
+        "network": {
+            "monitoring": False,
+            "captured_count": 0,
+            "signed_count": 0,
+            "signed_requests": [],
+            "last_target_id": "",
+        },
         "hooks": {"active": False, "event_count": 0, "events": [], "last_target_id": "", "session_id": ""},
         "correlations": {"verified": [], "uncorrelated_signed": []},
         "replay": {"attempts": 0, "verified": False, "last_attempt": None},
-        "diagnostics": {"next_action": "agent-browser-cli network start --compact", "blockers": ["network_not_started"]},
+        "diagnostics": {
+            "next_action": "agent-browser-cli network start --compact",
+            "blockers": ["network_not_started"],
+        },
     }
 
 
@@ -111,9 +133,9 @@ def summarize_request(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def compute_phase(ctx: dict[str, Any]) -> str:
-    if ((ctx.get("replay") or {}).get("verified")):
+    if (ctx.get("replay") or {}).get("verified"):
         return "replayed"
-    verified = ((ctx.get("correlations") or {}).get("verified") or [])
+    verified = (ctx.get("correlations") or {}).get("verified") or []
     if verified:
         return "verified"
     hooks = ctx.get("hooks") if isinstance(ctx.get("hooks"), dict) else {}
@@ -146,7 +168,16 @@ def diagnostics_for(ctx: dict[str, Any]) -> dict[str, Any]:
         next_action = "agent-browser-cli correlate --compact"
     else:
         next_action = "jsh cdp replay build <capture-dir> --compact"
-    return {"phase": compute_phase(ctx), "next_action": next_action, "blockers": blockers, "signals": {"signed_count": int(network.get("signed_count") or 0), "hook_event_count": int(hooks.get("event_count") or 0), "correlation_count": len(correlations.get("verified") or [])}}
+    return {
+        "phase": compute_phase(ctx),
+        "next_action": next_action,
+        "blockers": blockers,
+        "signals": {
+            "signed_count": int(network.get("signed_count") or 0),
+            "hook_event_count": int(hooks.get("event_count") or 0),
+            "correlation_count": len(correlations.get("verified") or []),
+        },
+    }
 
 
 def save_context(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -176,18 +207,42 @@ def locked_update(domain: str, mutator: Any) -> dict[str, Any]:
 
 def update_browser_session(*, ok: bool, session_port: int, target_port: int, pid: int | None = None) -> dict[str, Any]:
     def mutate(ctx: dict[str, Any]) -> dict[str, Any]:
-        ctx.setdefault("browser", {})["cdp_session"] = {"ok": bool(ok), "session_port": session_port, "target_port": target_port, "pid": pid}
+        ctx.setdefault("browser", {})["cdp_session"] = {
+            "ok": bool(ok),
+            "session_port": session_port,
+            "target_port": target_port,
+            "pid": pid,
+        }
         return ctx
+
     return locked_update("global", mutate)
 
 
-def update_network(domain: str, requests: list[dict[str, Any]], *, monitoring: bool = True, target_id: str = "", attached: bool = False, no_delta_reason: str = "") -> dict[str, Any]:
+def update_network(
+    domain: str,
+    requests: list[dict[str, Any]],
+    *,
+    monitoring: bool = True,
+    target_id: str = "",
+    attached: bool = False,
+    no_delta_reason: str = "",
+) -> dict[str, Any]:
     def mutate(ctx: dict[str, Any]) -> dict[str, Any]:
         network = ctx.setdefault("network", {})
         summarized = [summarize_request(item) for item in requests if isinstance(item, dict)]
         signed = [item for item in summarized if item.get("signed")]
         can_count = bool(summarized and attached)
-        network.update({"monitoring": bool(monitoring and attached), "attached": bool(attached), "captured_count": max(int(network.get("captured_count") or 0), len(summarized) if can_count else 0), "signed_count": max(int(network.get("signed_count") or 0), len(signed) if can_count else 0), "last_target_id": target_id or network.get("last_target_id") or "", "last_no_delta_reason": no_delta_reason or ("" if summarized else network.get("last_no_delta_reason", ""))})
+        network.update(
+            {
+                "monitoring": bool(monitoring and attached),
+                "attached": bool(attached),
+                "captured_count": max(int(network.get("captured_count") or 0), len(summarized) if can_count else 0),
+                "signed_count": max(int(network.get("signed_count") or 0), len(signed) if can_count else 0),
+                "last_target_id": target_id or network.get("last_target_id") or "",
+                "last_no_delta_reason": no_delta_reason
+                or ("" if summarized else network.get("last_no_delta_reason", "")),
+            }
+        )
         existing = network.get("signed_requests") if isinstance(network.get("signed_requests"), list) else []
         by_key = {str(item.get("id") or item.get("url")): item for item in existing if isinstance(item, dict)}
         if can_count:
@@ -195,23 +250,43 @@ def update_network(domain: str, requests: list[dict[str, Any]], *, monitoring: b
                 by_key[str(item.get("id") or item.get("url"))] = item
         network["signed_requests"] = list(by_key.values())[-80:]
         return ctx
+
     return locked_update(domain, mutate)
 
 
-def update_hooks(domain: str, *, target_id: str = "", session_id: str = "", events: list[dict[str, Any]] | None = None, active: bool = True) -> dict[str, Any]:
+def update_hooks(
+    domain: str,
+    *,
+    target_id: str = "",
+    session_id: str = "",
+    events: list[dict[str, Any]] | None = None,
+    active: bool = True,
+) -> dict[str, Any]:
     def mutate(ctx: dict[str, Any]) -> dict[str, Any]:
         hooks = ctx.setdefault("hooks", {})
         existing = hooks.get("events") if isinstance(hooks.get("events"), list) else []
         merged = [*existing, *(events or [])][-200:]
-        hooks.update({"active": bool(active), "event_count": max(int(hooks.get("event_count") or 0), len(merged)), "events": merged, "last_target_id": target_id or hooks.get("last_target_id") or "", "session_id": session_id or hooks.get("session_id") or ""})
+        hooks.update(
+            {
+                "active": bool(active),
+                "event_count": max(int(hooks.get("event_count") or 0), len(merged)),
+                "events": merged,
+                "last_target_id": target_id or hooks.get("last_target_id") or "",
+                "session_id": session_id or hooks.get("session_id") or "",
+            }
+        )
         return ctx
+
     return locked_update(domain, mutate)
 
 
-def update_correlations(domain: str, verified: list[dict[str, Any]], uncorrelated: list[dict[str, Any]]) -> dict[str, Any]:
+def update_correlations(
+    domain: str, verified: list[dict[str, Any]], uncorrelated: list[dict[str, Any]]
+) -> dict[str, Any]:
     def mutate(ctx: dict[str, Any]) -> dict[str, Any]:
         ctx["correlations"] = {"verified": verified, "uncorrelated_signed": uncorrelated}
         return ctx
+
     return locked_update(domain, mutate)
 
 
@@ -222,4 +297,5 @@ def update_replay(domain: str, *, verified: bool, attempt: dict[str, Any]) -> di
         replay["verified"] = bool(replay.get("verified") or verified)
         replay["last_attempt"] = attempt
         return ctx
+
     return locked_update(domain, mutate)

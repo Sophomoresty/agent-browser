@@ -6,6 +6,7 @@ Architecture (inspired by vercel-agent):
 - Daemon responds with JSON
 - Falls back to subprocess if daemon not running
 """
+
 from __future__ import annotations
 
 import json
@@ -16,10 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-_SOCKET_PATH = Path(os.environ.get(
-    "AB_ACCEL_SOCKET",
-    os.path.expanduser("~/.local/share/agent-browser/ab-accel.sock")
-))
+_SOCKET_PATH = Path(os.environ.get("AB_ACCEL_SOCKET", os.path.expanduser("~/.local/share/agent-browser/ab-accel.sock")))
 _DAEMON_TIMEOUT = 5.0
 
 
@@ -49,10 +47,13 @@ class AccelClient:
             env["AB_CHROME_PORT"] = chrome_port
         subprocess.Popen(
             ["ab-accel", "daemon"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
         )
         import time
+
         for _ in range(20):
             time.sleep(0.1)
             if self.daemon_alive():
@@ -69,17 +70,15 @@ class AccelClient:
         return self._call("json-extract", {"data": data, "path": path})
 
     def cdp_command(self, target_id: str, method: str, params: dict | None = None) -> dict[str, Any]:
-        result = self._call_daemon("cdp", {
-            "target_id": target_id, "method": method, "params": params or {}
-        })
+        result = self._call_daemon("cdp", {"target_id": target_id, "method": method, "params": params or {}})
         if result is not None:
             return result
         return {"ok": False, "error": "daemon not available for CDP"}
 
     def evaluate(self, target_id: str, expression: str, *, await_promise: bool = True) -> dict[str, Any]:
-        result = self._call_daemon("evaluate", {
-            "target_id": target_id, "expression": expression, "await_promise": await_promise
-        })
+        result = self._call_daemon(
+            "evaluate", {"target_id": target_id, "expression": expression, "await_promise": await_promise}
+        )
         if result is not None:
             return result
         return {"ok": False, "error": "daemon not available for evaluate"}
@@ -131,10 +130,7 @@ class AccelClient:
             return {"ok": False, "error": "ab-accel not in PATH"}
         try:
             input_data = json.dumps(payload)
-            result = subprocess.run(
-                ["ab-accel", command],
-                input=input_data, capture_output=True, text=True, timeout=15
-            )
+            result = subprocess.run(["ab-accel", command], input=input_data, capture_output=True, text=True, timeout=15)
             if result.returncode == 0:
                 return json.loads(result.stdout)
             return {"ok": False, "error": result.stderr.strip() or "ab-accel failed"}

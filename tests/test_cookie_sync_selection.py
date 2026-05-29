@@ -3,12 +3,20 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
-from agent_browser.cookies import _candidate_cookie_urls, live_cookie_rows
 from agent_browser.commands import tasks
+from agent_browser.cookies import _candidate_cookie_urls, live_cookie_rows
 
 
 def run_cookie_sync(capsys, **kwargs):
-    defaults = dict(domain="try-chatapi.com", limit=5000, execute=False, compact=True, source="auto", live_port=28765, all_profiles=True)
+    defaults = dict(
+        domain="try-chatapi.com",
+        limit=5000,
+        execute=False,
+        compact=True,
+        source="auto",
+        live_port=28765,
+        all_profiles=True,
+    )
     defaults.update(kwargs)
     code = tasks.cmd_cookie_sync(Namespace(**defaults))
     out = capsys.readouterr().out
@@ -35,7 +43,13 @@ def test_auto_cookie_sync_dry_run_prefers_sqlite_when_live_has_only_third_party_
             "source": "sqlite:Default",
             "count": 1,
             "cookies": [
-                {"host_key": ".pixel.try-chatapi.com", "name": "session", "path": "/", "encrypted_len": 64, "value_present": False},
+                {
+                    "host_key": ".pixel.try-chatapi.com",
+                    "name": "session",
+                    "path": "/",
+                    "encrypted_len": 64,
+                    "value_present": False,
+                },
             ],
         }
 
@@ -110,8 +124,13 @@ def test_cookie_sync_execute_stops_before_bridge_when_live_has_only_third_party_
     assert code == 1
     assert payload["ok"] is False
     assert payload["failure"]["error_class"] == "third_party_cookies_only"
-    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli cookie-sync --domain try-chatapi.com --all --source live --dry-run --compact"
-    assert payload["failure"]["recovery"]["sqlite_fallback_requires"] == ["fully exit user Chrome only if live extension cannot see the target site's auth cookies"]
+    assert (
+        payload["failure"]["recovery"]["command"]
+        == "agent-browser-cli cookie-sync --domain try-chatapi.com --all --source live --dry-run --compact"
+    )
+    assert payload["failure"]["recovery"]["sqlite_fallback_requires"] == [
+        "fully exit user Chrome only if live extension cannot see the target site's auth cookies"
+    ]
     assert payload["data"]["sourceMode"] == "live"
     assert payload["data"]["authCandidateCount"] == 0
 
@@ -148,7 +167,10 @@ def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkey
     assert payload["data"]["sourceMode"] == "live"
     assert payload["data"]["sqliteLocked"] is True
     assert payload["failure"]["error_class"] == "cookie_source_locked"
-    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli cookie-sync --domain try-chatapi.com --source live --dry-run --compact"
+    assert (
+        payload["failure"]["recovery"]["command"]
+        == "agent-browser-cli cookie-sync --domain try-chatapi.com --source live --dry-run --compact"
+    )
     assert "fully exit user Chrome" not in payload["failure"]["recovery"]["requires"][0]
     assert "fallback_command" in payload["failure"]["recovery"]
 
@@ -250,4 +272,6 @@ def test_explicit_live_execute_no_cookies_reports_diagnostic_not_sqlite(monkeypa
     assert payload["data"]["sourceMode"] == "live"
     assert payload["failure"]["error_class"] == "auth_state_missing"
     assert payload["failure"]["recovery"]["command"] == "agent-browser-cli live cookies --domain getoken.tech --compact"
-    assert payload["failure"]["symptoms"] == ["live extension found no cookies for requested domain; this is not a sqlite lock"]
+    assert payload["failure"]["symptoms"] == [
+        "live extension found no cookies for requested domain; this is not a sqlite lock"
+    ]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-CDP_SESSION_NODE = r'''
+CDP_SESSION_NODE = r"""
 const http = require('http');
 let WebSocketCtor = globalThis.WebSocket;
 if (!WebSocketCtor) {
@@ -225,4 +225,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(listenPort, '127.0.0.1');
-'''
+"""

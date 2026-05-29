@@ -1,4 +1,5 @@
 """Adapter base classes — defines the contract for site-specific adapters."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -61,12 +62,10 @@ class AdapterBase(ABC):
 
     @property
     @abstractmethod
-    def actions(self) -> dict[str, ActionDef]:
-        ...
+    def actions(self) -> dict[str, ActionDef]: ...
 
     @abstractmethod
-    def execute(self, action: str, url: str, **kwargs) -> AdapterResult:
-        ...
+    def execute(self, action: str, url: str, **kwargs) -> AdapterResult: ...
 
     def health_check(self) -> bool:
         return True
@@ -85,6 +84,7 @@ class AdapterBase(ABC):
 
     def _http_get(self, url: str, *, headers: dict | None = None, timeout: float = 15.0) -> Any:
         import httpx
+
         h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/148.0.0.0"}
         if self._cookies:
             h["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
@@ -105,6 +105,7 @@ class AdapterBase(ABC):
         import json
         import os
         import subprocess
+
         env = os.environ.copy()
         if params:
             env["JSH_PARAMS"] = json.dumps(params)
@@ -112,8 +113,7 @@ class AdapterBase(ABC):
             env["JSH_COOKIES"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
         try:
             result = subprocess.run(
-                ["jsh", "tool", tool_name, "--compact"],
-                capture_output=True, text=True, timeout=30, env=env
+                ["jsh", "tool", tool_name, "--compact"], capture_output=True, text=True, timeout=30, env=env
             )
             if result.returncode != 0:
                 return {"ok": False, "error": result.stderr.strip() or "jsh call failed"}

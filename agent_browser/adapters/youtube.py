@@ -1,4 +1,5 @@
 """YouTube adapter — video extract & download via yt-dlp bridge."""
+
 from __future__ import annotations
 
 import re
@@ -41,29 +42,35 @@ class YoutubeAdapter(AdapterBase):
     def _extract(self, url: str) -> AdapterResult:
         try:
             import json
+
             result = subprocess.run(
                 ["yt-dlp", "--dump-json", "--no-download", url],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
             if result.returncode != 0:
                 return AdapterResult(ok=False, error=result.stderr.strip() or "yt-dlp failed")
             data = json.loads(result.stdout)
-            return AdapterResult(ok=True, data={
-                "title": data.get("title", ""),
-                "author": data.get("uploader", ""),
-                "views": data.get("view_count", 0),
-                "likes": data.get("like_count", 0),
-                "description": data.get("description", "")[:500],
-                "duration_s": data.get("duration", 0),
-                "video_id": data.get("id", ""),
-            })
+            return AdapterResult(
+                ok=True,
+                data={
+                    "title": data.get("title", ""),
+                    "author": data.get("uploader", ""),
+                    "views": data.get("view_count", 0),
+                    "likes": data.get("like_count", 0),
+                    "description": data.get("description", "")[:500],
+                    "duration_s": data.get("duration", 0),
+                    "video_id": data.get("id", ""),
+                },
+            )
         except Exception as exc:
             return AdapterResult(ok=False, error=str(exc))
 
     def _download(self, url: str, quality: str, output: str | None) -> AdapterResult:
         cmd = ["yt-dlp"]
         if quality != "best":
-            height = re.search(r'(\d+)', quality)
+            height = re.search(r"(\d+)", quality)
             if height:
                 cmd += ["-f", f"bestvideo[height<={height.group(1)}]+bestaudio/best[height<={height.group(1)}]"]
         if output:

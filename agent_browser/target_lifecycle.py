@@ -141,13 +141,19 @@ def owned_view(port: int = BRIDGE_PORT) -> dict[str, Any]:
 def sync_owned_state(port: int = BRIDGE_PORT) -> list[str]:
     live = live_tab_ids(port)
     owned = [tid for tid in read_owned_tabs() if tid in live]
-    lease_owned = [str(item.get("targetId") or "") for item in read_leases().get("leases", []) if isinstance(item, dict) and item.get("targetId") in live]
+    lease_owned = [
+        str(item.get("targetId") or "")
+        for item in read_leases().get("leases", [])
+        if isinstance(item, dict) and item.get("targetId") in live
+    ]
     merged = list(dict.fromkeys([*owned, *lease_owned]))
     write_owned_tabs(merged)
     return merged
 
 
-def prune_owned_tabs(port: int = BRIDGE_PORT, *, max_owned: int = MAX_OWNED_TABS, reserve_slots: int = 0) -> dict[str, Any]:
+def prune_owned_tabs(
+    port: int = BRIDGE_PORT, *, max_owned: int = MAX_OWNED_TABS, reserve_slots: int = 0
+) -> dict[str, Any]:
     owned = sync_owned_state(port)
     protected = active_protected_target_ids()
     target_limit = max(int(max_owned) - max(int(reserve_slots), 0), 0)
@@ -161,7 +167,13 @@ def prune_owned_tabs(port: int = BRIDGE_PORT, *, max_owned: int = MAX_OWNED_TABS
             append_event("tab.close", {"targetId": tid, "reason": "owned_gc"})
     final_owned = [tid for tid in sync_owned_state(port) if tid not in closed]
     write_owned_tabs(final_owned)
-    return {"ownedBefore": len(owned), "ownedAfter": len(final_owned), "closed": closed, "protected": sorted(protected), "maxOwnedTabs": max_owned}
+    return {
+        "ownedBefore": len(owned),
+        "ownedAfter": len(final_owned),
+        "closed": closed,
+        "protected": sorted(protected),
+        "maxOwnedTabs": max_owned,
+    }
 
 
 def enforce_owned_limit(
@@ -181,7 +193,13 @@ def enforce_owned_limit(
             append_event("tab.close", {"targetId": tid, "reason": "owned_gc"})
     final_owned = [tid for tid in sync_owned_state(port) if tid not in set(closed)]
     write_owned_tabs(final_owned)
-    return {"ownedBefore": len(owned), "ownedAfter": len(final_owned), "closed": closed, "protected": sorted(protected), "maxOwnedTabs": max_owned}
+    return {
+        "ownedBefore": len(owned),
+        "ownedAfter": len(final_owned),
+        "closed": closed,
+        "protected": sorted(protected),
+        "maxOwnedTabs": max_owned,
+    }
 
 
 def register_target_lease(
@@ -211,7 +229,16 @@ def register_target_lease(
     upsert_lease(lease)
     if tid:
         add_owned_tabs([tid])
-    append_event("target.lease", {"targetId": tid, "leaseId": lease["leaseId"], "owner": lease["owner"], "purpose": lease["purpose"], "policy": policy})
+    append_event(
+        "target.lease",
+        {
+            "targetId": tid,
+            "leaseId": lease["leaseId"],
+            "owner": lease["owner"],
+            "purpose": lease["purpose"],
+            "policy": policy,
+        },
+    )
     return lease
 
 
@@ -246,21 +273,46 @@ def resolve_target(
     if tab is None:
         return {"ok": False, "error": "tab_no_match", "target": target, "openPolicy": open_policy}
     tid = tab_id(tab)
-    lease = register_target_lease(tab, owner=owner, purpose=purpose, policy=open_policy, ttl_sec=ttl_sec, protected=protected)
+    lease = register_target_lease(
+        tab, owner=owner, purpose=purpose, policy=open_policy, ttl_sec=ttl_sec, protected=protected
+    )
     post_gc = enforce_owned_limit(port, max_owned=MAX_OWNED_TABS, exclude={tid} if tid else set())
     if created:
         hide_result = bridge.hide_managed_chrome_if_needed()
-    return {"ok": True, "target": {k: tab.get(k) for k in ("id", "type", "title", "url")}, "targetId": tab_id(tab), "lease": lease, "created": created, "matched": matched, "tabGc": post_gc, "hideResult": locals().get("hide_result")}
+    return {
+        "ok": True,
+        "target": {k: tab.get(k) for k in ("id", "type", "title", "url")},
+        "targetId": tab_id(tab),
+        "lease": lease,
+        "created": created,
+        "matched": matched,
+        "tabGc": post_gc,
+        "hideResult": locals().get("hide_result"),
+    }
 
 
-def release_target(*, lease_id: str | None = None, target_id: str | None = None, close: bool = False, port: int = BRIDGE_PORT, owner: str | None = None, purpose: str | None = None) -> dict[str, Any]:
+def release_target(
+    *,
+    lease_id: str | None = None,
+    target_id: str | None = None,
+    close: bool = False,
+    port: int = BRIDGE_PORT,
+    owner: str | None = None,
+    purpose: str | None = None,
+) -> dict[str, Any]:
     if not lease_id and not target_id:
         return {"ok": False, "error": "invalid_args", "removed": [], "closed": [], "ownedCount": len(read_owned_tabs())}
     before_owned = [str(tid) for tid in read_owned_tabs() if str(tid)]
     matched_owned = bool(target_id and str(target_id) in before_owned)
     removed = remove_lease(lease_id=lease_id, target_id=target_id, owner=owner, purpose=purpose)
     if not removed and not matched_owned:
-        return {"ok": False, "error": "target_lease_not_found", "removed": [], "closed": [], "ownedCount": len(before_owned)}
+        return {
+            "ok": False,
+            "error": "target_lease_not_found",
+            "removed": [],
+            "closed": [],
+            "ownedCount": len(before_owned),
+        }
     close_ids = {str(item.get("targetId") or "") for item in removed if item.get("targetId")}
     if matched_owned and target_id:
         close_ids.add(str(target_id))
@@ -275,8 +327,20 @@ def release_target(*, lease_id: str | None = None, target_id: str | None = None,
             elif tid in live_before:
                 close_failed.append(tid)
     released_ids = (close_ids - set(close_failed)) | ({str(target_id)} if matched_owned and target_id else set())
-    remaining_leased = {str(item.get("targetId") or "") for item in read_leases().get("leases", []) if isinstance(item, dict)}
+    remaining_leased = {
+        str(item.get("targetId") or "") for item in read_leases().get("leases", []) if isinstance(item, dict)
+    }
     protected = active_protected_target_ids()
-    owned = [tid for tid in sync_owned_state(port) if not (tid in released_ids and tid not in remaining_leased and tid not in protected)]
+    owned = [
+        tid
+        for tid in sync_owned_state(port)
+        if not (tid in released_ids and tid not in remaining_leased and tid not in protected)
+    ]
     write_owned_tabs(owned)
-    return {"ok": not close_failed, "removed": removed, "closed": closed, "closeFailed": close_failed, "ownedCount": len(owned)}
+    return {
+        "ok": not close_failed,
+        "removed": removed,
+        "closed": closed,
+        "closeFailed": close_failed,
+        "ownedCount": len(owned),
+    }

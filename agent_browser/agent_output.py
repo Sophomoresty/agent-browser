@@ -1,4 +1,5 @@
 """Agent-friendly output formatting: minimal, high-density, low-token."""
+
 from __future__ import annotations
 
 import os
@@ -25,7 +26,7 @@ def format_refs(refs: list[dict[str, Any]], *, url: str = "", title: str = "") -
         r = ref.get("ref", "?")
         href = ref.get("href") or ""
         suffix = f" → {href}" if href and tag == "a" else ""
-        lines.append(f"{r} [{tag}] \"{text}\"{suffix}")
+        lines.append(f'{r} [{tag}] "{text}"{suffix}')
     if not refs:
         lines.append("(no interactive elements found)")
     return "\n".join(lines)

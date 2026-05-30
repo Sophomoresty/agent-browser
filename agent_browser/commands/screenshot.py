@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_browser import cdp
+from agent_browser.agent_output import emit_agent, emit_agent_error, is_agent_mode
 from agent_browser.commands.page import select_tab
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT
 from agent_browser.envelope import emit, make
@@ -80,12 +81,29 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     port = getattr(args, "port", BRIDGE_PORT)
     selected = select_tab(port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None))
     if not selected.get("ok"):
-        return emit(make(False, "screenshot", "tab not found", data=selected), compact=args.compact)
+        if is_agent_mode(args):
+            return emit_agent_error("no page to screenshot. Use: ab go <url>")
+        return emit(
+            make(
+                False,
+                "screenshot",
+                "tab not found",
+                data=selected,
+                failure={
+                    "error_class": "tab_not_found",
+                    "symptoms": ["no matching/open page tab"],
+                    "recovery": {"command": "agent-browser-cli go <url> --agent"},
+                },
+            ),
+            compact=args.compact,
+        )
     tab = selected["tab"]
 
     params: dict[str, Any] = {"format": "png"}
     if getattr(args, "full_page", False):
-        metrics = cdp.tab_cdp_call(port, tab["id"], "Page.getLayoutMetrics", {})
+        metrics = cdp.tab_cdp_call(
+            port, tab["id"], "Page.getLayoutMetrics", {}, timeout=float(getattr(args, "timeout", 15.0) or 15.0)
+        )
         content_size = (metrics.get("response", {}).get("result", {}) or {}).get("contentSize", {})
         if content_size:
             params["clip"] = {
@@ -96,10 +114,31 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                 "scale": 1,
             }
 
-    result = cdp.tab_cdp_call(port, tab["id"], "Page.captureScreenshot", params)
+    # Screenshots (esp. full-page) can take longer than the default CDP timeout;
+    # use the command's --timeout (default 15s) and retry once on a transient miss.
+    cap_timeout = float(getattr(args, "timeout", 15.0) or 15.0)
+    result = cdp.tab_cdp_call(port, tab["id"], "Page.captureScreenshot", params, timeout=cap_timeout)
     b64_data = (result.get("response", {}).get("result", {}) or {}).get("data", "")
     if not b64_data:
-        return emit(make(False, "screenshot", "capture failed", data={"raw": result}), compact=args.compact)
+        result = cdp.tab_cdp_call(port, tab["id"], "Page.captureScreenshot", params, timeout=cap_timeout)
+        b64_data = (result.get("response", {}).get("result", {}) or {}).get("data", "")
+    if not b64_data:
+        if is_agent_mode(args):
+            return emit_agent_error("screenshot capture failed (CDP timeout); retry, or try --no-annotate")
+        return emit(
+            make(
+                False,
+                "screenshot",
+                "capture failed",
+                data={"raw": result},
+                failure={
+                    "error_class": "capture_failed",
+                    "symptoms": ["Page.captureScreenshot returned no data"],
+                    "recovery": {"command": "agent-browser-cli screenshot --no-annotate -o <path>"},
+                },
+            ),
+            compact=args.compact,
+        )
 
     png_bytes = base64.b64decode(b64_data)
 
@@ -124,6 +163,11 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         "full_page": getattr(args, "full_page", False),
         "url": tab.get("url"),
     }
+    if selected.get("fellBackToSticky"):
+        data["note"] = f"requested target {selected.get('staleTargetId')} was gone; captured the current page instead"
+    if is_agent_mode(args):
+        note = f" ({data['note']})" if data.get("note") else ""
+        return emit_agent(f"saved {output_path} ({len(png_bytes)} bytes) url={tab.get('url')}{note}")
     return emit(
         make(
             True,

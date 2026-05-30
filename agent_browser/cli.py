@@ -466,6 +466,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", "-o", default=None)
     p.add_argument("--url", default=None)
     p.add_argument("--target-id", default=None)
+    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.add_argument("--timeout", type=float, default=15.0)
     p.set_defaults(func=cmd_screenshot)

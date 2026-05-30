@@ -37,7 +37,16 @@ def select_tab(
     tabs = cdp.tabs(port)
     if target_id:
         tab = next((t for t in tabs if t.get("id") == target_id), None)
-        return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
+        if tab:
+            return {"ok": bool(tab), "tab": tab, "error": None}
+        # Explicit target is stale (closed/navigated). Rather than dead-ending with
+        # "tab not found", fall back to the sticky/current page so the agent's flow
+        # (go -> screenshot) just works; flag the fallback so callers can surface it.
+        fallback = _sticky_or_first(tabs)
+        if fallback.get("ok"):
+            fallback["staleTargetId"] = target_id
+            fallback["fellBackToSticky"] = True
+        return fallback
     if url:
         resolved = resolve_target(
             target=url, port=port, open_policy="reuse-or-new", owner="agent-browser", purpose="page"
@@ -53,9 +62,14 @@ def select_tab(
             "matched": resolved.get("matched"),
             "created": resolved.get("created"),
         }
+    return _sticky_or_first(tabs)
+
+
+def _sticky_or_first(tabs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pick the sticky tab (last go/look/eval target) if it is still open, else the
+    first page tab. Shared by the no-target and stale-target paths so screenshot/
+    network/etc. operate on the page the agent is actually working with."""
     page_tabs = [t for t in tabs if t.get("type") == "page"]
-    # Prefer the sticky tab (last go/look/eval target) so screenshot/network/etc.
-    # operate on the same page the agent is working with, not an arbitrary first tab.
     try:
         from agent_browser.state import read_refs
 

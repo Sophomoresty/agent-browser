@@ -394,7 +394,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
     res = cdp.eval_tab(port, tab["id"], wrapped, timeout=timeout)
     if not res.get("ok"):
-        err = res.get("error") or "cdp eval failed"
+        # CDP-level error can live in response.error (daemon/node) or in res.error.
+        resp_err = (res.get("response") or {}).get("error") if isinstance(res.get("response"), dict) else None
+        if isinstance(resp_err, dict) and resp_err.get("message"):
+            err = _clarify_eval_error(str(resp_err["message"]))
+        else:
+            err = _clarify_eval_error(res.get("error") or "cdp eval failed")
         value = None
     else:
         rr = res.get("response", {}).get("result", {})
@@ -444,20 +449,75 @@ _STMT_START = (
 
 def _looks_like_statements(expr: str) -> bool:
     """Heuristic: does this JS need a function-body wrapper (its own return) rather
-    than expression auto-return? Conservative — a bare expression that merely
-    contains a semicolon inside a string is NOT misclassified."""
+    than expression auto-return?
+
+    Body mode only when the code STARTS with a statement keyword (const/let/return/
+    throw/if/for/...) or has a top-level statement separator (a `;` outside any
+    string/bracket with more code after it). A bare expression that merely CONTAINS
+    the words return/throw inside a string or call (e.g. `'please return'`,
+    `x.includes("return")`, `qs(".throwaway")`) is an expression, not a body — those
+    must NOT be misclassified (doing so silently dropped their value)."""
     s = expr.strip()
     if s.startswith(_STMT_START):
         return True
-    # `return`/`throw` as a standalone keyword only makes sense in a body
-    import re
+    return _has_top_level_semicolon(s)
 
-    return bool(re.search(r"(^|[^\w.])(return|throw)(\s|$)", s))
+
+def _has_top_level_semicolon(s: str) -> bool:
+    """True if there's a `;` at paren/bracket/brace depth 0, outside strings/regex,
+    with non-whitespace after it (i.e. multiple top-level statements)."""
+    depth = 0
+    i = 0
+    n = len(s)
+    quote = None  # active string delimiter: ' " `
+    while i < n:
+        c = s[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"`":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == ";" and depth == 0:
+            if s[i + 1 :].strip():
+                return True
+        i += 1
+    return False
 
 
 def _exc_text(exc: dict[str, Any]) -> str:
     detail = exc.get("exception") or {}
     return str(detail.get("description") or detail.get("className") or exc.get("text") or exc)[:500]
+
+
+def _clarify_eval_error(err: str) -> str:
+    """Surface the real CDP error instead of a generic 'cdp eval failed'. The node
+    path packs the CDP error as a JSON string; pull out its message and add a hint
+    for the common non-serializable-return case (Symbol/window/etc.)."""
+    msg = err
+    try:
+        inner = json.loads(err) if isinstance(err, str) and err.strip().startswith("{") else None
+        if isinstance(inner, dict):
+            msg = str(
+                inner.get("error", {}).get("message")
+                if isinstance(inner.get("error"), dict)
+                else inner.get("error") or err
+            )
+    except Exception:
+        msg = err
+    if "couldn't be returned by value" in msg or "could not be returned" in msg.lower():
+        return (
+            f"{msg} (value is not JSON-serializable; return a serializable projection, e.g. String(x) or {{...fields}})"
+        )
+    return msg
 
 
 def cmd_wait(args: argparse.Namespace) -> int:

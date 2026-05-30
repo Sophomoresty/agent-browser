@@ -337,15 +337,25 @@ def cmd_wait_page(args: argparse.Namespace) -> int:
             expr = f"Boolean(document.querySelector({json.dumps(value or '')}))"
         elif until == "text":
             expr = f"Boolean((document.body && document.body.innerText || '').includes({json.dumps(value or '')}))"
-        else:
-            time.sleep(1.0)
+        elif until in ("idle", "network-idle"):
+            # Real network-idle (shared with `ab wait idle`): wait for no in-flight
+            # fetch/XHR and a quiet resource-timing window, not a blind sleep.
+            from agent_browser.facade import _network_idle
+
+            deadline = time.time() + float(getattr(args, "timeout", 15.0) or 15.0)
+            ok = _network_idle(args.port, tab["id"], quiet_needed=0.6, deadline=deadline)
             return emit(
                 make(
-                    True,
+                    ok,
                     "wait-page",
-                    "wait satisfied: network-idle",
-                    data={"targetId": tab.get("id"), "until": until, "note": "compact idle wait"},
+                    "wait satisfied: network-idle" if ok else "wait timeout: network-idle",
+                    data={"targetId": tab.get("id"), "until": until},
                 ),
+                compact=args.compact,
+            )
+        else:
+            return emit(
+                make(False, "wait-page", f"unknown wait condition: {until}", data={"until": until}),
                 compact=args.compact,
             )
         r = cdp.eval_tab(args.port, tab["id"], expr, timeout=5)

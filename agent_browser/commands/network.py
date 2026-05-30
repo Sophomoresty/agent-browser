@@ -16,9 +16,20 @@ def _resolve_target(port: int, target_id: str | None) -> dict[str, Any] | None:
     tabs = cdp.tabs(port)
     if target_id:
         return next((t for t in tabs if t.get("id") == target_id), None)
-    return next(
-        (t for t in tabs if t.get("type") == "page" and not str(t.get("url") or "").startswith("devtools://")), None
-    )
+    page_tabs = [t for t in tabs if t.get("type") == "page" and not str(t.get("url") or "").startswith("devtools://")]
+    # Prefer the sticky tab (last go/look/eval target) so network attaches to the
+    # page the agent is working with, consistent with screenshot/look.
+    try:
+        from agent_browser.state import read_refs
+
+        sticky_id = read_refs().get("targetId")
+    except Exception:
+        sticky_id = None
+    if sticky_id:
+        sticky = next((t for t in page_tabs if t.get("id") == sticky_id), None)
+        if sticky:
+            return sticky
+    return page_tabs[0] if page_tabs else None
 
 
 def _session_target_url(port: int, target_id: str = "") -> str:

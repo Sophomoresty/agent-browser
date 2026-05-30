@@ -40,6 +40,22 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
     from agent_browser.cli import NEW_COMMANDS
 
+    # Top-level --parallel runs every command concurrently (vs the per-spec
+    # "parallel":[...] key which parallelizes one step's sub-commands).
+    if getattr(args, "parallel", False):
+        norm = [c if isinstance(c, dict) else {"cmd": c[0], "args": c[1:]} for c in commands]
+        par_results = _run_parallel(norm, NEW_COMMANDS, {}, args)
+        ok = all(r.get("ok") for r in par_results)
+        return emit(
+            make(
+                ok,
+                "batch",
+                f"parallel batch: {sum(1 for r in par_results if r.get('ok'))}/{len(par_results)} ok",
+                data={"parallel": True, "count": len(par_results), "results": par_results},
+            ),
+            compact=args.compact,
+        )
+
     results: list[dict[str, Any]] = []
     variables: dict[str, Any] = {}
     failed = False
@@ -147,7 +163,22 @@ def _execute_single(
 
     argv = [cmd_name]
     if isinstance(cmd_args, dict):
-        for k, v in cmd_args.items():
+        # Facade/positional commands take their main arg positionally, not as a flag.
+        # Map the conventional first positional from a dict key so the natural
+        # {"expression": "..."} / {"url": "..."} form works, not just list form.
+        positional_key = {
+            "eval": "expression",
+            "go": "url",
+            "fetch": "url",
+            "do": "ref",
+            "wait": "condition",
+            "hook": "pattern",
+            "look": None,
+        }.get(cmd_name)
+        remaining = dict(cmd_args)
+        if positional_key and positional_key in remaining:
+            argv.append(str(remaining.pop(positional_key)))
+        for k, v in remaining.items():
             key = f"--{k.replace('_', '-')}"
             if isinstance(v, bool):
                 if v:
@@ -158,16 +189,17 @@ def _execute_single(
     elif isinstance(cmd_args, list):
         argv.extend(str(a) for a in cmd_args)
 
+    import io
+    from contextlib import redirect_stdout
+
+    buf = io.StringIO()
     try:
-        parser = build_parser()
-        parsed = parser.parse_args(["--compact", *argv])
-        parsed.compact = True
-
-        import io
-        from contextlib import redirect_stdout
-
-        buf = io.StringIO()
+        # Redirect covers parse_args too: an argparse error otherwise writes its
+        # error envelope straight to the real stdout and corrupts the batch JSON.
         with redirect_stdout(buf):
+            parser = build_parser()
+            parsed = parser.parse_args(["--compact", *argv])
+            parsed.compact = True
             ret = int(parsed.func(parsed) or 0)
         output = buf.getvalue().strip()
 

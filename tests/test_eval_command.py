@@ -115,3 +115,50 @@ def test_cdp_failure_surfaces(monkeypatch, capsys):
 def test_empty_expression_rejected(capsys):
     facade.cmd_eval(_args("   "))
     assert "empty expression" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- return/throw heuristic (P1 regression)
+
+
+def test_expr_with_return_word_in_string_is_not_body():
+    # words "return"/"throw" inside strings/calls must NOT force body mode
+    assert facade._looks_like_statements('"please return this"') is False
+    assert facade._looks_like_statements('document.title.includes("return")') is False
+    assert facade._looks_like_statements('qs(".throwaway").length') is False
+    assert facade._looks_like_statements("(()=>{return 1})()") is False  # return is nested, not top-level
+
+
+def test_real_statement_bodies_detected():
+    assert facade._looks_like_statements("return 42") is True
+    assert facade._looks_like_statements("const x=1; return x") is True
+    assert facade._looks_like_statements("throw new Error('x')") is True
+    assert facade._looks_like_statements("let y=await f(); return y") is True
+
+
+def test_top_level_semicolon_detection():
+    assert facade._has_top_level_semicolon("a=1; b=2") is True
+    assert facade._has_top_level_semicolon('"a;b"') is False  # semicolon in string
+    assert facade._has_top_level_semicolon("f(a; b)") is False  # inside parens
+    assert facade._has_top_level_semicolon("x=1;") is False  # trailing only, nothing after
+
+
+def test_iife_with_return_returns_value(monkeypatch, capsys):
+    # the P1 case: IIFE containing return must run as expression and keep its value
+    monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"a": 1, "b": 2}))
+    facade.cmd_eval(_args("(()=>{return {a:1,b:2}})()"))
+    out = capsys.readouterr().out.strip()
+    assert '"a": 1' in out and "no return value" not in out
+
+
+def test_eval_error_clarifies_non_serializable(monkeypatch, capsys):
+    monkeypatch.setattr(
+        facade.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": False,
+            "response": {"error": {"code": -32000, "message": "Object couldn't be returned by value"}},
+        },
+    )
+    facade.cmd_eval(_args('Symbol("x")'))
+    out = capsys.readouterr().out.strip()
+    assert "couldn't be returned by value" in out and "serializable" in out

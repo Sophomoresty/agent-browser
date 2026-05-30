@@ -165,6 +165,43 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     }
     if selected.get("fellBackToSticky"):
         data["note"] = f"requested target {selected.get('staleTargetId')} was gone; captured the current page instead"
+
+    # --inline returns the PNG as a base64 data URI so an agent can view it in one
+    # step without a separate file read. Capped so a huge full-page shot doesn't
+    # blow up the context; suggests a re-run with a clip/non-full-page on overflow.
+    if getattr(args, "inline", False):
+        b64_out = base64.b64encode(png_bytes).decode("ascii")
+        max_b64 = int(getattr(args, "inline_max_bytes", 0) or 1_500_000)
+        if len(b64_out) > max_b64:
+            msg = f"saved {output_path} ({len(png_bytes)} bytes); too large to inline ({len(b64_out)}b64 > {max_b64}); read the file or use --no-annotate / a smaller viewport"
+            if is_agent_mode(args):
+                return emit_agent(msg)
+            data["inlineSkipped"] = True
+            return emit(
+                make(
+                    True,
+                    "screenshot",
+                    "screenshot captured (inline skipped: too large)",
+                    data=data,
+                    artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}],
+                ),
+                compact=args.compact,
+            )
+        data["dataUri"] = f"data:image/png;base64,{b64_out}"
+        if is_agent_mode(args):
+            # emit the data URI on its own line so the harness can render/inspect it
+            return emit_agent(f"saved {output_path} ({len(png_bytes)} bytes) url={tab.get('url')}\n{data['dataUri']}")
+        return emit(
+            make(
+                True,
+                "screenshot",
+                "screenshot captured",
+                data=data,
+                artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}],
+            ),
+            compact=args.compact,
+        )
+
     if is_agent_mode(args):
         note = f" ({data['note']})" if data.get("note") else ""
         return emit_agent(f"saved {output_path} ({len(png_bytes)} bytes) url={tab.get('url')}{note}")

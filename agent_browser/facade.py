@@ -194,8 +194,82 @@ def cmd_look(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
+    """Run multiple actions in one call: --batch '[{"ref":"@e1","action":"fill","value":"x"},{"ref":"@e2","action":"click"}]'.
+    Steps run sequentially on the sticky tab; refs are re-read before each step so a
+    DOM change from an earlier step is reflected. Stops at the first failed step
+    unless the step has continueOnError:true."""
+    try:
+        steps = json.loads(args.batch)
+    except (json.JSONDecodeError, TypeError) as exc:
+        if is_agent_mode(args):
+            return emit_agent_error(f"invalid --batch JSON: {exc}")
+        return emit(make(False, "do", "invalid --batch JSON", data={"error": str(exc)}), compact=True)
+    if not isinstance(steps, list) or not steps:
+        if is_agent_mode(args):
+            return emit_agent_error("--batch must be a non-empty JSON array of steps")
+        return emit(make(False, "do", "--batch must be a non-empty array"), compact=True)
+
+    tab_result = ensure_tab(port)
+    if not tab_result["ok"]:
+        if is_agent_mode(args):
+            return emit_agent_error("no page open. Use: ab go <url>")
+        return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
+
+    results = []
+    all_ok = True
+    for i, step in enumerate(steps):
+        ref = str(step.get("ref") or "")
+        action = str(step.get("action") or "click")
+        value = step.get("value")
+        refs_state = read_refs()
+        refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
+        target_id = refs_state.get("targetId") or tab_result["tab"]["id"]
+        try:
+            idx = int(ref.lstrip("@e")) - 1
+        except ValueError:
+            results.append({"step": i, "ref": ref, "ok": False, "error": "invalid ref"})
+            all_ok = False
+            if not step.get("continueOnError"):
+                break
+            continue
+        if idx < 0 or idx >= len(refs):
+            results.append({"step": i, "ref": ref, "ok": False, "error": f"ref not found ({len(refs)} available)"})
+            all_ok = False
+            if not step.get("continueOnError"):
+                break
+            continue
+        r = _execute_do(port, target_id, f"{action} {ref}" + (f" {value}" if value else ""), refs)
+        ok = bool(r.get("ok"))
+        results.append({"step": i, "ref": ref, "action": action, "ok": ok, "result": r})
+        append_event("do", {"ref": ref, "action": action, "ok": ok, "batch": True})
+        if not ok:
+            all_ok = False
+            if not step.get("continueOnError"):
+                break
+
+    if is_agent_mode(args):
+        lines = [
+            f"step {r['step']} {r.get('action', '')} {r['ref']}: {'OK' if r['ok'] else 'FAIL ' + str(r.get('error') or (r.get('result') or {}).get('error', ''))}"
+            for r in results
+        ]
+        lines.append(f"batch: {sum(1 for r in results if r['ok'])}/{len(steps)} ok")
+        return emit_agent("\n".join(lines))
+    return emit(
+        make(
+            all_ok,
+            "do",
+            f"batch {sum(1 for r in results if r['ok'])}/{len(steps)} ok",
+            data={"steps": len(steps), "results": results},
+        ),
+        compact=True,
+    )
+
+
 def cmd_do(args: argparse.Namespace) -> int:
     port = getattr(args, "port", BRIDGE_PORT)
+    if getattr(args, "batch", None):
+        return _cmd_do_batch(args, port)
     ref = getattr(args, "ref", "") or ""
     action = getattr(args, "action", "") or "click"
     value = getattr(args, "value", None)
@@ -502,9 +576,59 @@ def _execute_wait(port: int, target_id: str, condition_str: str, *, timeout: flo
             if val:
                 return True
         elif cond_type in ("idle", "network-idle"):
-            time.sleep(1.5)
-            return True
+            # Real network-idle: poll the page's in-flight fetch/XHR counter
+            # (installed lazily) plus resource-timing recency. Idle = no tracked
+            # in-flight requests and no new resource entries for a quiet window.
+            quiet_needed = float(cond_value) if cond_value else 0.6
+            if _network_idle(port, target_id, quiet_needed=quiet_needed, deadline=deadline):
+                return True
         time.sleep(0.4)
+    return False
+
+
+_IDLE_PROBE_JS = """
+(function(){
+  if(!window.__abNet){
+    window.__abNet={inflight:0,last:performance.now()};
+    var of=window.fetch;
+    if(of && !of.__abWrapped){
+      window.fetch=function(){window.__abNet.inflight++;window.__abNet.last=performance.now();
+        return of.apply(this,arguments).finally(function(){window.__abNet.inflight--;window.__abNet.last=performance.now();});};
+      window.fetch.__abWrapped=true;
+    }
+    var ox=window.XMLHttpRequest && window.XMLHttpRequest.prototype.send;
+    if(ox && !ox.__abWrapped){
+      window.XMLHttpRequest.prototype.send=function(){window.__abNet.inflight++;window.__abNet.last=performance.now();
+        this.addEventListener('loadend',function(){window.__abNet.inflight--;window.__abNet.last=performance.now();});
+        return ox.apply(this,arguments);};
+      window.XMLHttpRequest.prototype.send.__abWrapped=true;
+    }
+  }
+  var res=performance.getEntriesByType('resource');
+  var lastRes=res.length?res[res.length-1].responseEnd:0;
+  var quietMs=performance.now()-Math.max(window.__abNet.last,lastRes);
+  return JSON.stringify({inflight:window.__abNet.inflight,quietMs:quietMs,readyState:document.readyState});
+})()
+"""
+
+
+def _network_idle(port: int, target_id: str, *, quiet_needed: float, deadline: float) -> bool:
+    quiet_ms_needed = quiet_needed * 1000.0
+    while time.time() < deadline:
+        r = cdp.eval_tab(port, target_id, _IDLE_PROBE_JS.strip(), timeout=5)
+        raw = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
+        if isinstance(raw, str):
+            try:
+                st = json.loads(raw)
+            except Exception:
+                st = {}
+            if (
+                st.get("readyState") == "complete"
+                and int(st.get("inflight") or 0) == 0
+                and float(st.get("quietMs") or 0) >= quiet_ms_needed
+            ):
+                return True
+        time.sleep(0.3)
     return False
 
 

@@ -450,6 +450,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("ref", nargs="?", default=None)
     p.add_argument("action", nargs="?", default="click")
     p.add_argument("--value", default=None)
+    p.add_argument("--wait", default=None, help="After the action, wait for @eN or a CSS selector to appear (max 10s)")
+    p.add_argument("--frame", default=None, help="Run the action inside the iframe matched by this CSS selector")
     p.add_argument("--batch", default=None, help='JSON array of steps: [{"ref":"@e1","action":"fill","value":"x"},...]')
     p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)

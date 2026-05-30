@@ -59,7 +59,21 @@ def cmd_do(args: argparse.Namespace) -> int:
 
     before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10).get("snapshot"))
 
-    result = _execute_do(port, target_id, f"{action} {ref}" + (f" {value}" if value else ""), refs)
+    ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
+    frame = getattr(args, "frame", None)
+    result = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=frame)
+
+    # --wait "@eM" or "selector": after the action, wait for the target to appear.
+    wait_target = getattr(args, "wait", None)
+    wait_info = None
+    if wait_target and result.get("ok"):
+        from agent_browser.do_actions import wait_for_ref
+
+        sel = _wait_selector(wait_target, refs)
+        satisfied = wait_for_ref(port, target_id, sel, timeout=10.0)
+        wait_info = {"target": wait_target, "selector": sel, "satisfied": satisfied}
+        if not satisfied:
+            result = {**result, "ok": False, "error": f"wait target not found: {wait_target}", "wait": wait_info}
 
     after_snap = page_snapshot(port, target_id, mode="all", limit=10).get("snapshot")
     after = dom_signature(after_snap)
@@ -74,16 +88,76 @@ def cmd_do(args: argparse.Namespace) -> int:
     if is_agent_mode(args):
         line = format_action_result(result, ref=ref, action=action)
         change_line = format_changes(changes)
+        if wait_info is not None:
+            line += f"\nwait {wait_info['target']}: {'satisfied' if wait_info['satisfied'] else 'TIMEOUT'}"
         return emit_agent(f"{line}\n{change_line}" if change_line else line)
     return emit(
         make(
             result.get("ok", False),
             "do",
             "action done" if result.get("ok") else "action failed",
-            data={"ref": ref, "action": action, "result": result, "changes": changes},
+            data={"ref": ref, "action": action, "result": result, "changes": changes, "wait": wait_info},
         ),
         compact=True,
     )
+
+
+def _wait_selector(target: str, refs: list[dict[str, Any]]) -> str:
+    """Resolve a --wait target to a CSS selector. @eN -> that ref's cssSelector
+    (if known) else its index; otherwise treat the string as a raw selector."""
+    t = str(target).strip()
+    if t.startswith("@e"):
+        try:
+            idx = int(t.lstrip("@e")) - 1
+        except ValueError:
+            return t
+        if 0 <= idx < len(refs) and isinstance(refs[idx], dict):
+            css = refs[idx].get("cssSelector")
+            if css:
+                return str(css)
+    return t
+
+
+def _dispatch_action(
+    port: int,
+    target_id: str,
+    ref_obj: dict[str, Any],
+    action: str,
+    value: Any,
+    refs: list[dict[str, Any]],
+    *,
+    frame: str | None = None,
+) -> dict[str, Any]:
+    """Route an action to the right executor. Rich actions (upload/select/hover/
+    check) and frame-scoped actions use do_actions; the simple JS actions stay on
+    _execute_do (which itself resolves by cssSelector with idx fallback)."""
+    css = str(ref_obj.get("cssSelector") or "")
+    ref_str = ref_obj.get("ref") or "@e?"
+
+    if frame:
+        from agent_browser.do_actions import do_in_frame
+
+        return do_in_frame(port, target_id, frame, css, action, str(value) if value is not None else None)
+
+    if action == "upload":
+        from agent_browser.do_actions import do_upload
+
+        return do_upload(port, target_id, css, str(value or ""))
+    if action == "select":
+        from agent_browser.do_actions import do_select
+
+        return do_select(port, target_id, css, str(value or ""))
+    if action == "hover":
+        from agent_browser.do_actions import do_hover
+
+        return do_hover(port, target_id, css)
+    if action == "check":
+        from agent_browser.do_actions import do_check
+
+        return do_check(port, target_id, css)
+
+    do_str = f"{action} {ref_str}" + (f" {value}" if value else "")
+    return _execute_do(port, target_id, do_str, refs)
 
 
 def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
@@ -131,7 +205,8 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             if not step.get("continueOnError"):
                 break
             continue
-        r = _execute_do(port, target_id, f"{action} {ref}" + (f" {value}" if value else ""), refs)
+        ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
+        r = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=step.get("frame"))
         ok = bool(r.get("ok"))
         results.append({"step": i, "ref": ref, "action": action, "ok": ok, "result": r})
         append_event("do", {"ref": ref, "action": action, "ok": ok, "batch": True})

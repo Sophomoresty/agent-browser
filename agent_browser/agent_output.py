@@ -42,6 +42,15 @@ def format_action_result(result: dict[str, Any], *, ref: str = "", action: str =
             href = result.get("href")
             suffix = f" → {href}" if href else ""
             return f'OK: get {ref} [{tag}] "{text}"{suffix}'
+        if action == "select":
+            return f'OK: select {ref} [{tag}] → "{result.get("selectedOption", "")}"'
+        if action == "check":
+            return f"OK: check {ref} [{tag}] checked={result.get('checked')}"
+        if action == "upload":
+            files = result.get("files") or []
+            return f"OK: upload {ref} [{tag}] {len(files)} file(s): {', '.join(str(f) for f in files)}"
+        if action == "hover":
+            return f"OK: hover {ref} [{tag}] @ ({result.get('x')},{result.get('y')})"
         url_info = f", url={result.get('url', '')}" if result.get("url") else ""
         return f"OK: {action} {ref} [{tag}]{url_info}"
     error = result.get("error", "action failed")

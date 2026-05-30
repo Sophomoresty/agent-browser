@@ -1,0 +1,172 @@
+"""Phase 2 action tests: upload/select/hover/check + --wait/--frame dispatch.
+
+CDP is stubbed so no live browser is needed; tests assert the right CDP params
+and the honest ok/fail envelopes (e.g. wait-for timeout -> ok:false)."""
+
+from __future__ import annotations
+
+from agent_browser import do_actions, facade_do
+
+# --------------------------------------------------------------------------- select
+
+
+def test_select_picks_option_by_text(monkeypatch):
+    captured = {}
+
+    def fake_eval(port, tid, script, timeout=10):
+        captured["script"] = script
+        return {"ok": True, "response": {"result": {"result": {"value": {"ok": True, "action": "select", "tag": "select", "selectedOption": "Large"}}}}}
+
+    monkeypatch.setattr(do_actions.cdp, "eval_tab", fake_eval)
+    r = do_actions.do_select(1, "T1", "#size", "Large")
+    assert r["ok"] is True and r["selectedOption"] == "Large"
+    assert "#size" in captured["script"] and "Large" in captured["script"]
+
+
+def test_select_reports_missing_option(monkeypatch):
+    monkeypatch.setattr(
+        do_actions.cdp, "eval_tab",
+        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": {"ok": False, "error": "option_not_found", "available": ["A", "B"]}}}}},
+    )
+    r = do_actions.do_select(1, "T1", "#size", "Nope")
+    assert r["ok"] is False and r["error"] == "option_not_found"
+
+
+# --------------------------------------------------------------------------- check
+
+
+def test_check_clicks_when_unchecked(monkeypatch):
+    monkeypatch.setattr(
+        do_actions.cdp, "eval_tab",
+        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": {"ok": True, "action": "check", "tag": "input", "wasChecked": False, "checked": True}}}}},
+    )
+    r = do_actions.do_check(1, "T1", "#agree")
+    assert r["ok"] is True and r["checked"] is True and r["wasChecked"] is False
+
+
+# --------------------------------------------------------------------------- hover
+
+
+def test_hover_dispatches_mouse_move_at_center(monkeypatch):
+    calls = []
+
+    def fake_eval(port, tid, script, timeout=10):
+        return {"ok": True, "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "a"}}}}}
+
+    def fake_tab_cdp(port, tid, method, params, timeout=8.0):
+        calls.append((method, params))
+        return {"ok": True, "response": {}}
+
+    monkeypatch.setattr(do_actions.cdp, "eval_tab", fake_eval)
+    monkeypatch.setattr(do_actions.cdp, "tab_cdp_call", fake_tab_cdp)
+    r = do_actions.do_hover(1, "T1", "#menu")
+    assert r["ok"] is True and r["x"] == 100 and r["y"] == 50
+    assert calls[0][0] == "Input.dispatchMouseEvent"
+    assert calls[0][1]["type"] == "mouseMoved" and calls[0][1]["x"] == 100.0 and calls[0][1]["y"] == 50.0
+
+
+def test_hover_fails_when_element_gone(monkeypatch):
+    monkeypatch.setattr(
+        do_actions.cdp, "eval_tab",
+        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": {"ok": False, "error": "element_gone"}}}}},
+    )
+    r = do_actions.do_hover(1, "T1", "#gone")
+    assert r["ok"] is False and r["error"] == "element_gone"
+
+
+# --------------------------------------------------------------------------- upload
+
+
+def test_upload_reuses_set_file_input_files(monkeypatch):
+    seen = {}
+
+    def fake_set(port, tid, files, selector="input[type=file]", timeout=15.0):
+        seen["files"] = files
+        seen["selector"] = selector
+        return {"ok": True, "verify": {"files": [{"name": "a.pdf", "size": 10}]}}
+
+    monkeypatch.setattr("agent_browser.uploads.set_file_input_files", fake_set)
+    r = do_actions.do_upload(1, "T1", "#file", "/tmp/a.pdf")
+    assert r["ok"] is True and r["files"] == ["a.pdf"]
+    assert seen["files"] == ["/tmp/a.pdf"] and seen["selector"] == "#file"
+
+
+def test_upload_requires_path():
+    r = do_actions.do_upload(1, "T1", "#file", "")
+    assert r["ok"] is False and "file path" in r["error"]
+
+
+def test_upload_propagates_failure(monkeypatch):
+    monkeypatch.setattr(
+        "agent_browser.uploads.set_file_input_files",
+        lambda *a, **k: {"ok": False, "error": "file_input_not_found"},
+    )
+    r = do_actions.do_upload(1, "T1", "#file", "/tmp/a.pdf")
+    assert r["ok"] is False and r["error"] == "file_input_not_found"
+
+
+# --------------------------------------------------------------------------- wait-for
+
+
+def test_wait_for_ref_true_when_appears(monkeypatch):
+    monkeypatch.setattr(
+        do_actions.cdp, "eval_tab",
+        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": True}}}},
+    )
+    assert do_actions.wait_for_ref(1, "T1", "#done", timeout=1.0) is True
+
+
+def test_wait_for_ref_false_on_timeout(monkeypatch):
+    monkeypatch.setattr(
+        do_actions.cdp, "eval_tab",
+        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": False}}}},
+    )
+    assert do_actions.wait_for_ref(1, "T1", "#never", timeout=0.5) is False
+
+
+# --------------------------------------------------------------------------- dispatch routing
+
+
+def _refs():
+    return [
+        {"ref": "@e1", "tag": "select", "cssSelector": "#size"},
+        {"ref": "@e2", "tag": "input", "cssSelector": "#file"},
+    ]
+
+
+def test_dispatch_routes_select(monkeypatch):
+    called = {}
+    monkeypatch.setattr(facade_do, "_execute_do", lambda *a, **k: {"ok": False, "error": "should_not_use_simple"})
+    import agent_browser.do_actions as da
+
+    def _sel(port, tid, css, val):
+        called["select"] = (css, val)
+        return {"ok": True, "action": "select"}
+
+    monkeypatch.setattr(da, "do_select", _sel)
+    r = facade_do._dispatch_action(1, "T1", _refs()[0], "select", "Large", _refs())
+    assert r["ok"] is True and called["select"] == ("#size", "Large")
+
+
+def test_dispatch_routes_frame(monkeypatch):
+    called = {}
+    import agent_browser.do_actions as da
+
+    def _frame(port, tid, frame, css, action, val):
+        called["frame"] = (frame, css, action)
+        return {"ok": True}
+
+    monkeypatch.setattr(da, "do_in_frame", _frame)
+    r = facade_do._dispatch_action(1, "T1", _refs()[0], "click", None, _refs(), frame="iframe#app")
+    assert r["ok"] is True and called["frame"] == ("iframe#app", "#size", "click")
+
+
+def test_dispatch_simple_action_uses_execute_do(monkeypatch):
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: {"ok": True, "via": "simple", "str": s})
+    r = facade_do._dispatch_action(1, "T1", _refs()[0], "click", None, _refs())
+    assert r["ok"] is True and r["via"] == "simple"
+
+
+def test_wait_selector_resolves_ref_css():
+    assert facade_do._wait_selector("@e1", _refs()) == "#size"
+    assert facade_do._wait_selector("#raw-sel", _refs()) == "#raw-sel"

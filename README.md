@@ -45,6 +45,12 @@ agent-browser-cli look --agent
 agent-browser-cli do @e1 get --agent
 agent-browser-cli do @e1 click --agent
 agent-browser-cli do @e1 fill --value value --agent
+agent-browser-cli do @e2 select --value "large" --agent
+agent-browser-cli do @e3 check --agent
+agent-browser-cli do @e4 hover --agent
+agent-browser-cli do @e5 upload --value /path/to/file --agent
+agent-browser-cli do @e6 click --wait "#result" --agent
+agent-browser-cli do "#inner" fill --frame "iframe#app" --value x --agent
 
 # 下载与 fetch
 agent-browser-cli task download <url> --out-dir <dir> --filename <name> --compact

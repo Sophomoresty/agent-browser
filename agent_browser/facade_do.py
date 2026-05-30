@@ -59,6 +59,14 @@ def cmd_do(args: argparse.Namespace) -> int:
 
     before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10).get("snapshot"))
 
+    # --monitor (default on for do): snapshot a structural baseline before the
+    # action so we can report exactly what changed in the DOM afterwards.
+    monitor_on = getattr(args, "monitor", True)
+    if monitor_on:
+        from agent_browser.monitor import start_monitor
+
+        monitor_on = start_monitor(port, target_id)
+
     ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
     frame = getattr(args, "frame", None)
     result = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=frame)
@@ -75,6 +83,14 @@ def cmd_do(args: argparse.Namespace) -> int:
         if not satisfied:
             result = {**result, "ok": False, "error": f"wait target not found: {wait_target}", "wait": wait_info}
 
+    monitor_changes = None
+    if monitor_on:
+        from agent_browser.monitor import diff_monitor
+
+        report = diff_monitor(port, target_id)
+        if report.get("ok"):
+            monitor_changes = report
+
     after_snap = page_snapshot(port, target_id, mode="all", limit=10).get("snapshot")
     after = dom_signature(after_snap)
     changes = {
@@ -90,13 +106,26 @@ def cmd_do(args: argparse.Namespace) -> int:
         change_line = format_changes(changes)
         if wait_info is not None:
             line += f"\nwait {wait_info['target']}: {'satisfied' if wait_info['satisfied'] else 'TIMEOUT'}"
+        if monitor_changes is not None:
+            from agent_browser.monitor import format_changes_report
+
+            mline = format_changes_report(monitor_changes)
+            if mline:
+                line += f"\n{mline}"
         return emit_agent(f"{line}\n{change_line}" if change_line else line)
     return emit(
         make(
             result.get("ok", False),
             "do",
             "action done" if result.get("ok") else "action failed",
-            data={"ref": ref, "action": action, "result": result, "changes": changes, "wait": wait_info},
+            data={
+                "ref": ref,
+                "action": action,
+                "result": result,
+                "changes": changes,
+                "monitorChanges": monitor_changes,
+                "wait": wait_info,
+            },
         ),
         compact=True,
     )

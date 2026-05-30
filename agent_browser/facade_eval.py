@@ -49,6 +49,14 @@ def cmd_eval(args: argparse.Namespace) -> int:
         wrapped = f"(async () => {{ return ({expression}\n); }})()"
         body_mode = False
 
+    # --monitor (opt in): snapshot a DOM baseline before the eval so we can report
+    # what the script changed (covers the old exec command's use case).
+    monitor_on = bool(getattr(args, "monitor", False))
+    if monitor_on:
+        from agent_browser.monitor import start_monitor
+
+        monitor_on = start_monitor(port, tab["id"])
+
     res = cdp.eval_tab(port, tab["id"], wrapped, timeout=timeout)
     if not res.get("ok"):
         # CDP-level error can live in response.error (daemon/node) or in res.error.
@@ -64,16 +72,34 @@ def cmd_eval(args: argparse.Namespace) -> int:
         err = _exc_text(exc) if exc else None
         value = rr.get("result", {}).get("value") if not err else None
 
+    monitor_changes = None
+    if monitor_on:
+        from agent_browser.monitor import diff_monitor
+
+        report = diff_monitor(port, tab["id"])
+        if report.get("ok"):
+            monitor_changes = report
+
     if is_agent_mode(args):
         if err:
             return emit_agent_error(f"eval error: {err}")
-        if value is None and body_mode:
-            return emit_agent("(no return value)")
-        return emit_agent(json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value)
+        out = "(no return value)" if (value is None and body_mode) else (
+            json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+        )
+        if monitor_changes is not None:
+            from agent_browser.monitor import format_changes_report
+
+            mline = format_changes_report(monitor_changes)
+            if mline:
+                out += f"\n{mline}"
+        return emit_agent(out)
     ok = err is None
     return emit(
         make(
-            ok, "eval", "eval done" if ok else "eval failed", data={"value": value, "error": err, "bodyMode": body_mode}
+            ok,
+            "eval",
+            "eval done" if ok else "eval failed",
+            data={"value": value, "error": err, "bodyMode": body_mode, "monitorChanges": monitor_changes},
         ),
         compact=True,
     )

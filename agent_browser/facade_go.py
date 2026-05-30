@@ -15,6 +15,19 @@ from agent_browser.facade_do import _execute_do
 from agent_browser.state import write_refs
 
 
+def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
+    """Refs snapshot for go: simphtml first (same source as look/do), with a
+    page_snapshot fallback so a simphtml failure still yields usable refs."""
+    from agent_browser.simphtml import simphtml_snapshot
+
+    result = simphtml_snapshot(port, target_id, limit=limit)
+    if result.get("ok"):
+        return result["snapshot"]
+    filter_opts = {"interactive_only": True, "compact": True, "max_depth": 0, "selector": "", "include_urls": True}
+    fallback = page_snapshot(port, target_id, mode="refs", limit=limit, filter_opts=filter_opts)
+    return fallback.get("snapshot", {}) if fallback.get("ok") else {}
+
+
 def cmd_go(args: argparse.Namespace) -> int:
     url = getattr(args, "url", "")
     port = getattr(args, "port", BRIDGE_PORT)
@@ -28,15 +41,7 @@ def cmd_go(args: argparse.Namespace) -> int:
     tab = tab_result["tab"]
     wait_ready(port, tab["id"], timeout=8.0, expected_url=url)
 
-    filter_opts = {"interactive_only": True, "compact": True, "max_depth": 0, "selector": "", "include_urls": True}
-    snapshot = page_snapshot(port, tab["id"], mode="refs", limit=80, filter_opts=filter_opts)
-
-    if not snapshot.get("ok"):
-        if is_agent_mode(args):
-            return emit_agent_error("snapshot failed after page load")
-        return emit(make(False, "go", "snapshot failed", data=snapshot), compact=True)
-
-    snap = snapshot.get("snapshot", {})
+    snap = _snapshot_refs(port, tab["id"])
     refs = snap.get("refs", [])
     write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
 
@@ -50,14 +55,12 @@ def cmd_go(args: argparse.Namespace) -> int:
             return emit_agent_error(do_result.get("error", "action failed"))
         if wait_cond:
             _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
-        snapshot = page_snapshot(port, tab["id"], mode="refs", limit=80, filter_opts=filter_opts)
-        snap = snapshot.get("snapshot", {}) if snapshot.get("ok") else snap
+        snap = _snapshot_refs(port, tab["id"]) or snap
         refs = snap.get("refs", [])
         write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
     elif wait_cond:
         _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
-        snapshot = page_snapshot(port, tab["id"], mode="refs", limit=80, filter_opts=filter_opts)
-        snap = snapshot.get("snapshot", {}) if snapshot.get("ok") else snap
+        snap = _snapshot_refs(port, tab["id"]) or snap
         refs = snap.get("refs", [])
 
     if is_agent_mode(args):

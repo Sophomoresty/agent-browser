@@ -192,22 +192,16 @@ def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any
     if idx < 0 or idx >= len(refs):
         return {"ok": False, "error": f"ref {ref_str} out of range (max @e{len(refs)})"}
 
-    payload = json.dumps({"idx": idx, "action": action, "value": val})
-    script = f"""
-(async (payload) => {{
-  const {{idx, action, value}} = payload;
-  const visible = (e) => {{ const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0; }};
-  const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible).slice(0,160);
-  const e = nodes[idx]; if (!e) return {{ok:false, error:'element_gone'}};
-  e.scrollIntoView({{block:'center'}});
-  if (action === 'click') {{ e.click(); return {{ok:true, action, tag:e.tagName.toLowerCase(), url:location.href}}; }}
-  if (action === 'fill' || action === 'type') {{ e.focus(); e.value = value || ''; e.dispatchEvent(new Event('input',{{bubbles:true}})); e.dispatchEvent(new Event('change',{{bubbles:true}})); return {{ok:true, action, tag:e.tagName.toLowerCase()}}; }}
-  if (action === 'press') {{ e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',{{key:value||'Enter',bubbles:true}})); e.dispatchEvent(new KeyboardEvent('keyup',{{key:value||'Enter',bubbles:true}})); return {{ok:true, action, key:value||'Enter'}}; }}
-  if (action === 'get') return {{ok:true, action, text:(e.innerText||e.value||'').trim().slice(0,500), href:e.href||null, tag:e.tagName.toLowerCase()}};
-  if (action === 'scroll') {{ e.scrollIntoView({{block:'center',behavior:'smooth'}}); return {{ok:true, action, tag:e.tagName.toLowerCase()}}; }}
-  return {{ok:false, error:'unsupported action: '+action}};
-}})({payload})
-"""
+    # Locate the element by the ref's cssSelector (from simphtml/look), falling
+    # back to DOM-order idx over the same interactive selector when the ref has
+    # no selector or the selector no longer matches. This keeps `do` aligned with
+    # the ref numbering `look` produced instead of a fragile bare index.
+    css_selector = ""
+    ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
+    css_selector = str(ref_obj.get("cssSelector") or "")
+
+    payload = json.dumps({"idx": idx, "action": action, "value": val, "css": css_selector})
+    script = _DO_SCRIPT.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload)
     result = cdp.eval_tab(port, target_id, script, timeout=10)
     value_out = (
         result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
@@ -215,3 +209,29 @@ def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any
     if isinstance(value_out, dict):
         return value_out
     return {"ok": False, "error": "eval failed"}
+
+
+# Interactive selector kept in sync with simphtml_inject.js collectRefs so the
+# idx fallback reproduces the same ref ordering `look` emitted.
+_INTERACTIVE_SEL = "a[href],button,input,textarea,select,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[onclick],[tabindex]"
+
+_DO_SCRIPT = """
+(async (payload) => {
+  const {idx, action, value, css} = payload;
+  const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0; };
+  let e = null;
+  if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
+  if (!e || !visible(e)) {
+    const nodes = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible).slice(0,200);
+    e = nodes[idx] || e;
+  }
+  if (!e) return {ok:false, error:'element_gone'};
+  e.scrollIntoView({block:'center'});
+  if (action === 'click') { e.click(); return {ok:true, action, tag:e.tagName.toLowerCase(), url:location.href}; }
+  if (action === 'fill' || action === 'type') { e.focus(); e.value = value || ''; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true, action, tag:e.tagName.toLowerCase()}; }
+  if (action === 'press') { e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',{key:value||'Enter',bubbles:true})); e.dispatchEvent(new KeyboardEvent('keyup',{key:value||'Enter',bubbles:true})); return {ok:true, action, key:value||'Enter'}; }
+  if (action === 'get') return {ok:true, action, text:(e.innerText||e.value||'').trim().slice(0,500), href:e.href||null, tag:e.tagName.toLowerCase()};
+  if (action === 'scroll') { e.scrollIntoView({block:'center',behavior:'smooth'}); return {ok:true, action, tag:e.tagName.toLowerCase()}; }
+  return {ok:false, error:'unsupported action: '+action};
+})(__PAYLOAD__)
+"""

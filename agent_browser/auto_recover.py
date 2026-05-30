@@ -12,6 +12,17 @@ from agent_browser.config import BRIDGE_PORT
 T = TypeVar("T")
 
 
+def _bypass_csp(port: int, target_id: str) -> None:
+    """Best-effort: disable CSP on the tab so injected scripts (simphtml,
+    monitor) run on strict-CSP sites. Failure is harmless and ignored."""
+    if not target_id:
+        return
+    try:
+        cdp.tab_cdp_call(port, target_id, "Page.setBypassCSP", {"enabled": True}, timeout=4.0)
+    except Exception:
+        pass
+
+
 def ensure_bridge(port: int = BRIDGE_PORT) -> dict[str, Any]:
     tabs = cdp.tabs(port)
     if tabs:
@@ -41,6 +52,7 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
     if url:
         selected = select_tab(port, url=url)
         if selected.get("ok"):
+            _bypass_csp(port, selected["tab"].get("id", ""))
             return {"ok": True, "tab": selected["tab"], "source": "existing"}
         from agent_browser.target_lifecycle import resolve_target
 
@@ -49,6 +61,7 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
             time.sleep(0.8)
             from agent_browser.commands.page import wait_ready
 
+            _bypass_csp(port, resolved["target"]["id"])
             wait_ready(port, resolved["target"]["id"], timeout=8.0, expected_url=url)
             return {"ok": True, "tab": resolved["target"], "source": "auto_opened"}
         return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}
@@ -60,11 +73,13 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
         tabs = cdp.tabs(port)
         tab = next((t for t in tabs if t.get("id") == sticky_id), None)
         if tab:
+            _bypass_csp(port, sticky_id)
             return {"ok": True, "tab": tab, "source": "sticky"}
 
     tabs = cdp.tabs(port)
     page_tabs = [t for t in tabs if t.get("type") == "page"]
     if page_tabs:
+        _bypass_csp(port, page_tabs[0].get("id", ""))
         return {"ok": True, "tab": page_tabs[0], "source": "existing"}
     return {"ok": False, "error": "no_tabs_available"}
 

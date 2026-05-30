@@ -1,5 +1,5 @@
-"""Facade `look` command: snapshot the current page into refs (default), simplified
-DOM (--simplified), or the accessibility tree (--a11y)."""
+"""Facade `look` command: snapshot the current page into refs via simphtml
+(default), the legacy AX-tree refs (--a11y), or simplified DOM (--simplified)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import time
 from agent_browser import cdp
 from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_agent_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.commands.page import page_snapshot
 from agent_browser.config import BRIDGE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import write_refs
@@ -17,7 +16,6 @@ from agent_browser.state import write_refs
 
 def cmd_look(args: argparse.Namespace) -> int:
     port = getattr(args, "port", BRIDGE_PORT)
-    selector = getattr(args, "selector", "") or ""
     simplified = getattr(args, "simplified", False)
     a11y = getattr(args, "a11y", False)
 
@@ -34,30 +32,33 @@ def cmd_look(args: argparse.Namespace) -> int:
     if simplified:
         return _look_simplified(args, port, tab)
 
-    filter_opts = {
-        "interactive_only": not getattr(args, "all", False),
-        "compact": True,
-        "max_depth": int(getattr(args, "depth", 0) or 0),
-        "selector": selector,
-        "include_urls": True,
-    }
-    snapshot = page_snapshot(
-        port, tab["id"], mode="refs", limit=int(getattr(args, "limit", 80) or 80), filter_opts=filter_opts
-    )
+    return _look_simphtml(args, port, tab)
 
-    if not snapshot.get("ok"):
+
+def _look_simphtml(args: argparse.Namespace, port: int, tab: dict) -> int:
+    from agent_browser.simphtml import simphtml_snapshot
+
+    limit = int(getattr(args, "limit", 80) or 80)
+    result = simphtml_snapshot(port, tab["id"], limit=limit)
+    if not result.get("ok"):
+        # Honest failure: surface the real error and point at the AX-tree fallback.
         if is_agent_mode(args):
-            return emit_agent_error("snapshot failed")
-        return emit(make(False, "look", "snapshot failed", data=snapshot), compact=True)
+            return emit_agent_error(f"simphtml snapshot failed: {result.get('error', 'unknown')}. Try: ab look --a11y")
+        return emit(make(False, "look", "simphtml snapshot failed", data=result), compact=True)
 
-    snap = snapshot.get("snapshot", {})
+    snap = result["snapshot"]
     refs = snap.get("refs", [])
     write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
 
     if is_agent_mode(args):
         return emit_agent(format_refs(refs, url=snap.get("url", ""), title=snap.get("title", "")))
     return emit(
-        make(True, "look", "page observed", data={"url": snap.get("url"), "refs": refs, "counts": snap.get("counts")}),
+        make(
+            True,
+            "look",
+            "page observed",
+            data={"url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")},
+        ),
         compact=True,
     )
 

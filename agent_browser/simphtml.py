@@ -189,13 +189,20 @@ def optimize_html_for_tokens(html: str) -> str:
 def smart_truncate(html: str, budget: int) -> str:
     """Trim optimized HTML to a character budget. Keeps the head of the document
     (where the main content and earliest refs live) and appends a marker so the
-    truncation is honest, never silently dropped."""
+    truncation is honest, never silently dropped. Cuts at the last tag boundary
+    before the budget so we never emit a half-written tag like `<div class="fo`."""
     if len(html) <= budget:
         return html
     over = len(html) - budget
     marker = f"<!-- [TRUNCATED {over // 1000}k chars] -->"
     keep = max(budget - len(marker), 0)
-    return html[:keep] + marker
+    head = html[:keep]
+    # Back off to the last completed tag (or text run) so the slice isn't mid-tag.
+    last_gt = head.rfind(">")
+    last_lt = head.rfind("<")
+    if last_lt > last_gt:  # an unclosed '<' tail — drop the partial tag
+        head = head[:last_lt]
+    return head + marker
 
 
 def simphtml_snapshot(
@@ -244,5 +251,11 @@ def simphtml_snapshot(
             "textLength": int((snap.get("counts") or {}).get("textLength") or len(str(snap.get("text") or ""))),
         },
     }
+    # Surface in-page collection errors so callers can tell a crash apart from a
+    # genuinely empty page instead of treating empty refs/html as clean success.
+    if snap.get("refsError"):
+        out["refsError"] = snap["refsError"]
+    if snap.get("htmlError"):
+        out["htmlError"] = snap["htmlError"]
     return {"ok": True, "snapshot": out}
 

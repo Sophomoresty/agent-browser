@@ -72,6 +72,16 @@ def test_smart_truncate_over_budget_marks_and_shrinks():
     assert "TRUNCATED" in out
 
 
+def test_smart_truncate_does_not_sever_a_tag():
+    # Budget lands in the middle of a tag; the cut must back off to a tag boundary
+    # so the output never ends with a half-written `<div class="fo`.
+    html = "<p>hi</p>" + "<div class=\"verylongclassname\">" * 50
+    out = simphtml.smart_truncate(html, 60)
+    head = out.split("<!--")[0]
+    # no dangling '<' after the last '>' in the kept head
+    assert head.rfind("<") <= head.rfind(">")
+
+
 # --------------------------------------------------------------------------- simphtml_snapshot orchestration
 
 
@@ -123,6 +133,28 @@ def test_snapshot_propagates_failure_honestly(monkeypatch):
     monkeypatch.setattr(simphtml, "_eval_simphtml", lambda *a, **k: {"ok": False, "error": "inject_failed"})
     result = simphtml.simphtml_snapshot(1, "T1")
     assert result["ok"] is False and result["error"] == "inject_failed"
+
+
+def test_snapshot_surfaces_in_page_collection_errors(monkeypatch):
+    # A crash in ref/html collection must be surfaced, not masked as an empty page.
+    _stub_eval(
+        monkeypatch,
+        {
+            "ok": True,
+            "url": "u",
+            "title": "t",
+            "refs": [],
+            "html": "",
+            "text": "",
+            "refsError": "boom in collectRefs",
+            "htmlError": "boom in optHTML",
+            "counts": {},
+        },
+    )
+    result = simphtml.simphtml_snapshot(1, "T1")
+    assert result["ok"] is True
+    assert result["snapshot"]["refsError"] == "boom in collectRefs"
+    assert result["snapshot"]["htmlError"] == "boom in optHTML"
 
 
 def test_snapshot_truncates_oversized_html(monkeypatch):

@@ -167,6 +167,35 @@ def test_dispatch_simple_action_uses_execute_do(monkeypatch):
     assert r["ok"] is True and r["via"] == "simple"
 
 
+def test_dispatch_routes_upload(monkeypatch):
+    called = {}
+    import agent_browser.do_actions as da
+
+    def _up(port, tid, css, val):
+        called["upload"] = (css, val)
+        return {"ok": True, "action": "upload"}
+
+    monkeypatch.setattr(da, "do_upload", _up)
+    r = facade_do._dispatch_action(1, "T1", _refs()[1], "upload", "/tmp/f", _refs())
+    assert r["ok"] is True and called["upload"] == ("#file", "/tmp/f")
+
+
+def test_dispatch_routes_hover_and_check(monkeypatch):
+    seen = []
+    import agent_browser.do_actions as da
+
+    monkeypatch.setattr(da, "do_hover", lambda port, tid, css: seen.append(("hover", css)) or {"ok": True})
+    monkeypatch.setattr(da, "do_check", lambda port, tid, css: seen.append(("check", css)) or {"ok": True})
+    facade_do._dispatch_action(1, "T1", _refs()[0], "hover", None, _refs())
+    facade_do._dispatch_action(1, "T1", _refs()[1], "check", None, _refs())
+    assert ("hover", "#size") in seen and ("check", "#file") in seen
+
+
 def test_wait_selector_resolves_ref_css():
     assert facade_do._wait_selector("@e1", _refs()) == "#size"
     assert facade_do._wait_selector("#raw-sel", _refs()) == "#raw-sel"
+
+
+def test_wait_selector_ref_without_css_keeps_token():
+    refs = [{"ref": "@e1", "tag": "a"}]  # no cssSelector
+    assert facade_do._wait_selector("@e1", refs) == "@e1"

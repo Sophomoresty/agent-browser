@@ -196,22 +196,21 @@ ws.on('error', e => out({ok:false, error:'websocket_error', detail:String(e)}, 1
 ws.on('open', async () => {
   try {
     await call('Page.enable');
-    await call('DOM.getDocument', {depth:-1, pierce:true});
     // find the iframe element node
     const root = await call('DOM.getDocument', {depth:0});
     const q = await call('DOM.querySelector', {nodeId: root.root.nodeId, selector: spec.frameSelector});
-    if (!q.nodeId) out({ok:false, error:'frame_not_found', frameSelector:spec.frameSelector});
+    if (!q.nodeId) return out({ok:false, error:'frame_not_found', frameSelector:spec.frameSelector});
     const desc = await call('DOM.describeNode', {nodeId:q.nodeId});
     const frameId = desc.node && desc.node.frameId;
-    if (!frameId) out({ok:false, error:'frame_has_no_context', frameSelector:spec.frameSelector});
+    if (!frameId) return out({ok:false, error:'frame_has_no_context', frameSelector:spec.frameSelector});
     const world = await call('Page.createIsolatedWorld', {frameId, worldName:'ab_frame'});
     const ctxId = world.executionContextId;
     const expr = '(()=>{const e=document.querySelector('+JSON.stringify(spec.css)+');if(!e)return {ok:false,error:"element_gone_in_frame"};const value='+JSON.stringify(spec.value)+';e.scrollIntoView({block:"center"});'+spec.actionBody+'})()';
     const r = await call('Runtime.evaluate', {expression:expr, contextId:ctxId, returnByValue:true, awaitPromise:true});
     const v = r.result && r.result.value;
-    if (r.exceptionDetails) out({ok:false, error:'frame_eval_error', detail:String((r.exceptionDetails.exception||{}).description||r.exceptionDetails.text)});
-    out(v || {ok:false, error:'no_value'});
-  } catch (e) { out({ok:false, error:'frame_action_failed', detail:String(e)}, 0); }
+    if (r.exceptionDetails) return out({ok:false, error:'frame_eval_error', detail:String((r.exceptionDetails.exception||{}).description||r.exceptionDetails.text)});
+    return out(v || {ok:false, error:'no_value'});
+  } catch (e) { return out({ok:false, error:'frame_action_failed', detail:String(e)}, 0); }
 });
 setTimeout(() => out({ok:false, error:'frame_timeout'}, 1), spec.timeoutMs + 3000);
 """

@@ -97,7 +97,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "schema": "ab.envelope.v1",
         "mcpRuntimeUsed": False,
         "legacyRuntime": "removed",
-        "removedCommands": ["fetch", "snapshot", "execute-js", "start", "_serve"],
+        "removedCommands": ["page-fetch", "snapshot", "execute-js", "start", "_serve"],
         "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative",
         "reverseRuntime": {
             "contextSchema": "reverse-context.v1",
@@ -606,7 +606,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "lineLimitPolicy": "package modules <800 lines",
         "mcpRuntimeUsed": False,
         "legacyRuntime": "removed",
-        "removedCommands": ["fetch", "snapshot", "execute-js", "start", "_serve"],
+        "removedCommands": ["page-fetch", "snapshot", "execute-js", "start", "_serve"],
         "usageAudit": {"findings": usage_findings, "blockingFindings": usage_blocking, "summary": usage_summary},
     }
     next_cmd = (

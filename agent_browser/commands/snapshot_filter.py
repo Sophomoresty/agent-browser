@@ -51,7 +51,7 @@ def build_filter_script(
     if (sel) root = sel;
   }}
 
-  let candidates = Array.from(root.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible);
+  let candidates = Array.from(root.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[onclick],[tabindex]')).filter(visible);
   if (opts.maxDepth > 0) {{
     candidates = candidates.filter(e => depthOf(e, root) <= opts.maxDepth);
   }}

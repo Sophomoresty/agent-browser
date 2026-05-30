@@ -61,6 +61,10 @@
   }
 
   function start(interval) {
+    // Clear any prior monitor interval before starting a new baseline, so a
+    // second start() (e.g. retry) never orphans the previous setInterval.
+    const prev = window.__ab_mon && window.__ab_mon._state;
+    if (prev && prev.id) clearInterval(prev.id);
     const st = { before: buildSigs(), init: transientExtract(), all: new Set(), id: 0 };
     // Collect strings that flash in during the action window (toasts, spinners).
     st.id = setInterval(() => transientExtract().forEach((t) => st.all.add(t)), interval || 400);

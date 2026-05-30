@@ -279,7 +279,14 @@
       if (node.id && /^[A-Za-z][\w-]*$/.test(node.id)) { parts[0] = '#' + CSS.escape(node.id) + (parts[0].includes('.') ? parts[0].slice(parts[0].indexOf('.')) : ''); break; }
       node = parent;
     }
-    return parts.join(' > ');
+    const sel = parts.join(' > ');
+    // Only return the selector if it resolves to EXACTLY this element. Otherwise
+    // `do`'s document.querySelector(css) would act on a wrong first match; return
+    // '' so the ref carries no selector and `do` uses the reliable idx fallback.
+    try {
+      if (sel && document.querySelectorAll(sel).length === 1 && document.querySelector(sel) === e) return sel;
+    } catch (err) { /* invalid selector */ }
+    return '';
   }
 
   function isOccluded(e, r) {
@@ -322,14 +329,18 @@
     if (!document.body) return JSON.stringify({ ok: false, error: 'no_body', refs: [], html: '', url: location.href, title: document.title });
     let html = '';
     let text = '';
+    let htmlError = null;
+    let refsError = null;
     try {
       if (opts.text_only) { text = optHTML(true); }
       else { html = optHTML(false); }
     } catch (err) {
-      html = ''; // simplification failed; refs still useful
+      // Surface the error instead of silently returning empty html — the Python
+      // layer can then tell a crash apart from a genuinely empty simplification.
+      htmlError = String(err && err.message || err);
     }
     let refs = [];
-    try { refs = collectRefs(opts.limit || 200); } catch (err) { refs = []; }
+    try { refs = collectRefs(opts.limit || 200); } catch (err) { refsError = String(err && err.message || err); }
     return JSON.stringify({
       ok: true,
       url: location.href,
@@ -338,6 +349,8 @@
       refs: refs,
       html: html,
       text: text,
+      htmlError: htmlError,
+      refsError: refsError,
       counts: { refs: refs.length, htmlLength: html.length, textLength: text.length }
     });
   }

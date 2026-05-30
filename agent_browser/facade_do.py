@@ -76,16 +76,6 @@ def cmd_do(args: argparse.Namespace) -> int:
             return emit_agent_error(f"ref {ref} not found ({len(refs)} available). Run: ab look")
         return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}), compact=True)
 
-    before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10, write_state=False).get("snapshot"))
-
-    # --monitor (default on for do): snapshot a structural baseline before the
-    # action so we can report exactly what changed in the DOM afterwards.
-    monitor_on = getattr(args, "monitor", True)
-    if monitor_on:
-        from agent_browser.monitor import start_monitor
-
-        monitor_on = start_monitor(port, target_id)
-
     # --monitor (default on for do): snapshot a structural baseline before the
     # action so we can report exactly what changed in the DOM afterwards. When the
     # monitor is on it supersedes the coarse before/after page_snapshot signature,
@@ -364,7 +354,7 @@ _INTERACTIVE_SEL = "a[href],button,input,textarea,select,[role=button],[role=lin
 _DO_SCRIPT = """
 (async (payload) => {
   const {idx, action, value, css} = payload;
-  const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0; };
+  const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
   let e = null;
   if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
   if (!e || !visible(e)) {

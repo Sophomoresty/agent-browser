@@ -38,6 +38,16 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     )
 
 
+def _jsh_is_empty_capture(data: dict) -> bool:
+    """jsh models 'no traffic captured' as ok:false/no_network_delta with all
+    counts zero. That's a benign empty result, not a backend failure — callers
+    surface it as an actionable hint rather than an error, without faking success."""
+    counts = data.get("counts") or {}
+    err = str(data.get("error") or "")
+    zero = all(int(counts.get(k) or 0) == 0 for k in ("network", "cdpEvents", "replayCandidates", "storageCookies"))
+    return zero and ("no_network_delta" in err or "no_delta" in err or err == "")
+
+
 def cmd_hook(args: argparse.Namespace) -> int:
     """Route hook/intercept requests to jsh automatically."""
     pattern = getattr(args, "pattern", "") or "*"
@@ -63,18 +73,31 @@ def cmd_hook(args: argparse.Namespace) -> int:
             output = result.stdout.strip()
             try:
                 data = json.loads(output)
-                count = data.get("count", 0) or data.get("counts", {}).get("network", 0)
-                target_url = data.get("target", {}).get("url", "")
-                if count > 0:
-                    return emit_agent(
-                        f"Captured {count} requests matching '{pattern}' on {target_url}\nArtifact: {data.get('artifact', '')}"
-                    )
-                else:
-                    return emit_agent(
-                        f"No requests matching '{pattern}' on {target_url}. Try interacting with the page first."
-                    )
             except json.JSONDecodeError:
-                return emit_agent(output[:3000] if output else "hook activated")
+                # Non-JSON jsh output: a non-zero exit or empty stdout is a backend
+                # failure, NOT an empty capture — report honestly, don't fake success.
+                if result.returncode != 0 or not output:
+                    return emit_agent_error(
+                        f"jsh capture failed (exit {result.returncode}): {(result.stderr or output or 'no output').strip()[:300]}"
+                    )
+                return emit_agent(output[:3000])
+            # Valid JSON: a jsh error envelope must surface as an error, not "no match".
+            if result.returncode != 0 or data.get("ok") is False:
+                if _jsh_is_empty_capture(data):
+                    target_url = data.get("target", {}).get("url", "")
+                    return emit_agent(
+                        f"No requests matching '{pattern}'{(' on ' + target_url) if target_url else ''}. Try interacting with the page first."
+                    )
+                return emit_agent_error(f"jsh capture failed: {data.get('error') or data.get('summary') or 'backend error'}")
+            count = data.get("count", 0) or data.get("counts", {}).get("network", 0)
+            target_url = data.get("target", {}).get("url", "")
+            if count > 0:
+                return emit_agent(
+                    f"Captured {count} requests matching '{pattern}' on {target_url}\nArtifact: {data.get('artifact', '')}"
+                )
+            return emit_agent(
+                f"No requests matching '{pattern}' on {target_url}. Try interacting with the page first."
+            )
         print(result.stdout)
         return result.returncode
     except FileNotFoundError:
@@ -97,18 +120,29 @@ def cmd_capture(args: argparse.Namespace) -> int:
             output = result.stdout.strip()
             try:
                 data = json.loads(output)
-                counts = data.get("counts", {})
-                target_url = data.get("target", {}).get("url", "")
-                net = counts.get("network", 0)
-                replay = counts.get("replayCandidates", 0)
-                lines = [f"Captured on {target_url}: {net} network requests, {replay} replay candidates"]
-                if data.get("artifact"):
-                    lines.append(f"Artifact: {data['artifact']}")
-                if data.get("next_command"):
-                    lines.append(f"Next: {data['next_command']}")
-                return emit_agent("\n".join(lines))
             except json.JSONDecodeError:
-                return emit_agent(output[:3000] if output else "no captures")
+                if result.returncode != 0 or not output:
+                    return emit_agent_error(
+                        f"jsh capture failed (exit {result.returncode}): {(result.stderr or output or 'no output').strip()[:300]}"
+                    )
+                return emit_agent(output[:3000])
+            if result.returncode != 0 or data.get("ok") is False:
+                if _jsh_is_empty_capture(data):
+                    target_url = data.get("target", {}).get("url", "")
+                    return emit_agent(
+                        f"No network captured{(' on ' + target_url) if target_url else ''}. Try interacting with the page first."
+                    )
+                return emit_agent_error(f"jsh capture failed: {data.get('error') or data.get('summary') or 'backend error'}")
+            counts = data.get("counts", {})
+            target_url = data.get("target", {}).get("url", "")
+            net = counts.get("network", 0)
+            replay = counts.get("replayCandidates", 0)
+            lines = [f"Captured on {target_url}: {net} network requests, {replay} replay candidates"]
+            if data.get("artifact"):
+                lines.append(f"Artifact: {data['artifact']}")
+            if data.get("next_command"):
+                lines.append(f"Next: {data['next_command']}")
+            return emit_agent("\n".join(lines))
         print(result.stdout)
         return result.returncode
     except FileNotFoundError:

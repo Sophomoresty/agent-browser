@@ -16,7 +16,7 @@ from agent_browser import cdp
 
 _MON_PATH = Path(__file__).with_name("change_monitor.js")
 _MON_JS: str | None = None
-_MON_TIMEOUT = 15.0
+_MON_TIMEOUT = 10.0
 
 
 def _load_monitor_js() -> str:
@@ -27,16 +27,12 @@ def _load_monitor_js() -> str:
 
 
 def _eval(port: int, target_id: str, expr: str, *, timeout: float) -> dict[str, Any]:
-    """Direct node CDP eval (bypass accel timeout, like simphtml)."""
-    tab = next((t for t in cdp.tabs(port) if t.get("id") == target_id), None)
-    if not tab or not tab.get("webSocketDebuggerUrl"):
-        return {"ok": False, "error": "tab_not_found"}
-    res = cdp.node_cdp_call(
-        tab["webSocketDebuggerUrl"],
-        "Runtime.evaluate",
-        {"expression": expr, "awaitPromise": True, "returnByValue": True},
-        timeout=timeout,
-    )
+    """Eval via the standard cdp.eval_tab fast path (accel pool when available).
+
+    The monitor scripts are small and quick, so unlike simphtml they don't need a
+    dedicated long-budget node call — using the pooled path keeps `do --monitor`
+    snappy (no per-call node subprocess spawn)."""
+    res = cdp.eval_tab(port, target_id, expr, timeout=timeout)
     if not res.get("ok"):
         return {"ok": False, "error": res.get("error") or "cdp eval failed"}
     rr = res.get("response", {}).get("result", {})

@@ -39,11 +39,30 @@ def cmd_do(args: argparse.Namespace) -> int:
     refs_state = read_refs()
     refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
     target_id = refs_state.get("targetId") or tab["id"]
+    frame = getattr(args, "frame", None)
 
     if not ref:
         if is_agent_mode(args):
             return emit_agent_error("missing ref. Use: ab do @e1 click")
         return emit(make(False, "do", "ref required"), compact=True)
+
+    # --frame mode: in-frame elements have no @eN refs (simphtml doesn't pierce
+    # iframes), so the positional `ref` is a raw CSS selector resolved inside the
+    # frame. Skip the top-level ref lookup entirely.
+    if frame:
+        result = _dispatch_action(port, target_id, {"cssSelector": ref, "ref": ref}, action, value, refs, frame=frame)
+        append_event("do", {"ref": ref, "action": action, "frame": frame, "ok": result.get("ok")})
+        if is_agent_mode(args):
+            return emit_agent(format_action_result(result, ref=ref, action=action))
+        return emit(
+            make(
+                result.get("ok", False),
+                "do",
+                "action done" if result.get("ok") else "action failed",
+                data={"ref": ref, "action": action, "frame": frame, "result": result},
+            ),
+            compact=True,
+        )
 
     try:
         idx = int(str(ref).lstrip("@e")) - 1
@@ -57,7 +76,7 @@ def cmd_do(args: argparse.Namespace) -> int:
             return emit_agent_error(f"ref {ref} not found ({len(refs)} available). Run: ab look")
         return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}), compact=True)
 
-    before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10).get("snapshot"))
+    before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10, write_state=False).get("snapshot"))
 
     # --monitor (default on for do): snapshot a structural baseline before the
     # action so we can report exactly what changed in the DOM afterwards.
@@ -67,9 +86,21 @@ def cmd_do(args: argparse.Namespace) -> int:
 
         monitor_on = start_monitor(port, target_id)
 
+    # --monitor (default on for do): snapshot a structural baseline before the
+    # action so we can report exactly what changed in the DOM afterwards. When the
+    # monitor is on it supersedes the coarse before/after page_snapshot signature,
+    # so we skip those heavier snapshots entirely for speed.
+    monitor_on = getattr(args, "monitor", True)
+    before = {}
+    if monitor_on:
+        from agent_browser.monitor import start_monitor
+
+        monitor_on = start_monitor(port, target_id)
+    if not monitor_on:
+        before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10, write_state=False).get("snapshot"))
+
     ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
-    frame = getattr(args, "frame", None)
-    result = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=frame)
+    result = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=None)
 
     # --wait "@eM" or "selector": after the action, wait for the target to appear.
     wait_target = getattr(args, "wait", None)
@@ -91,27 +122,38 @@ def cmd_do(args: argparse.Namespace) -> int:
         if report.get("ok"):
             monitor_changes = report
 
-    after_snap = page_snapshot(port, target_id, mode="all", limit=10).get("snapshot")
-    after = dom_signature(after_snap)
-    changes = {
-        "url_changed": before.get("url") != after.get("url"),
-        "element_delta": int(after.get("refs") or 0) - int(before.get("refs") or 0),
-        "visible_delta": int(after.get("textLength") or 0) - int(before.get("textLength") or 0),
-    }
+    # The precise monitor diff supersedes the coarse signature delta; only take the
+    # extra after-snapshot when monitoring is unavailable.
+    if monitor_changes is not None:
+        counts = monitor_changes.get("counts") or {}
+        changes = {
+            "element_delta": int(counts.get("added") or 0) - int(counts.get("removed") or 0),
+            "transient_count": int(counts.get("transients") or 0),
+        }
+    else:
+        after = dom_signature(page_snapshot(port, target_id, mode="all", limit=10, write_state=False).get("snapshot"))
+        changes = {
+            "url_changed": before.get("url") != after.get("url"),
+            "element_delta": int(after.get("refs") or 0) - int(before.get("refs") or 0),
+            "visible_delta": int(after.get("textLength") or 0) - int(before.get("textLength") or 0),
+        }
 
     append_event("do", {"ref": ref, "action": action, "ok": result.get("ok")})
 
     if is_agent_mode(args):
         line = format_action_result(result, ref=ref, action=action)
-        change_line = format_changes(changes)
         if wait_info is not None:
             line += f"\nwait {wait_info['target']}: {'satisfied' if wait_info['satisfied'] else 'TIMEOUT'}"
         if monitor_changes is not None:
+            # Monitor diff is the authoritative change line; the coarse signature
+            # delta is suppressed to avoid a second, less precise summary.
             from agent_browser.monitor import format_changes_report
 
             mline = format_changes_report(monitor_changes)
             if mline:
                 line += f"\n{mline}"
+            return emit_agent(line)
+        change_line = format_changes(changes)
         return emit_agent(f"{line}\n{change_line}" if change_line else line)
     return emit(
         make(

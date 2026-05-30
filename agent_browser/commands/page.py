@@ -194,7 +194,14 @@ def _snapshot_script() -> str:
 
 
 def page_snapshot(
-    port: int, target_id: str, *, mode: str = "all", limit: int = 30, offset: int = 0, filter_opts: dict | None = None
+    port: int,
+    target_id: str,
+    *,
+    mode: str = "all",
+    limit: int = 30,
+    offset: int = 0,
+    filter_opts: dict | None = None,
+    write_state: bool = True,
 ) -> dict[str, Any]:
     if filter_opts and any(filter_opts.values()):
         from agent_browser.commands.snapshot_filter import build_filter_script
@@ -283,9 +290,18 @@ def page_snapshot(
         }
     if "refs" in value:
         value["refs"] = value.get("refs", [])[:limit]
-        write_refs(
-            {"targetId": target_id, "url": value.get("url"), "refs": value.get("refs", []), "generated_at": time.time()}
-        )
+        # write_state=False lets callers (e.g. `do`'s before/after dom_signature)
+        # take a throwaway snapshot WITHOUT clobbering the sticky refs state, which
+        # holds simphtml refs that carry cssSelector for element targeting.
+        if write_state:
+            write_refs(
+                {
+                    "targetId": target_id,
+                    "url": value.get("url"),
+                    "refs": value.get("refs", []),
+                    "generated_at": time.time(),
+                }
+            )
     seq = append_event("observe", {"targetId": target_id, "url": value.get("url"), "mode": mode})
     return {"ok": True, "snapshot": value, "artifacts": artifacts, "seq": seq}
 

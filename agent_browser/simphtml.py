@@ -214,6 +214,13 @@ def simphtml_snapshot(
     {ok: False, error, ...} — never a fake-success empty snapshot."""
     res = _eval_simphtml(port, target_id, {"limit": limit, "text_only": text_only}, timeout=timeout)
     if not res.get("ok"):
+        # First injection failure can be CSP blocking the inline script — disable
+        # CSP best-effort and retry once before reporting an honest failure.
+        from agent_browser.auto_recover import _bypass_csp
+
+        _bypass_csp(port, target_id)
+        res = _eval_simphtml(port, target_id, {"limit": limit, "text_only": text_only}, timeout=timeout)
+    if not res.get("ok"):
         return res
     snap = res["snapshot"]
     refs = snap.get("refs") or []

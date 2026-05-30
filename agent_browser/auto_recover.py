@@ -14,7 +14,9 @@ T = TypeVar("T")
 
 def _bypass_csp(port: int, target_id: str) -> None:
     """Best-effort: disable CSP on the tab so injected scripts (simphtml,
-    monitor) run on strict-CSP sites. Failure is harmless and ignored."""
+    monitor) run on strict-CSP sites. Failure is harmless and ignored. Called
+    explicitly by injection paths (look/go snapshot) rather than on every
+    ensure_tab, so plain do/eval/wait don't pay the per-call CDP round trip."""
     if not target_id:
         return
     try:
@@ -52,7 +54,6 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
     if url:
         selected = select_tab(port, url=url)
         if selected.get("ok"):
-            _bypass_csp(port, selected["tab"].get("id", ""))
             return {"ok": True, "tab": selected["tab"], "source": "existing"}
         from agent_browser.target_lifecycle import resolve_target
 
@@ -73,13 +74,11 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
         tabs = cdp.tabs(port)
         tab = next((t for t in tabs if t.get("id") == sticky_id), None)
         if tab:
-            _bypass_csp(port, sticky_id)
             return {"ok": True, "tab": tab, "source": "sticky"}
 
     tabs = cdp.tabs(port)
     page_tabs = [t for t in tabs if t.get("type") == "page"]
     if page_tabs:
-        _bypass_csp(port, page_tabs[0].get("id", ""))
         return {"ok": True, "tab": page_tabs[0], "source": "existing"}
     return {"ok": False, "error": "no_tabs_available"}
 

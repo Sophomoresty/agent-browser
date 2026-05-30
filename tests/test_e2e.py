@@ -222,3 +222,92 @@ class TestAccelDaemon:
         data = json.loads(r.stdout)
         assert data["ok"] is True
         assert data["result"] == 42
+
+
+# === Scenario A-C: Phase 4 end-to-end regression (simphtml + rich actions) ===
+
+
+def _stage_fixture(name: str, html: str) -> str:
+    """Write an HTML fixture to a Windows-accessible dir and return its file URL,
+    or "" when not on WSL/Windows (caller skips)."""
+
+    try:
+        from agent_browser.bridge import _wsl_to_windows_path
+        from agent_browser.config import WINDOWS_HOME
+    except Exception:
+        return ""
+    d = WINDOWS_HOME / "AppData/Local/agent-browser-cli/e2e"
+    d.mkdir(parents=True, exist_ok=True)
+    dest = d / name
+    dest.write_text(html, encoding="utf-8")
+    win = _wsl_to_windows_path(dest)
+    if not win:
+        return ""
+    return "file:///" + win.replace("\\", "/")
+
+
+_LOGIN_HTML = """<!doctype html><meta charset=utf-8><title>Login</title>
+<form onsubmit="event.preventDefault();var w=document.getElementById('welcome');w.textContent='Welcome '+document.getElementById('u').value;w.style.display='block'">
+<input type=text id=u placeholder=user><input type=password id=p placeholder=pass>
+<button type=submit id=s>Log in</button></form><div id=welcome style=display:none></div>"""
+
+_FORM_HTML = """<!doctype html><meta charset=utf-8><title>Form</title>
+<form onsubmit="event.preventDefault();document.getElementById('r').textContent='OK size='+document.getElementById('z').value+' files='+document.getElementById('f').files.length;document.getElementById('r').style.display='block'">
+<input type=text id=n placeholder=name><select id=z><option>small</option><option>large</option></select>
+<input type=file id=f><button type=submit id=g>Submit</button></form><div id=r style=display:none></div>"""
+
+_IFRAME_HTML = """<!doctype html><meta charset=utf-8><title>Iframe</title>
+<iframe id=fr srcdoc='<input id=inner value=start><button id=b>go</button>'></iframe>"""
+
+
+@skip_no_chrome
+class TestPhase4E2E:
+    def test_scenario_a_login_flow(self):
+        url = _stage_fixture("login.html", _LOGIN_HTML)
+        if not url:
+            pytest.skip("fixture staging unavailable")
+        ab("go", url)
+        ab("look")
+        ab("do", "@e1", "fill", "--value", "alice")
+        ab("do", "@e2", "fill", "--value", "pw")
+        r = ab("do", "@e3", "click", "--wait", "#welcome")
+        assert r.get("ok") is True
+        val = ab("eval", "document.getElementById('welcome').textContent")
+        assert "Welcome alice" in str(val.get("data", {}).get("value", ""))
+
+    def test_scenario_b_form_submit(self, tmp_path):
+        url = _stage_fixture("form.html", _FORM_HTML)
+        if not url:
+            pytest.skip("fixture staging unavailable")
+        upload = tmp_path / "u.txt"
+        upload.write_text("data", encoding="utf-8")
+        ab("go", url)
+        ab("look")
+        ab("do", "@e1", "fill", "--value", "Bob", "--no-monitor")
+        ab("do", "@e2", "select", "--value", "large", "--no-monitor")
+        ab("do", "@e3", "upload", "--value", str(upload), "--no-monitor")
+        r = ab("do", "@e4", "click", "--wait", "#r")
+        assert r.get("ok") is True
+        val = ab("eval", "document.getElementById('r').textContent")
+        text = str(val.get("data", {}).get("value", ""))
+        assert "size=large" in text and "files=1" in text
+
+    def test_scenario_c_iframe_action(self):
+        url = _stage_fixture("iframe.html", _IFRAME_HTML)
+        if not url:
+            pytest.skip("fixture staging unavailable")
+        ab("go", url)
+        ab("do", "#inner", "fill", "--frame", "iframe#fr", "--value", "FRAME_OK")
+        r = ab("do", "#inner", "get", "--frame", "iframe#fr")
+        assert r.get("ok") is True
+        assert "FRAME_OK" in str(r.get("data", {}).get("result", {}).get("text", ""))
+
+    def test_perf_look_under_3s(self):
+        import time
+
+        ab("go", "https://example.com")
+        t = time.time()
+        r = ab("look")
+        assert r.get("ok") is True
+        assert time.time() - t < 3.0
+

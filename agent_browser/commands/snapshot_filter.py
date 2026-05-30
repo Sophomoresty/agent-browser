@@ -29,7 +29,7 @@ def build_filter_script(
   const norm = (v) => String(v || '').trim().replace(/\s+/g, ' ');
   const visible = (e) => {{
     const s = getComputedStyle(e), r = e.getBoundingClientRect();
-    return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0;
+    return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0 && r.width > 0 && r.height > 0;
   }};
   const isInteractive = (e) => {{
     const tag = e.tagName.toLowerCase();

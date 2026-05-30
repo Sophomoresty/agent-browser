@@ -40,6 +40,13 @@ def test_empty_capture_false_when_counts_nonzero():
     assert facade_net._jsh_is_empty_capture(data) is False
 
 
+def test_empty_capture_false_for_malformed_envelope_without_marker():
+    # ok:false, zero counts, but NO error marker -> a malformed/real failure, not
+    # an empty capture; must not be mistaken for benign empty (would fake success).
+    data = {"ok": False, "counts": {"network": 0, "cdpEvents": 0, "replayCandidates": 0, "storageCookies": 0}}
+    assert facade_net._jsh_is_empty_capture(data) is False
+
+
 # --------------------------------------------------------------------------- cmd_hook honesty
 
 

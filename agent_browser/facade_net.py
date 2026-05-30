@@ -41,11 +41,13 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 def _jsh_is_empty_capture(data: dict) -> bool:
     """jsh models 'no traffic captured' as ok:false/no_network_delta with all
     counts zero. That's a benign empty result, not a backend failure — callers
-    surface it as an actionable hint rather than an error, without faking success."""
+    surface it as an actionable hint rather than an error, without faking success.
+    Requires an explicit empty marker so a malformed failure envelope (real error,
+    no error field) is NOT mistaken for an empty capture."""
     counts = data.get("counts") or {}
     err = str(data.get("error") or "")
     zero = all(int(counts.get(k) or 0) == 0 for k in ("network", "cdpEvents", "replayCandidates", "storageCookies"))
-    return zero and ("no_network_delta" in err or "no_delta" in err or err == "")
+    return zero and ("no_network_delta" in err or "no_delta" in err)
 
 
 def cmd_hook(args: argparse.Namespace) -> int:

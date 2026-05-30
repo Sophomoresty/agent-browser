@@ -14,13 +14,13 @@ def run_usage_audit(capsys, tmp_path, text: str, *, strict: bool = True):
     return code, json.loads(out)
 
 
-def test_usage_audit_strict_blocks_repeated_observe_without_high_level(capsys, tmp_path):
+def test_usage_audit_strict_blocks_repeated_look_without_high_level(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
         """
-        agent-browser-cli observe --mode refs --compact
-        agent-browser-cli page-fetch /api/me --url https://target.example --compact
+        agent-browser-cli look --compact
+        agent-browser-cli fetch /api/me --compact
         """,
         strict=True,
     )
@@ -28,7 +28,7 @@ def test_usage_audit_strict_blocks_repeated_observe_without_high_level(capsys, t
     assert code == 1
     assert payload["ok"] is False
     assert payload["failure"]["error_class"] == "usage_audit_blocking_findings"
-    assert payload["data"]["blockingFindings"][0]["code"] == "observe_page_fetch_without_high_level"
+    assert payload["data"]["blockingFindings"][0]["code"] == "look_fetch_without_high_level"
 
 
 def test_usage_audit_accepts_high_level_extract_and_jsh_handoff(capsys, tmp_path):
@@ -37,7 +37,7 @@ def test_usage_audit_accepts_high_level_extract_and_jsh_handoff(capsys, tmp_path
         tmp_path,
         """
         agent-browser-cli task extract https://target.example --mode links --compact
-        agent-browser-cli page-fetch /api/me --url https://target.example --compact
+        agent-browser-cli fetch /api/me --compact
         jsh cdp capture-current --filter api --compact
         """,
         strict=True,
@@ -53,7 +53,7 @@ def test_usage_audit_non_strict_reports_but_does_not_fail(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli observe --compact\nagent-browser-cli page-fetch /x --compact\n",
+        "agent-browser-cli look --compact\nagent-browser-cli fetch /x --compact\n",
         strict=False,
     )
 
@@ -113,8 +113,8 @@ def test_usage_audit_accepts_jshook_handoff_word(capsys, tmp_path):
         capsys,
         tmp_path,
         """
-        agent-browser-cli page-fetch /api/a --compact
-        agent-browser-cli page-fetch /api/b --compact
+        agent-browser-cli fetch /api/a --compact
+        agent-browser-cli fetch /api/b --compact
         switch to jshook for replay
         """,
         strict=True,
@@ -129,7 +129,7 @@ def test_usage_audit_blocks_download_intent_without_task_download(capsys, tmp_pa
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "need download browser-backed file\nagent-browser-cli observe --compact\n",
+        "need download browser-backed file\nagent-browser-cli look --compact\n",
         strict=True,
     )
 
@@ -151,40 +151,40 @@ def test_usage_audit_reports_cookie_sync_dry_run_without_execute_as_p4(capsys, t
     assert payload["data"]["blockingFindings"] == []
 
 
-def test_usage_audit_blocks_reverse_page_fetch_without_jsh(capsys, tmp_path):
+def test_usage_audit_blocks_reverse_fetch_without_jsh(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
         """
         token replay required
         agent-browser-cli task extract https://target.example --mode links --compact
-        agent-browser-cli page-fetch /api/a --compact
-        agent-browser-cli page-fetch /api/b --compact
+        agent-browser-cli fetch /api/a --compact
+        agent-browser-cli fetch /api/b --compact
         """,
         strict=True,
     )
 
     assert code == 1
     codes = [item["code"] for item in payload["data"]["blockingFindings"]]
-    assert "reverse_like_page_fetch_without_jsh" in codes
+    assert "reverse_like_fetch_without_jsh" in codes
 
 
-def test_usage_audit_blocks_repeated_observe_only_without_high_level(capsys, tmp_path):
+def test_usage_audit_blocks_repeated_look_only_without_high_level(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli observe --mode refs --compact\nagent-browser-cli observe --mode all --compact\n",
+        "agent-browser-cli look --compact\nagent-browser-cli scan-page --mode all --compact\n",
         strict=True,
     )
 
     assert code == 1
-    assert payload["data"]["blockingFindings"][0]["code"] == "observe_page_fetch_without_high_level"
+    assert payload["data"]["blockingFindings"][0]["code"] == "look_fetch_without_high_level"
 
 
 def test_audit_fails_when_usage_session_has_p3(monkeypatch, capsys, tmp_path):
     session = tmp_path / "bad.jsonl"
     session.write_text(
-        "agent-browser-cli observe --compact\nagent-browser-cli page-fetch /x --compact\n", encoding="utf-8"
+        "agent-browser-cli look --compact\nagent-browser-cli fetch /x --compact\n", encoding="utf-8"
     )
 
     monkeypatch.setattr(schema.bridge, "_windows_extension_dir", lambda: {"ok": True})
@@ -199,4 +199,4 @@ def test_audit_fails_when_usage_session_has_p3(monkeypatch, capsys, tmp_path):
     assert payload["ok"] is False
     usage_check = next(c for c in payload["data"]["checks"] if c["name"] == "usage_audit_checker")
     assert usage_check["ok"] is False
-    assert usage_check["blockingFindings"][0]["code"] == "observe_page_fetch_without_high_level"
+    assert usage_check["blockingFindings"][0]["code"] == "look_fetch_without_high_level"

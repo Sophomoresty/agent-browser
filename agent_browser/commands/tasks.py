@@ -113,7 +113,7 @@ def _missing_cookie_failure(
             "requires": [
                 "target account must finish login in user Chrome; if the site uses bearer tokens instead of cookies, capture API traffic with jsh"
             ],
-            "fallback_command": f"agent-browser-cli open-and-scan {safe_url} --compact",
+            "fallback_command": f"agent-browser-cli go {safe_url} --compact",
         },
     }
 
@@ -379,7 +379,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "tab_no_match",
                         "symptoms": [selected.get("error", "")],
-                        "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"},
+                        "recovery": {"command": "agent-browser-cli go <url> --compact"},
                     },
                 ),
                 compact=args.compact,
@@ -411,7 +411,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                 else {
                     "error_class": result.get("error") or "upload_failed",
                     "symptoms": [str(result.get("error") or "upload failed")],
-                    "recovery": {"command": "agent-browser-cli observe --mode refs --compact"},
+                    "recovery": {"command": "agent-browser-cli look --compact"},
                 },
             ),
             compact=args.compact,
@@ -419,9 +419,9 @@ def cmd_task(args: argparse.Namespace) -> int:
     if args.task_command == "open-observe":
         args.mode = getattr(args, "mode", "all")
         args.open_new = True
-        from agent_browser.commands.interaction import cmd_observe
+        from agent_browser.commands.page import cmd_scan
 
-        return cmd_observe(args)
+        return cmd_scan(args)
     if args.task_command == "extract":
         selected = select_tab(args.port, url=getattr(args, "url", None), open_new=False)
         if not selected.get("ok"):
@@ -434,7 +434,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "tab_no_match",
                         "symptoms": [selected.get("error", "")],
-                        "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"},
+                        "recovery": {"command": "agent-browser-cli go <url> --compact"},
                     },
                 ),
                 compact=args.compact,
@@ -457,7 +457,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                         failure={
                             "error_class": "page_not_ready",
                             "symptoms": [str(ready.get("state") or ready.get("error") or "expected url not ready")],
-                            "recovery": {"command": "agent-browser-cli open-and-scan <url> --compact"},
+                            "recovery": {"command": "agent-browser-cli go <url> --compact"},
                         },
                     ),
                     compact=args.compact,
@@ -476,7 +476,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "snapshot_failed",
                         "symptoms": [snap.get("error", "")],
-                        "recovery": {"command": "agent-browser-cli observe --compact"},
+                        "recovery": {"command": "agent-browser-cli look --compact"},
                     },
                 ),
                 compact=args.compact,

@@ -68,12 +68,15 @@ def cmd_schema_list() -> list[str]:
         "task extract",
         "task download",
         "task upload",
-        "observe",
-        "act",
-        "open-and-scan",
-        "page-fetch",
-        "wait-page",
-        "site guide",
+        "go",
+        "look",
+        "do",
+        "eval",
+        "fetch",
+        "wait",
+        "hook",
+        "capture",
+        "screenshot",
     ]
 
 
@@ -172,7 +175,7 @@ def _classify_ab_command(text: str) -> str | None:
         return None
     if args[0] == "task" and len(args) > 1:
         return "task " + args[1]
-    if args[0] in {"target", "site", "live", "engine"} and len(args) > 1:
+    if args[0] in {"target", "live", "engine"} and len(args) > 1:
         return args[0] + " " + args[1]
     return args[0]
 
@@ -192,21 +195,21 @@ def _session_usage_findings(texts: list[tuple[Path, str]]) -> tuple[list[dict[st
         if local:
             by_file.append({"path": str(path), "commands": local})
     findings: list[dict[str, Any]] = []
-    observe_fetch = counts.get("observe", 0) + counts.get("page-fetch", 0)
+    look_fetch = counts.get("look", 0) + counts.get("scan-page", 0) + counts.get("fetch", 0)
     high_level = sum(
         counts.get(k, 0)
-        for k in ("task extract", "task download", "download", "task upload", "upload", "act", "browser-cdp-command")
+        for k in ("task extract", "task download", "download", "task upload", "upload", "do", "browser-cdp-command")
     )
     has_jsh_handoff = bool(re.search(r"\bjsh\b|jshook", all_text, re.I))
     download_intent = bool(re.search(r"下载|\bdownload\b|文件落盘", all_text, re.I))
     reverse_intent = bool(re.search(r"reverse|replay|token|签名|hook|xhr", all_text, re.I))
-    if observe_fetch >= 2 and high_level == 0 and not has_jsh_handoff:
+    if look_fetch >= 2 and high_level == 0 and not has_jsh_handoff:
         findings.append(
             {
                 "level": "P3",
-                "code": "observe_page_fetch_without_high_level",
-                "summary": "observe/page-fetch repeated but no high-level AB command found",
-                "evidence": {"observePageFetch": observe_fetch, "highLevel": high_level},
+                "code": "look_fetch_without_high_level",
+                "summary": "look/scan-page/fetch repeated but no high-level AB command found",
+                "evidence": {"lookFetch": look_fetch, "highLevel": high_level},
             }
         )
     if download_intent and counts.get("task download", 0) == 0 and counts.get("download", 0) == 0:
@@ -227,13 +230,13 @@ def _session_usage_findings(texts: list[tuple[Path, str]]) -> tuple[list[dict[st
                 "evidence": {"cookieSync": counts.get("cookie-sync", 0)},
             }
         )
-    if reverse_intent and counts.get("page-fetch", 0) > 1 and not has_jsh_handoff:
+    if reverse_intent and counts.get("fetch", 0) > 1 and not has_jsh_handoff:
         findings.append(
             {
                 "level": "P3",
-                "code": "reverse_like_page_fetch_without_jsh",
-                "summary": "reverse-like task uses repeated page-fetch without jsh handoff",
-                "evidence": {"pageFetch": counts.get("page-fetch", 0)},
+                "code": "reverse_like_fetch_without_jsh",
+                "summary": "reverse-like task uses repeated fetch without jsh handoff",
+                "evidence": {"fetch": counts.get("fetch", 0)},
             }
         )
     summary = {"filesScanned": len(texts), "commandCounts": counts, "files": by_file[:20]}
@@ -273,7 +276,7 @@ def cmd_usage_audit(args: argparse.Namespace) -> int:
             "error_class": "usage_audit_blocking_findings",
             "symptoms": [f.get("summary", "") for f in blocking[:5]],
             "recovery": {
-                "command": "use task extract/download/upload/act or jsh handoff according to agent-browser skill"
+                "command": "use task extract/download/upload/do or jsh handoff according to agent-browser skill"
             },
         }
     return emit(
@@ -515,10 +518,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
         else False
     )
     commands_required = [
-        "act",
-        "observe",
-        "page-fetch",
-        "wait-page",
+        "go",
+        "look",
+        "do",
+        "eval",
+        "fetch",
+        "wait",
         "task extract",
         "task download",
         "task upload",
@@ -530,7 +535,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "target protect",
         "upload",
         "scan-page",
-        "site guide",
         "engine doctor",
         "network start",
         "network list",

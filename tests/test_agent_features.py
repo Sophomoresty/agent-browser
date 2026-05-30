@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from agent_browser import facade
+from agent_browser import facade_common, facade_do
 from agent_browser.commands import screenshot as shot
 
 # --------------------------------------------------------------------------- do --batch
@@ -20,43 +20,43 @@ def _do_args(batch=None, ref=None, action="click", value=None, agent=True):
 
 @pytest.fixture
 def _stub_do(monkeypatch):
-    monkeypatch.setattr(facade, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade, "read_refs", lambda: {"targetId": "T1", "refs": [{"i": 0}, {"i": 1}]})
-    monkeypatch.setattr(facade, "append_event", lambda *a, **k: None)
+    monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
+    monkeypatch.setattr(facade_do, "read_refs", lambda: {"targetId": "T1", "refs": [{"i": 0}, {"i": 1}]})
+    monkeypatch.setattr(facade_do, "append_event", lambda *a, **k: None)
 
 
 def test_do_batch_runs_all_steps(_stub_do, monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(facade, "_execute_do", lambda port, tid, s, refs: calls.append(s) or {"ok": True, "tag": "a"})
-    facade.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"fill","value":"x"}]'))
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: calls.append(s) or {"ok": True, "tag": "a"})
+    facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"fill","value":"x"}]'))
     out = capsys.readouterr().out
     assert len(calls) == 2 and "2/2 ok" in out
 
 
 def test_do_batch_stops_on_failure(_stub_do, monkeypatch, capsys):
-    monkeypatch.setattr(facade, "_execute_do", lambda port, tid, s, refs: {"ok": False, "error": "boom"})
-    facade.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"click"}]'))
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: {"ok": False, "error": "boom"})
+    facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"click"}]'))
     out = capsys.readouterr().out
     assert "0/2 ok" in out  # second step not attempted after first fails
 
 
 def test_do_batch_continue_on_error(_stub_do, monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(facade, "_execute_do", lambda port, tid, s, refs: seen.append(s) or {"ok": False, "error": "x"})
-    facade.cmd_do(
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: seen.append(s) or {"ok": False, "error": "x"})
+    facade_do.cmd_do(
         _do_args(batch='[{"ref":"@e1","action":"click","continueOnError":true},{"ref":"@e2","action":"click"}]')
     )
     assert len(seen) == 2  # both attempted despite first failing
 
 
 def test_do_batch_invalid_json(_stub_do, capsys):
-    facade.cmd_do(_do_args(batch="{not json"))
+    facade_do.cmd_do(_do_args(batch="{not json"))
     assert "invalid --batch JSON" in capsys.readouterr().out
 
 
 def test_do_batch_bad_ref(_stub_do, monkeypatch, capsys):
-    monkeypatch.setattr(facade, "_execute_do", lambda *a: {"ok": True})
-    facade.cmd_do(_do_args(batch='[{"ref":"@e99","action":"click"}]'))
+    monkeypatch.setattr(facade_do, "_execute_do", lambda *a: {"ok": True})
+    facade_do.cmd_do(_do_args(batch='[{"ref":"@e99","action":"click"}]'))
     assert "ref not found" in capsys.readouterr().out
 
 
@@ -65,7 +65,7 @@ def test_do_batch_bad_ref(_stub_do, monkeypatch, capsys):
 
 def test_network_idle_true_when_quiet(monkeypatch):
     monkeypatch.setattr(
-        facade.cdp,
+        facade_common.cdp,
         "eval_tab",
         lambda *a, **k: {
             "ok": True,
@@ -76,12 +76,12 @@ def test_network_idle_true_when_quiet(monkeypatch):
     )
     import time
 
-    assert facade._network_idle(1, "T1", quiet_needed=0.6, deadline=time.time() + 5) is True
+    assert facade_common._network_idle(1, "T1", quiet_needed=0.6, deadline=time.time() + 5) is True
 
 
 def test_network_idle_false_when_inflight(monkeypatch):
     monkeypatch.setattr(
-        facade.cdp,
+        facade_common.cdp,
         "eval_tab",
         lambda *a, **k: {
             "ok": True,
@@ -92,7 +92,7 @@ def test_network_idle_false_when_inflight(monkeypatch):
     )
     import time
 
-    assert facade._network_idle(1, "T1", quiet_needed=0.6, deadline=time.time() + 1) is False
+    assert facade_common._network_idle(1, "T1", quiet_needed=0.6, deadline=time.time() + 1) is False
 
 
 # --------------------------------------------------------------------------- inline screenshot

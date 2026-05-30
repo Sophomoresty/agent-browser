@@ -53,7 +53,7 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None) -> dict[str, 
             return {"ok": True, "tab": resolved["target"], "source": "auto_opened"}
         return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}
 
-    # Prefer the tab from last observe/go (sticky tab)
+    # Prefer the tab from last look/go (sticky tab)
     refs_state = read_refs()
     sticky_id = refs_state.get("targetId")
     if sticky_id:

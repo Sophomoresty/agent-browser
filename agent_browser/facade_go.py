@@ -1,0 +1,74 @@
+"""Facade `go` command: open a URL, wait for ready, snapshot refs, optional do/wait."""
+
+from __future__ import annotations
+
+import argparse
+import time
+
+from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_agent_mode
+from agent_browser.auto_recover import ensure_tab
+from agent_browser.commands.page import page_snapshot, wait_ready
+from agent_browser.config import BRIDGE_PORT
+from agent_browser.envelope import emit, make
+from agent_browser.facade_common import _execute_wait
+from agent_browser.facade_do import _execute_do
+from agent_browser.state import write_refs
+
+
+def cmd_go(args: argparse.Namespace) -> int:
+    url = getattr(args, "url", "")
+    port = getattr(args, "port", BRIDGE_PORT)
+
+    tab_result = ensure_tab(port, url=url)
+    if not tab_result["ok"]:
+        if is_agent_mode(args):
+            return emit_agent_error(tab_result.get("error", "failed to open page"))
+        return emit(make(False, "go", "failed to open page", data=tab_result), compact=True)
+
+    tab = tab_result["tab"]
+    wait_ready(port, tab["id"], timeout=8.0, expected_url=url)
+
+    filter_opts = {"interactive_only": True, "compact": True, "max_depth": 0, "selector": "", "include_urls": True}
+    snapshot = page_snapshot(port, tab["id"], mode="refs", limit=80, filter_opts=filter_opts)
+
+    if not snapshot.get("ok"):
+        if is_agent_mode(args):
+            return emit_agent_error("snapshot failed after page load")
+        return emit(make(False, "go", "snapshot failed", data=snapshot), compact=True)
+
+    snap = snapshot.get("snapshot", {})
+    refs = snap.get("refs", [])
+    write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
+
+    # Golden path: --do and --wait
+    do_action = getattr(args, "do", None)
+    wait_cond = getattr(args, "wait_for", None)
+
+    if do_action:
+        do_result = _execute_do(port, tab["id"], do_action, refs)
+        if not do_result.get("ok") and is_agent_mode(args):
+            return emit_agent_error(do_result.get("error", "action failed"))
+        if wait_cond:
+            _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
+        snapshot = page_snapshot(port, tab["id"], mode="refs", limit=80, filter_opts=filter_opts)
+        snap = snapshot.get("snapshot", {}) if snapshot.get("ok") else snap
+        refs = snap.get("refs", [])
+        write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
+    elif wait_cond:
+        _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
+        snapshot = page_snapshot(port, tab["id"], mode="refs", limit=80, filter_opts=filter_opts)
+        snap = snapshot.get("snapshot", {}) if snapshot.get("ok") else snap
+        refs = snap.get("refs", [])
+
+    if is_agent_mode(args):
+        return emit_agent(format_refs(refs, url=snap.get("url", url), title=snap.get("title", "")))
+
+    return emit(
+        make(
+            True,
+            "go",
+            "page loaded",
+            data={"url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")},
+        ),
+        compact=True,
+    )

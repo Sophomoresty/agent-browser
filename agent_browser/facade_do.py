@@ -1,0 +1,217 @@
+"""Facade `do` command: run a single ref action or a JSON batch on the sticky tab."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Any
+
+from agent_browser import cdp
+from agent_browser.agent_output import (
+    emit_agent,
+    emit_agent_error,
+    format_action_result,
+    format_changes,
+    is_agent_mode,
+)
+from agent_browser.auto_recover import ensure_tab
+from agent_browser.commands.page import dom_signature, page_snapshot
+from agent_browser.config import BRIDGE_PORT
+from agent_browser.envelope import emit, make
+from agent_browser.state import append_event, read_refs
+
+
+def cmd_do(args: argparse.Namespace) -> int:
+    port = getattr(args, "port", BRIDGE_PORT)
+    if getattr(args, "batch", None):
+        return _cmd_do_batch(args, port)
+    ref = getattr(args, "ref", "") or ""
+    action = getattr(args, "action", "") or "click"
+    value = getattr(args, "value", None)
+
+    tab_result = ensure_tab(port)
+    if not tab_result["ok"]:
+        if is_agent_mode(args):
+            return emit_agent_error("no page open. Use: ab go <url>")
+        return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
+
+    tab = tab_result["tab"]
+    refs_state = read_refs()
+    refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
+    target_id = refs_state.get("targetId") or tab["id"]
+
+    if not ref:
+        if is_agent_mode(args):
+            return emit_agent_error("missing ref. Use: ab do @e1 click")
+        return emit(make(False, "do", "ref required"), compact=True)
+
+    try:
+        idx = int(str(ref).lstrip("@e")) - 1
+    except ValueError:
+        if is_agent_mode(args):
+            return emit_agent_error(f"invalid ref: {ref}. Format: @e1, @e2, ...")
+        return emit(make(False, "do", f"invalid ref: {ref}"), compact=True)
+
+    if idx < 0 or idx >= len(refs):
+        if is_agent_mode(args):
+            return emit_agent_error(f"ref {ref} not found ({len(refs)} available). Run: ab look")
+        return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}), compact=True)
+
+    before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10).get("snapshot"))
+
+    result = _execute_do(port, target_id, f"{action} {ref}" + (f" {value}" if value else ""), refs)
+
+    after_snap = page_snapshot(port, target_id, mode="all", limit=10).get("snapshot")
+    after = dom_signature(after_snap)
+    changes = {
+        "url_changed": before.get("url") != after.get("url"),
+        "element_delta": int(after.get("refs") or 0) - int(before.get("refs") or 0),
+        "visible_delta": int(after.get("textLength") or 0) - int(before.get("textLength") or 0),
+    }
+
+    append_event("do", {"ref": ref, "action": action, "ok": result.get("ok")})
+
+    if is_agent_mode(args):
+        line = format_action_result(result, ref=ref, action=action)
+        change_line = format_changes(changes)
+        return emit_agent(f"{line}\n{change_line}" if change_line else line)
+    return emit(
+        make(
+            result.get("ok", False),
+            "do",
+            "action done" if result.get("ok") else "action failed",
+            data={"ref": ref, "action": action, "result": result, "changes": changes},
+        ),
+        compact=True,
+    )
+
+
+def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
+    """Run multiple actions in one call: --batch '[{"ref":"@e1","action":"fill","value":"x"},{"ref":"@e2","action":"click"}]'.
+    Steps run sequentially on the sticky tab; refs are re-read before each step so a
+    DOM change from an earlier step is reflected. Stops at the first failed step
+    unless the step has continueOnError:true."""
+    try:
+        steps = json.loads(args.batch)
+    except (json.JSONDecodeError, TypeError) as exc:
+        if is_agent_mode(args):
+            return emit_agent_error(f"invalid --batch JSON: {exc}")
+        return emit(make(False, "do", "invalid --batch JSON", data={"error": str(exc)}), compact=True)
+    if not isinstance(steps, list) or not steps:
+        if is_agent_mode(args):
+            return emit_agent_error("--batch must be a non-empty JSON array of steps")
+        return emit(make(False, "do", "--batch must be a non-empty array"), compact=True)
+
+    tab_result = ensure_tab(port)
+    if not tab_result["ok"]:
+        if is_agent_mode(args):
+            return emit_agent_error("no page open. Use: ab go <url>")
+        return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
+
+    results = []
+    all_ok = True
+    for i, step in enumerate(steps):
+        ref = str(step.get("ref") or "")
+        action = str(step.get("action") or "click")
+        value = step.get("value")
+        refs_state = read_refs()
+        refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
+        target_id = refs_state.get("targetId") or tab_result["tab"]["id"]
+        try:
+            idx = int(ref.lstrip("@e")) - 1
+        except ValueError:
+            results.append({"step": i, "ref": ref, "ok": False, "error": "invalid ref"})
+            all_ok = False
+            if not step.get("continueOnError"):
+                break
+            continue
+        if idx < 0 or idx >= len(refs):
+            results.append({"step": i, "ref": ref, "ok": False, "error": f"ref not found ({len(refs)} available)"})
+            all_ok = False
+            if not step.get("continueOnError"):
+                break
+            continue
+        r = _execute_do(port, target_id, f"{action} {ref}" + (f" {value}" if value else ""), refs)
+        ok = bool(r.get("ok"))
+        results.append({"step": i, "ref": ref, "action": action, "ok": ok, "result": r})
+        append_event("do", {"ref": ref, "action": action, "ok": ok, "batch": True})
+        if not ok:
+            all_ok = False
+            if not step.get("continueOnError"):
+                break
+
+    if is_agent_mode(args):
+        lines = [
+            f"step {r['step']} {r.get('action', '')} {r['ref']}: {'OK' if r['ok'] else 'FAIL ' + str(r.get('error') or (r.get('result') or {}).get('error', ''))}"
+            for r in results
+        ]
+        lines.append(f"batch: {sum(1 for r in results if r['ok'])}/{len(steps)} ok")
+        return emit_agent("\n".join(lines))
+    return emit(
+        make(
+            all_ok,
+            "do",
+            f"batch {sum(1 for r in results if r['ok'])}/{len(steps)} ok",
+            data={"steps": len(steps), "results": results},
+        ),
+        compact=True,
+    )
+
+
+def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
+    parts = do_str.strip().split()
+    if not parts:
+        return {"ok": False, "error": "empty action"}
+
+    action = parts[0] if parts[0] not in ("@e",) and not parts[0].startswith("@e") else "click"
+    ref_str = ""
+    val = None
+
+    for i, p in enumerate(parts):
+        if p.startswith("@e"):
+            ref_str = p
+        elif p in ("click", "fill", "type", "press", "scroll", "get"):
+            action = p
+        else:
+            if action in ("fill", "type") and ref_str:
+                val = " ".join(parts[i:])
+                break
+            elif val is None:
+                val = p
+
+    if not ref_str:
+        ref_str = parts[1] if len(parts) > 1 and parts[1].startswith("@e") else ""
+    if not ref_str:
+        return {"ok": False, "error": "no ref in action string"}
+
+    try:
+        idx = int(ref_str.lstrip("@e")) - 1
+    except ValueError:
+        return {"ok": False, "error": f"invalid ref: {ref_str}"}
+
+    if idx < 0 or idx >= len(refs):
+        return {"ok": False, "error": f"ref {ref_str} out of range (max @e{len(refs)})"}
+
+    payload = json.dumps({"idx": idx, "action": action, "value": val})
+    script = f"""
+(async (payload) => {{
+  const {{idx, action, value}} = payload;
+  const visible = (e) => {{ const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0; }};
+  const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible).slice(0,160);
+  const e = nodes[idx]; if (!e) return {{ok:false, error:'element_gone'}};
+  e.scrollIntoView({{block:'center'}});
+  if (action === 'click') {{ e.click(); return {{ok:true, action, tag:e.tagName.toLowerCase(), url:location.href}}; }}
+  if (action === 'fill' || action === 'type') {{ e.focus(); e.value = value || ''; e.dispatchEvent(new Event('input',{{bubbles:true}})); e.dispatchEvent(new Event('change',{{bubbles:true}})); return {{ok:true, action, tag:e.tagName.toLowerCase()}}; }}
+  if (action === 'press') {{ e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',{{key:value||'Enter',bubbles:true}})); e.dispatchEvent(new KeyboardEvent('keyup',{{key:value||'Enter',bubbles:true}})); return {{ok:true, action, key:value||'Enter'}}; }}
+  if (action === 'get') return {{ok:true, action, text:(e.innerText||e.value||'').trim().slice(0,500), href:e.href||null, tag:e.tagName.toLowerCase()}};
+  if (action === 'scroll') {{ e.scrollIntoView({{block:'center',behavior:'smooth'}}); return {{ok:true, action, tag:e.tagName.toLowerCase()}}; }}
+  return {{ok:false, error:'unsupported action: '+action}};
+}})({payload})
+"""
+    result = cdp.eval_tab(port, target_id, script, timeout=10)
+    value_out = (
+        result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
+    )
+    if isinstance(value_out, dict):
+        return value_out
+    return {"ok": False, "error": "eval failed"}

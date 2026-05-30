@@ -5,8 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from agent_browser.commands.interaction import _build_filter_opts
-from agent_browser.commands.page import page_snapshot, select_tab
+from agent_browser.commands.page import _build_filter_opts, page_snapshot, select_tab
 from agent_browser.config import BRIDGE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import events_since

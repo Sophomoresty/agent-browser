@@ -1,0 +1,177 @@
+"""Facade `eval` command: evaluate JavaScript in the page context and return its value."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Any
+
+from agent_browser import cdp
+from agent_browser.agent_output import emit_agent, emit_agent_error, is_agent_mode
+from agent_browser.auto_recover import ensure_tab
+from agent_browser.config import BRIDGE_PORT
+from agent_browser.envelope import emit, make
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Evaluate arbitrary JavaScript in the current page context and return the value.
+
+    Runs on the page target (so document/fetch/window exist) with awaitPromise so
+    async expressions (e.g. `await fetch(...)`) resolve. This is the page-context
+    eval that `do get` (element-only) and `browser-cdp-command Runtime.evaluate`
+    (browser target, no page context) cannot do.
+    """
+    port = getattr(args, "port", BRIDGE_PORT)
+    expression = getattr(args, "expression", "") or ""
+    timeout = float(getattr(args, "timeout", 20.0) or 20.0)
+    if not expression.strip():
+        if is_agent_mode(args):
+            return emit_agent_error("empty expression. Use: ab eval '<js>'")
+        return emit(make(False, "eval", "empty expression", data={}), compact=True)
+
+    tab_result = ensure_tab(port)
+    if not tab_result["ok"]:
+        if is_agent_mode(args):
+            return emit_agent_error("no page open. Use: ab go <url>")
+        return emit(make(False, "eval", "no tab available", data=tab_result), compact=True)
+
+    tab = tab_result["tab"]
+
+    # Pick the wrapper shape ONCE by static inspection (no trial execution, so a
+    # side-effecting expression is never run twice). Statement bodies declare/return/
+    # throw or chain top-level statements; everything else is an expression that we
+    # auto-return. CDP's native exceptionDetails reports errors — no .catch sentinel
+    # (which could collide with a user value) and no SyntaxError string-matching.
+    if _looks_like_statements(expression):
+        wrapped = f"(async () => {{ {expression}\n }})()"
+        body_mode = True
+    else:
+        wrapped = f"(async () => {{ return ({expression}\n); }})()"
+        body_mode = False
+
+    res = cdp.eval_tab(port, tab["id"], wrapped, timeout=timeout)
+    if not res.get("ok"):
+        # CDP-level error can live in response.error (daemon/node) or in res.error.
+        resp_err = (res.get("response") or {}).get("error") if isinstance(res.get("response"), dict) else None
+        if isinstance(resp_err, dict) and resp_err.get("message"):
+            err = _clarify_eval_error(str(resp_err["message"]))
+        else:
+            err = _clarify_eval_error(res.get("error") or "cdp eval failed")
+        value = None
+    else:
+        rr = res.get("response", {}).get("result", {})
+        exc = rr.get("exceptionDetails")
+        err = _exc_text(exc) if exc else None
+        value = rr.get("result", {}).get("value") if not err else None
+
+    if is_agent_mode(args):
+        if err:
+            return emit_agent_error(f"eval error: {err}")
+        if value is None and body_mode:
+            return emit_agent("(no return value)")
+        return emit_agent(json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value)
+    ok = err is None
+    return emit(
+        make(
+            ok, "eval", "eval done" if ok else "eval failed", data={"value": value, "error": err, "bodyMode": body_mode}
+        ),
+        compact=True,
+    )
+
+
+_STMT_START = (
+    "const ",
+    "let ",
+    "var ",
+    "if ",
+    "if(",
+    "for ",
+    "for(",
+    "while ",
+    "while(",
+    "function ",
+    "function(",
+    "return ",
+    "return;",
+    "throw ",
+    "switch ",
+    "switch(",
+    "do ",
+    "do{",
+    "try ",
+    "try{",
+    "class ",
+)
+
+
+def _looks_like_statements(expr: str) -> bool:
+    """Heuristic: does this JS need a function-body wrapper (its own return) rather
+    than expression auto-return?
+
+    Body mode only when the code STARTS with a statement keyword (const/let/return/
+    throw/if/for/...) or has a top-level statement separator (a `;` outside any
+    string/bracket with more code after it). A bare expression that merely CONTAINS
+    the words return/throw inside a string or call (e.g. `'please return'`,
+    `x.includes("return")`, `qs(".throwaway")`) is an expression, not a body — those
+    must NOT be misclassified (doing so silently dropped their value)."""
+    s = expr.strip()
+    if s.startswith(_STMT_START):
+        return True
+    return _has_top_level_semicolon(s)
+
+
+def _has_top_level_semicolon(s: str) -> bool:
+    """True if there's a `;` at paren/bracket/brace depth 0, outside strings/regex,
+    with non-whitespace after it (i.e. multiple top-level statements)."""
+    depth = 0
+    i = 0
+    n = len(s)
+    quote = None  # active string delimiter: ' " `
+    while i < n:
+        c = s[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"`":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == ";" and depth == 0:
+            if s[i + 1 :].strip():
+                return True
+        i += 1
+    return False
+
+
+def _exc_text(exc: dict[str, Any]) -> str:
+    detail = exc.get("exception") or {}
+    return str(detail.get("description") or detail.get("className") or exc.get("text") or exc)[:500]
+
+
+def _clarify_eval_error(err: str) -> str:
+    """Surface the real CDP error instead of a generic 'cdp eval failed'. The node
+    path packs the CDP error as a JSON string; pull out its message and add a hint
+    for the common non-serializable-return case (Symbol/window/etc.)."""
+    msg = err
+    try:
+        inner = json.loads(err) if isinstance(err, str) and err.strip().startswith("{") else None
+        if isinstance(inner, dict):
+            msg = str(
+                inner.get("error", {}).get("message")
+                if isinstance(inner.get("error"), dict)
+                else inner.get("error") or err
+            )
+    except Exception:
+        msg = err
+    if "couldn't be returned by value" in msg or "could not be returned" in msg.lower():
+        return (
+            f"{msg} (value is not JSON-serializable; return a serializable projection, e.g. String(x) or {{...fields}})"
+        )
+    return msg

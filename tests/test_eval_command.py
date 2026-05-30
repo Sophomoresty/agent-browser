@@ -1,4 +1,4 @@
-"""Unit tests for the `eval` page-context JS command (facade.cmd_eval).
+"""Unit tests for the `eval` page-context JS command (facade_eval.cmd_eval).
 
 Stubs cdp.eval_tab so no live browser is needed. Verifies the single-execution
 design: static mode selection (expression vs body), no double execution, native
@@ -11,7 +11,7 @@ import argparse
 
 import pytest
 
-from agent_browser import facade
+from agent_browser import facade_eval as facade
 
 
 def _args(expression, agent=True):

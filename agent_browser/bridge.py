@@ -708,27 +708,70 @@ def hide_managed_chrome_if_needed(port: int = CHROME_PORT) -> dict[str, Any]:
 
 
 def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
-    sw = 5 if visible else 0
-    pos = "0,0" if visible else "-32000,-32000"
+    sw = 9 if visible else 0
+    x, y, w, h = ("0", "0", "1920", "1080") if visible else ("-32000", "-32000", "1920", "1080")
     visible_literal = "$true" if visible else "$false"
+    ok_expr = (
+        "$vis -and $r.Left -ge -50 -and $r.Top -ge -50"
+        if visible
+        else "(-not $vis) -or ($r.Left -le -30000 -and $r.Top -le -30000)"
+    )
     ps = f"""
-$sig=@'
-[DllImport("user32.dll")]
-public static extern bool ShowWindowAsync(IntPtr hWnd,int nCmdShow);
+$src=@'
+using System;
+using System.Runtime.InteropServices;
+public static class W {{
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd,int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd,int X,int Y,int nWidth,int nHeight,bool bRepaint);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  public struct RECT {{ public int Left; public int Top; public int Right; public int Bottom; }}
+}}
 '@
-$sig2=@'
-[DllImport("user32.dll")]
-public static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int X,int Y,int cx,int cy,uint uFlags);
-'@
-Add-Type -MemberDefinition $sig -Name W -Namespace Native -ErrorAction SilentlyContinue
-Add-Type -MemberDefinition $sig2 -Name P -Namespace Native -ErrorAction SilentlyContinue
+Add-Type -TypeDefinition $src -ErrorAction SilentlyContinue
 $p=Get-CimInstance Win32_Process | Where-Object {{$_.Name -eq 'chrome.exe' -and $_.CommandLine -like '*remote-debugging-port={port}*' -and $_.CommandLine -like '*chrome-for-testing*'}} | Select-Object -First 1
 if($null -eq $p){{[Console]::Out.Write('{{"ok":false,"error":"managed Chrome process not found"}}'); exit 0}}
 $proc=Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
-if($null -eq $proc -or $proc.MainWindowHandle -eq 0){{[Console]::Out.Write('{{"ok":false,"error":"window handle not found"}}'); exit 0}}
-[Native.W]::ShowWindowAsync($proc.MainWindowHandle,{sw}) | Out-Null
-[Native.P]::SetWindowPos($proc.MainWindowHandle,[IntPtr]::Zero,{pos},1920,1080,0x0040) | Out-Null
-[Console]::Out.Write((@{{ok=$true;pid=$p.ProcessId;visible={visible_literal}}} | ConvertTo-Json -Compress))
+if($null -eq $proc){{[Console]::Out.Write('{{"ok":false,"error":"managed Chrome process vanished"}}'); exit 0}}
+$hwnd = $proc.MainWindowHandle
+if($hwnd -eq 0) {{
+  $script:found=[IntPtr]::Zero
+  $cb=[W+EnumProc]{{ param($h,$l) $wpid=0; [W]::GetWindowThreadProcessId($h,[ref]$wpid)|Out-Null; if($wpid -eq [uint32]$p.ProcessId){{ $script:found=$h; return $false }}; return $true }}
+  [W]::EnumWindows($cb,[IntPtr]::Zero) | Out-Null
+  $hwnd=$script:found
+}}
+if($hwnd -eq 0 -or $hwnd -eq [IntPtr]::Zero){{[Console]::Out.Write('{{"ok":false,"error":"window handle not found"}}'); exit 0}}
+[W]::ShowWindowAsync($hwnd,{sw}) | Out-Null
+Start-Sleep -Milliseconds 200
+$move = [W]::MoveWindow($hwnd,{x},{y},{w},{h},$true)
+if ({visible_literal}) {{
+  Start-Sleep -Milliseconds 150
+  [W]::SetForegroundWindow($hwnd) | Out-Null
+}}
+$r = New-Object W+RECT
+[W]::GetWindowRect($hwnd,[ref]$r) | Out-Null
+$vis = [W]::IsWindowVisible($hwnd)
+$ok = {ok_expr}
+[Console]::Out.Write((@{{
+  ok=$ok;
+  pid=$p.ProcessId;
+  visible={visible_literal};
+  actualVisible=$vis;
+  hwnd=('0x{{0:X}}' -f $hwnd.ToInt64());
+  move=$move;
+  rect=@{{
+    left=$r.Left;
+    top=$r.Top;
+    right=$r.Right;
+    bottom=$r.Bottom;
+    width=($r.Right-$r.Left);
+    height=($r.Bottom-$r.Top);
+  }}
+}} | ConvertTo-Json -Compress))
 """
     transport = _pwsh(ps, timeout=15)
     stdout = str(transport.get("stdout") or "").strip()

@@ -122,8 +122,8 @@ def test_cookie_sync_execute_ignores_cf_clearance_and_cfuvid_as_auth_candidates(
 
     code, payload = run_cookie_sync(capsys)
 
-    assert code == 0
-    assert payload["ok"] is True
+    assert code == 1
+    assert payload["ok"] is False
     assert payload["data"]["ready"] is False
     assert payload["data"]["authCandidateCount"] == 0
     assert payload["data"]["authState"] == "third_party_only"

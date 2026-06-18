@@ -217,7 +217,12 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
         )
         failure_rows = {**rows, "checked": rows.get("checked") or rows.get("sqliteChecked") or []}
         failure = _missing_cookie_failure(failure_rows, args, ready=bool(summary["ready"]))
-        ok = not (failure and failure.get("error_class") == "cookie_source_locked")
+        # Agent-facing contract: ok=true means the dry-run found at least one
+        # auth cookie candidate and the next --execute step is meaningful.  A
+        # mechanically successful scan that only finds analytics/third-party
+        # cookies must be a failing/recoverable state, otherwise agents treat it
+        # as synced login state and continue into a false authenticated flow.
+        ok = bool(summary["ready"])
         return emit(
             make(
                 ok,

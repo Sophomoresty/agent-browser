@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from argparse import Namespace
 
 from agent_browser.commands import tasks
+from agent_browser import cookies as cookie_mod
 from agent_browser.cookies import _candidate_cookie_urls, live_cookie_rows
 
 
@@ -23,7 +25,7 @@ def run_cookie_sync(capsys, **kwargs):
     return code, json.loads(out)
 
 
-def test_auto_cookie_sync_dry_run_prefers_sqlite_when_live_has_only_third_party_cookies(monkeypatch, capsys):
+def test_auto_cookie_sync_dry_run_uses_live_when_live_has_only_third_party_cookies(monkeypatch, capsys):
     def fake_live(domain, *, port, limit, include_values=True, **kwargs):
         return {
             "ok": True,
@@ -37,21 +39,7 @@ def test_auto_cookie_sync_dry_run_prefers_sqlite_when_live_has_only_third_party_
         }
 
     def fake_sqlite(domain, *, limit, include_values, all_profiles):
-        return {
-            "ok": True,
-            "domain": domain,
-            "source": "sqlite:Default",
-            "count": 1,
-            "cookies": [
-                {
-                    "host_key": ".pixel.try-chatapi.com",
-                    "name": "session",
-                    "path": "/",
-                    "encrypted_len": 64,
-                    "value_present": False,
-                },
-            ],
-        }
+        raise AssertionError("sqlite should not be read when live already has syncable cookies")
 
     monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
     monkeypatch.setattr(tasks, "read_user_cookie_rows", fake_sqlite)
@@ -59,10 +47,12 @@ def test_auto_cookie_sync_dry_run_prefers_sqlite_when_live_has_only_third_party_
     code, payload = run_cookie_sync(capsys)
 
     assert code == 0
-    assert payload["data"]["sourceMode"] == "sqlite-fallback"
-    assert payload["data"]["cookie_names"] == ["session"]
+    assert payload["data"]["sourceMode"] == "live"
+    assert payload["data"]["cookie_names"] == ["__stripe_mid", "__stripe_sid"]
     assert payload["data"]["sourceAttempts"][0]["count"] == 2
     assert payload["data"]["sourceAttempts"][0]["authCandidateCount"] == 0
+    assert payload["data"]["syncCookieCount"] == 2
+    assert payload["data"]["authState"] == "third_party_only"
 
 
 def test_auto_cookie_sync_dry_run_keeps_live_when_live_has_auth_cookie(monkeypatch, capsys):
@@ -91,7 +81,7 @@ def test_auto_cookie_sync_dry_run_keeps_live_when_live_has_auth_cookie(monkeypat
 
 
 
-def test_cookie_sync_execute_ignores_cf_clearance_and_cfuvid_as_auth_candidates(monkeypatch, capsys):
+def test_cookie_sync_execute_syncs_third_party_cookies_when_no_auth_candidates(monkeypatch, capsys):
     def fake_live(domain, *, port, limit, include_values=True, **kwargs):
         return {
             "ok": True,
@@ -105,34 +95,53 @@ def test_cookie_sync_execute_ignores_cf_clearance_and_cfuvid_as_auth_candidates(
             ],
         }
 
-    def fake_sqlite(domain, *, limit, include_values, all_profiles):
+    def fake_bridge(*args, **kwargs):
         return {
             "ok": True,
-            "domain": domain,
-            "source": "sqlite:Default",
-            "count": 0,
-            "cookies": [],
-            "checked": [
-                {"path": "Default/Network/Cookies", "exists": True, "ok": True, "error": None},
-            ],
+            "ws_endpoint": "ws://bridge",
+        }
+
+    write_calls = {}
+
+    def fake_write(cookies, *, ws_url, timeout):
+        write_calls["cookies"] = cookies
+        write_calls["ws_url"] = ws_url
+        return {"ok": True, "set": len(cookies)}
+
+    def fake_cdp_call(ws_url, method, params, timeout):
+        return {
+            "ok": True,
+            "response": {
+                "result": {
+                    "cookies": [
+                        {"domain": ".linux.do", "name": "cf_clearance", "path": "/", "value": "clear"},
+                        {"domain": ".linux.do", "name": "_cfuvid", "path": "/", "value": "vid"},
+                        {"domain": ".linux.do", "name": "g_state", "path": "/", "value": "g"},
+                    ]
+                }
+            },
         }
 
     monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
-    monkeypatch.setattr(tasks, "read_user_cookie_rows", fake_sqlite)
+    monkeypatch.setattr(tasks.bridge, "ensure_bridge", fake_bridge)
+    monkeypatch.setattr(tasks, "write_cdp_cookies", fake_write)
+    monkeypatch.setattr(tasks.cdp, "node_cdp_call", fake_cdp_call)
 
-    code, payload = run_cookie_sync(capsys)
+    code, payload = run_cookie_sync(capsys, execute=True, domain="linux.do")
 
-    assert code == 1
-    assert payload["ok"] is False
-    assert payload["data"]["ready"] is False
+    assert code == 0
+    assert payload["ok"] is True
+    assert payload["data"]["ready"] is True
     assert payload["data"]["authCandidateCount"] == 0
     assert payload["data"]["authState"] == "third_party_only"
-    assert payload["failure"]["error_class"] == "third_party_cookies_only"
+    assert payload["data"]["syncCookieCount"] == 3
+    assert payload["data"]["write"]["set"] == 3
+    assert payload["data"]["verify"]["ok"] is True
+    assert len(write_calls["cookies"]) == 3
+    assert write_calls["ws_url"] == "ws://bridge"
 
 
-
-
-def test_cookie_sync_execute_stops_before_bridge_when_live_has_only_third_party_and_sqlite_locked(monkeypatch, capsys):
+def test_cookie_sync_execute_writes_all_available_cookies_even_when_sqlite_locked(monkeypatch, capsys):
     def fake_live(domain, *, port, limit, include_values=True, **kwargs):
         return {
             "ok": True,
@@ -155,27 +164,45 @@ def test_cookie_sync_execute_stops_before_bridge_when_live_has_only_third_party_
             ],
         }
 
-    def fail_bridge(*args, **kwargs):
-        raise AssertionError("bridge should not be touched without auth cookie candidates")
+    bridge_calls = {}
+
+    def fake_bridge(*args, **kwargs):
+        bridge_calls["called"] = True
+        return {"ok": True, "ws_endpoint": "ws://bridge"}
+
+    def fake_write(cookies, *, ws_url, timeout):
+        bridge_calls["write_count"] = len(cookies)
+        return {"ok": True, "set": len(cookies)}
+
+    def fake_cdp_call(ws_url, method, params, timeout):
+        return {
+            "ok": True,
+            "response": {
+                "result": {
+                    "cookies": [
+                        {"domain": ".try-chatapi.com", "name": "__stripe_mid", "path": "/", "value": "m"}
+                    ]
+                }
+            },
+        }
 
     monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
     monkeypatch.setattr(tasks, "read_user_cookie_rows", fake_sqlite)
-    monkeypatch.setattr(tasks.bridge, "ensure_bridge", fail_bridge)
+    monkeypatch.setattr(tasks.bridge, "ensure_bridge", fake_bridge)
+    monkeypatch.setattr(tasks, "write_cdp_cookies", fake_write)
+    monkeypatch.setattr(tasks.cdp, "node_cdp_call", fake_cdp_call)
 
     code, payload = run_cookie_sync(capsys, execute=True)
 
-    assert code == 1
-    assert payload["ok"] is False
-    assert payload["failure"]["error_class"] == "third_party_cookies_only"
-    assert (
-        payload["failure"]["recovery"]["command"]
-        == "agent-browser-cli cookie-sync --domain try-chatapi.com --all --source live --dry-run --compact"
-    )
-    assert payload["failure"]["recovery"]["sqlite_fallback_requires"] == [
-        "fully exit user Chrome only if live extension cannot see the target site's auth cookies"
-    ]
+    assert code == 0
+    assert payload["ok"] is True
     assert payload["data"]["sourceMode"] == "live"
     assert payload["data"]["authCandidateCount"] == 0
+    assert payload["data"]["syncCookieCount"] == 1
+    assert payload["data"]["write"]["set"] == 1
+    assert payload["data"]["verify"]["ok"] is True
+    assert bridge_calls["called"] is True
+    assert bridge_calls["write_count"] == 1
 
 
 def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkeypatch, capsys):
@@ -204,7 +231,7 @@ def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkey
     monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
     monkeypatch.setattr(tasks, "read_user_cookie_rows", fake_sqlite)
 
-    code, payload = run_cookie_sync(capsys)
+    code, payload = run_cookie_sync(capsys, domain="linux.do")
 
     assert code == 1
     assert payload["data"]["sourceMode"] == "live"
@@ -212,7 +239,7 @@ def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkey
     assert payload["failure"]["error_class"] == "cookie_source_locked"
     assert (
         payload["failure"]["recovery"]["command"]
-        == "agent-browser-cli cookie-sync --domain try-chatapi.com --source live --dry-run --compact"
+        == "agent-browser-cli cookie-sync --domain linux.do --source live --dry-run --compact"
     )
     assert "fully exit user Chrome" not in payload["failure"]["recovery"]["requires"][0]
     assert "fallback_command" in payload["failure"]["recovery"]
@@ -241,6 +268,21 @@ def test_candidate_cookie_urls_use_immediate_parent_not_public_suffix():
     assert "https://example.co.uk/" in urls
     assert "http://example.co.uk/" in urls
     assert "https://co.uk/" not in urls
+
+
+def test_fallback_cookie_paths_defaults_to_primary_profile_only(monkeypatch, tmp_path):
+    monkeypatch.setattr(cookie_mod, "WINDOWS_HOME", tmp_path)
+    primary = tmp_path / "AppData/Local/Google/Chrome/User Data/Default/Network/Cookies"
+    (tmp_path / "AppData/Local/Google/Chrome/User Data/Default/Network").mkdir(parents=True)
+    (tmp_path / "AppData/Local/Google/Chrome/User Data/Profile 1/Network").mkdir(parents=True)
+    (tmp_path / "AppData/Local/Google/Chrome/User Data/Profile 2/Network").mkdir(parents=True)
+
+    assert cookie_mod._fallback_cookie_paths(primary, all_profiles=False) == [primary]
+
+    all_paths = cookie_mod._fallback_cookie_paths(primary, all_profiles=True)
+    assert primary in all_paths
+    assert tmp_path / "AppData/Local/Google/Chrome/User Data/Profile 1/Network/Cookies" in all_paths
+    assert tmp_path / "AppData/Local/Google/Chrome/User Data/Profile 2/Network/Cookies" in all_paths
 
 
 def test_live_cookie_rows_filters_unrelated_cookie_domains(monkeypatch):
@@ -311,7 +353,7 @@ def test_explicit_live_execute_no_cookies_reports_diagnostic_not_sqlite(monkeypa
     code, payload = run_cookie_sync(capsys, domain="getoken.tech", source="live", execute=True)
 
     assert code == 1
-    assert payload["summary"] == "no auth cookie candidates available; execute skipped"
+    assert payload["summary"] == "no cookies available; execute skipped"
     assert payload["data"]["sourceMode"] == "live"
     assert payload["failure"]["error_class"] == "auth_state_missing"
     assert payload["failure"]["recovery"]["command"] == "agent-browser-cli live cookies --domain getoken.tech --compact"

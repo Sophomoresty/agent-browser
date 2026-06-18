@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .windows_ps import run_pwsh
 
 
 def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
@@ -72,7 +73,7 @@ $ok = {ok_expr}
   }}
 }} | ConvertTo-Json -Compress))
 """
-    transport = _pwsh(ps, timeout=15)
+    transport = run_pwsh(ps, timeout=15)
     stdout = str(transport.get("stdout") or "").strip()
     try:
         window = json.loads(stdout) if stdout else {}

@@ -22,6 +22,7 @@ from .config import (
     MAX_OWNED_TABS,
     STATE_DIR,
 )
+from .windows_ps import run_pwsh
 from .state import add_owned_tabs, write_bridge_state
 from .visibility import chrome_visibility_state
 
@@ -356,27 +357,6 @@ def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
         }
 
 
-def _pwsh(command: str, timeout: float = 20.0) -> dict[str, Any]:
-    cmd = ["win-tool", "pwsh", "--", "-NoLogo", "-NoProfile", "-Command", command]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-    try:
-        wrapper = json.loads(proc.stdout)
-    except Exception:
-        wrapper = {
-            "ok": proc.returncode == 0,
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
-            "returncode": proc.returncode,
-        }
-    wrapper.setdefault("returncode", proc.returncode)
-    wrapper.setdefault("stdout", proc.stdout)
-    wrapper.setdefault("stderr", proc.stderr)
-    return wrapper
-
-
 def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -404,7 +384,7 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
         "if ($null -eq $item) { [Console]::Out.Write('{}') } "
         "else { $item | ConvertTo-Json -Compress }"
     )
-    result = _pwsh(ps, timeout=12)
+    result = run_pwsh(ps, timeout=12)
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error") or result.get("stderr") or "windows process query failed"}
     try:
@@ -469,7 +449,7 @@ def _terminate_stale_managed_chrome(port: int) -> dict[str, Any]:
         "foreach ($p in $items) { try { Invoke-CimMethod -InputObject $p -MethodName Terminate | Out-Null; $count++ } catch {} }; "
         "[Console]::Out.Write($count)"
     )
-    result = _pwsh(ps, timeout=15)
+    result = run_pwsh(ps, timeout=15)
     try:
         count = int(str(result.get("stdout", "")).strip())
     except Exception:
@@ -571,7 +551,7 @@ def launch_chrome(
     args_literal = ",".join(_ps_quote(a) for a in args)
     window_style = "Normal" if visible else "Minimized"
     ps = f"Start-Process -FilePath {_ps_quote(chrome_win)} -ArgumentList {args_literal} -WindowStyle {window_style}"
-    proc = _pwsh(ps, timeout=20)
+    proc = run_pwsh(ps, timeout=20)
     if not proc.get("ok") or proc.get("returncode", 0) not in (0, None):
         return {
             "ok": False,
@@ -713,4 +693,3 @@ def hide_managed_chrome_if_needed(port: int = CHROME_PORT) -> dict[str, Any]:
 
 def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
     return chrome_visibility_state(port=port, visible=visible)
-

@@ -51,7 +51,16 @@ def _auth_candidate_rows(rows: dict[str, object]) -> list[dict[str, object]]:
     return [row for row in cookies if isinstance(row, dict) and not _is_ignored_auth_cookie(row)]
 
 
+def _syncable_cookie_rows(rows: dict[str, object]) -> list[dict[str, object]]:
+    cookies = rows.get("cookies")
+    if not isinstance(cookies, list):
+        return []
+    return [row for row in cookies if isinstance(row, dict)]
+
+
 def _cookie_source_locked(rows: dict[str, object]) -> bool:
+    if bool(rows.get("sqliteLocked")):
+        return True
     for item in rows.get("checked") or []:
         if not isinstance(item, dict) or item.get("ok"):
             continue
@@ -87,16 +96,14 @@ def _missing_cookie_failure(
                 "fully exit user Chrome only if live extension cannot see the target site's auth cookies"
             ]
         return {
-            "error_class": "third_party_cookies_only",
-            "symptoms": [
-                "only ignored third-party/analytics cookies were found; no auth cookie candidate is available"
-            ],
+            "error_class": "cookie_source_empty",
+            "symptoms": ["live extension and sqlite fallback found no cookies for requested domain"],
             "recovery": recovery,
         }
     if sqlite_locked:
         return {
             "error_class": "cookie_source_locked",
-            "symptoms": ["sqlite cookie database is locked; live extension also found no auth cookie candidates"],
+            "symptoms": ["sqlite cookie database is locked and live extension found no cookies for requested domain"],
             "recovery": {
                 "command": f"agent-browser-cli cookie-sync --domain {safe_domain} --source live --dry-run --compact",
                 "requires": [
@@ -128,18 +135,20 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
         live_rows = live_cookie_rows(
             args.domain, port=args.live_port, limit=args.limit, include_values=bool(args.execute)
         )
+        live_sync_count = int(live_rows.get("count") or 0)
         live_auth_candidates = _auth_candidate_count(live_rows)
         attempts.append(
             {
                 "sourceMode": "live",
                 "ok": bool(live_rows.get("ok")),
-                "count": int(live_rows.get("count") or 0),
+                "count": live_sync_count,
+                "cookieCount": live_sync_count,
                 "authCandidateCount": live_auth_candidates,
                 "error": live_rows.get("error"),
                 "attempts": live_rows.get("attempts"),
             }
         )
-        if live_rows.get("ok") and live_auth_candidates:
+        if live_rows.get("ok") and live_sync_count:
             rows = live_rows
             source = "live"
         else:
@@ -154,12 +163,13 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
                     "sourceMode": "sqlite",
                     "ok": bool(sqlite_rows.get("ok")),
                     "count": int(sqlite_rows.get("count") or 0),
+                    "cookieCount": int(sqlite_rows.get("count") or 0),
                     "authCandidateCount": _auth_candidate_count(sqlite_rows),
                     "error": sqlite_rows.get("error"),
                     "locked": _cookie_source_locked(sqlite_rows),
                 }
             )
-            if sqlite_rows.get("ok") and _auth_candidate_count(sqlite_rows):
+            if sqlite_rows.get("ok") and int(sqlite_rows.get("count") or 0):
                 rows = sqlite_rows
                 source = "sqlite-fallback"
             else:
@@ -194,40 +204,43 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
             ),
             compact=args.compact,
         )
+    sync_rows = _syncable_cookie_rows(rows)
     auth_candidate_rows = _auth_candidate_rows(rows)
     auth_candidate_count = len(auth_candidate_rows)
     summary = {k: v for k, v in rows.items() if k != "cookies"}
-    summary["cookie_names"] = [c["name"] for c in rows.get("cookies", [])[:50]]
+    summary["cookie_names"] = [c["name"] for c in sync_rows[:50]]
     summary["auth_cookie_names"] = [c["name"] for c in auth_candidate_rows[:50]]
+    summary["syncCookieCount"] = len(sync_rows)
     summary["authCandidateCount"] = auth_candidate_count
     summary["execute"] = bool(args.execute)
     summary["sourceMode"] = source
     summary["sourceAttempts"] = attempts
+    summary["syncReady"] = bool(sync_rows)
+    summary["authReady"] = bool(auth_candidate_count)
+    summary["ready"] = bool(sync_rows)
+    summary["authState"] = (
+        "available" if summary["authReady"] else ("third_party_only" if summary["syncReady"] else "missing")
+    )
+    summary["diagnostics"] = {
+        "authState": summary["authState"],
+        "authReady": summary["authReady"],
+        "syncReady": summary["syncReady"],
+    }
     if not args.execute:
-        summary["note"] = "dry-run only; run --execute to write auth cookie candidates via CDP"
-        summary["ready"] = auth_candidate_count > 0
-        summary["authState"] = (
-            "available" if summary["ready"] else ("third_party_only" if rows.get("count", 0) else "missing")
-        )
+        summary["note"] = "dry-run only; run --execute to write syncable cookies via CDP"
         all_flag = " --all" if getattr(args, "all_profiles", False) else ""
         next_command = (
             f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'}{all_flag} --execute --compact"
             if summary["ready"]
             else None
         )
-        failure_rows = {**rows, "checked": rows.get("checked") or rows.get("sqliteChecked") or []}
-        failure = _missing_cookie_failure(failure_rows, args, ready=bool(summary["ready"]))
-        # Agent-facing contract: ok=true means the dry-run found at least one
-        # auth cookie candidate and the next --execute step is meaningful.  A
-        # mechanically successful scan that only finds analytics/third-party
-        # cookies must be a failing/recoverable state, otherwise agents treat it
-        # as synced login state and continue into a false authenticated flow.
+        failure = None if summary["ready"] else _missing_cookie_failure(rows, args, ready=False)
         ok = bool(summary["ready"])
         return emit(
             make(
                 ok,
                 "cookie-sync",
-                "cookie sync dry-run ready" if summary["ready"] else "cookie sync dry-run found no auth cookies",
+                "cookie sync dry-run ready" if summary["ready"] else "cookie sync dry-run found no cookies",
                 data=summary,
                 next_command=next_command,
                 failure=failure,
@@ -235,20 +248,19 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
             ),
             compact=args.compact,
         )
-    if auth_candidate_count <= 0:
-        failure_rows = {**rows, "checked": rows.get("checked") or rows.get("sqliteChecked") or []}
-        failure = _missing_cookie_failure(failure_rows, args, ready=False)
-        error_class = (failure or {}).get("error_class") or "auth_state_missing"
+    if not sync_rows:
+        failure = _missing_cookie_failure(rows, args, ready=False)
+        error_class = (failure or {}).get("error_class") or "cookie_source_empty"
         return emit(
             make(
                 False,
                 "cookie-sync",
-                "no auth cookie candidates available; execute skipped",
+                "no cookies available; execute skipped",
                 data=summary,
                 failure=failure
                 or {
                     "error_class": error_class,
-                    "symptoms": ["no auth cookie candidates found"],
+                    "symptoms": ["no cookies found"],
                     "recovery": {
                         "command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run --compact"
                     },
@@ -273,7 +285,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
             ),
             compact=args.compact,
         )
-    decryptable = rows_to_cdp_cookies(auth_candidate_rows, limit=min(args.limit, 300))
+    decryptable = rows_to_cdp_cookies(sync_rows, limit=min(args.limit, 300))
     summary["decryptable_count"] = len(decryptable)
     if not decryptable:
         return emit(

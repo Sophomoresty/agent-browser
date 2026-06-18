@@ -4,7 +4,6 @@ import base64
 import json
 import shutil
 import sqlite3
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import cdp, live
 from .config import LIVE_PORT, USER_CHROME_COOKIES, USER_CHROME_PROFILE, WINDOWS_HOME
+from .windows_ps import run_pwsh
 
 CHROME_EPOCH_DELTA = 11644473600
 
@@ -26,14 +26,10 @@ def _domain_clause(domain: str | None) -> tuple[str, tuple[Any, ...]]:
 
 def _fallback_cookie_paths(primary: Path, *, all_profiles: bool = False) -> list[Path]:
     paths = [primary]
+    if not all_profiles:
+        return paths
     user_data = WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data"
-    profiles = ["Profile 1", "Default"]
-    if all_profiles and user_data.exists():
-        profiles.extend(
-            p.name
-            for p in sorted(user_data.iterdir())
-            if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile "))
-        )
+    profiles = [p.name for p in sorted(user_data.iterdir()) if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile "))]
     for profile in profiles:
         p = user_data / profile / "Network/Cookies"
         if p not in paths:
@@ -80,14 +76,9 @@ def get_chrome_master_key() -> bytes | None:
             + f"$b=[Convert]::FromBase64String('{b64}'); "
             + "$p=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Convert]::ToBase64String($p)"
         )
-        proc = subprocess.run(
-            ["win-tool", "pwsh", "--", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20
-        )
-        wrapper = json.loads(proc.stdout)
+        wrapper = run_pwsh(ps, timeout=20)
         if wrapper.get("ok") and wrapper.get("returncode") == 0:
             return base64.b64decode(wrapper.get("stdout", "").strip())
-    except FileNotFoundError:
-        return None
     except Exception:
         return None
     return None

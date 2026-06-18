@@ -20,6 +20,9 @@ IGNORED_AUTH_COOKIE_NAMES = {
     "_ga_*",
     "_gid",
     "_gcl_au",
+    "_cfuvid",
+    "cf_clearance",
+    "g_state",
 }
 
 

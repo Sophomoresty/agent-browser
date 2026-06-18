@@ -23,6 +23,7 @@ from .config import (
     STATE_DIR,
 )
 from .state import add_owned_tabs, write_bridge_state
+from .visibility import chrome_visibility_state
 
 NODE_SHIM = r"""
 const http = require('http');
@@ -697,6 +698,10 @@ def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None)
 
 
 def chrome_should_stay_hidden(port: int = CHROME_PORT) -> bool:
+    from .state import read_bridge_state
+    state = read_bridge_state()
+    if state.get("user_visible"):
+        return False
     launch = chrome_launch_diagnostics(port)
     return bool(launch.get("ok") and not launch.get("visibleMode"))
 
@@ -706,92 +711,6 @@ def hide_managed_chrome_if_needed(port: int = CHROME_PORT) -> dict[str, Any]:
         return {"ok": True, "skipped": True, "reason": "visible mode or chrome unavailable"}
     return set_chrome_visible(port, visible=False)
 
-
 def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
-    sw = 9 if visible else 0
-    x, y, w, h = ("0", "0", "1920", "1080") if visible else ("-32000", "-32000", "1920", "1080")
-    visible_literal = "$true" if visible else "$false"
-    ok_expr = (
-        "$vis -and $r.Left -ge -50 -and $r.Top -ge -50"
-        if visible
-        else "(-not $vis) -or ($r.Left -le -30000 -and $r.Top -le -30000)"
-    )
-    ps = f"""
-$src=@'
-using System;
-using System.Runtime.InteropServices;
-public static class W {{
-  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd,int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd,int X,int Y,int nWidth,int nHeight,bool bRepaint);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
-  public struct RECT {{ public int Left; public int Top; public int Right; public int Bottom; }}
-}}
-'@
-Add-Type -TypeDefinition $src -ErrorAction SilentlyContinue
-$p=Get-CimInstance Win32_Process | Where-Object {{$_.Name -eq 'chrome.exe' -and $_.CommandLine -like '*remote-debugging-port={port}*' -and $_.CommandLine -like '*chrome-for-testing*'}} | Select-Object -First 1
-if($null -eq $p){{[Console]::Out.Write('{{"ok":false,"error":"managed Chrome process not found"}}'); exit 0}}
-$proc=Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
-if($null -eq $proc){{[Console]::Out.Write('{{"ok":false,"error":"managed Chrome process vanished"}}'); exit 0}}
-$hwnd = $proc.MainWindowHandle
-if($hwnd -eq 0) {{
-  $script:found=[IntPtr]::Zero
-  $cb=[W+EnumProc]{{ param($h,$l) $wpid=0; [W]::GetWindowThreadProcessId($h,[ref]$wpid)|Out-Null; if($wpid -eq [uint32]$p.ProcessId){{ $script:found=$h; return $false }}; return $true }}
-  [W]::EnumWindows($cb,[IntPtr]::Zero) | Out-Null
-  $hwnd=$script:found
-}}
-if($hwnd -eq 0 -or $hwnd -eq [IntPtr]::Zero){{[Console]::Out.Write('{{"ok":false,"error":"window handle not found"}}'); exit 0}}
-[W]::ShowWindowAsync($hwnd,{sw}) | Out-Null
-Start-Sleep -Milliseconds 200
-$move = [W]::MoveWindow($hwnd,{x},{y},{w},{h},$true)
-if ({visible_literal}) {{
-  Start-Sleep -Milliseconds 150
-  [W]::SetForegroundWindow($hwnd) | Out-Null
-}}
-$r = New-Object W+RECT
-[W]::GetWindowRect($hwnd,[ref]$r) | Out-Null
-$vis = [W]::IsWindowVisible($hwnd)
-$ok = {ok_expr}
-[Console]::Out.Write((@{{
-  ok=$ok;
-  pid=$p.ProcessId;
-  visible={visible_literal};
-  actualVisible=$vis;
-  hwnd=('0x{{0:X}}' -f $hwnd.ToInt64());
-  move=$move;
-  rect=@{{
-    left=$r.Left;
-    top=$r.Top;
-    right=$r.Right;
-    bottom=$r.Bottom;
-    width=($r.Right-$r.Left);
-    height=($r.Bottom-$r.Top);
-  }}
-}} | ConvertTo-Json -Compress))
-"""
-    transport = _pwsh(ps, timeout=15)
-    stdout = str(transport.get("stdout") or "").strip()
-    try:
-        window = json.loads(stdout) if stdout else {}
-    except Exception:
-        window = {"ok": False, "error": "visibility command returned non-json", "stdout": stdout[:500]}
-    ok = bool(transport.get("ok")) and bool(window.get("ok"))
-    return {
-        "ok": ok,
-        "visible": window.get("visible"),
-        "pid": window.get("pid"),
-        "window": window,
-        "transport": transport,
-        "error": None
-        if ok
-        else (
-            window.get("error")
-            or transport.get("error")
-            or transport.get("stderr")
-            or "chrome visibility change failed"
-        ),
-    }
+    return chrome_visibility_state(port=port, visible=visible)
+

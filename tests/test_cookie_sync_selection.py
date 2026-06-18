@@ -89,6 +89,49 @@ def test_auto_cookie_sync_dry_run_keeps_live_when_live_has_auth_cookie(monkeypat
     assert payload["data"]["sourceAttempts"][0]["authCandidateCount"] == 1
 
 
+
+
+def test_cookie_sync_execute_ignores_cf_clearance_and_cfuvid_as_auth_candidates(monkeypatch, capsys):
+    def fake_live(domain, *, port, limit, include_values=True, **kwargs):
+        return {
+            "ok": True,
+            "domain": domain,
+            "source": "live-extension:28765",
+            "count": 3,
+            "cookies": [
+                {"host_key": ".linux.do", "name": "cf_clearance", "path": "/", "value": "clear"},
+                {"host_key": ".linux.do", "name": "_cfuvid", "path": "/", "value": "vid"},
+                {"host_key": ".linux.do", "name": "g_state", "path": "/", "value": "g"},
+            ],
+        }
+
+    def fake_sqlite(domain, *, limit, include_values, all_profiles):
+        return {
+            "ok": True,
+            "domain": domain,
+            "source": "sqlite:Default",
+            "count": 0,
+            "cookies": [],
+            "checked": [
+                {"path": "Default/Network/Cookies", "exists": True, "ok": True, "error": None},
+            ],
+        }
+
+    monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
+    monkeypatch.setattr(tasks, "read_user_cookie_rows", fake_sqlite)
+
+    code, payload = run_cookie_sync(capsys)
+
+    assert code == 0
+    assert payload["ok"] is True
+    assert payload["data"]["ready"] is False
+    assert payload["data"]["authCandidateCount"] == 0
+    assert payload["data"]["authState"] == "third_party_only"
+    assert payload["failure"]["error_class"] == "third_party_cookies_only"
+
+
+
+
 def test_cookie_sync_execute_stops_before_bridge_when_live_has_only_third_party_and_sqlite_locked(monkeypatch, capsys):
     def fake_live(domain, *, port, limit, include_values=True, **kwargs):
         return {

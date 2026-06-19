@@ -122,6 +122,15 @@ class AccelClient:
                     break
             sock.close()
             return json.loads(response.decode().strip())
+        except ConnectionRefusedError:
+            # Stale socket file (daemon died, file lingered). Unlink so future
+            # calls in this process skip the daemon path immediately instead of
+            # paying the connect timeout each time.
+            try:
+                _SOCKET_PATH.unlink()
+            except OSError:
+                pass
+            return None
         except (OSError, json.JSONDecodeError, TimeoutError):
             return None
 

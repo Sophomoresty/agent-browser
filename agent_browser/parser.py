@@ -76,7 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
     parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
-    parser.add_argument("--max-output", type=int, default=0, help="Truncate output beyond N chars")
+    parser.add_argument("--max-output", type=int, default=12000,
+                        help="Truncate output beyond N chars (default 12000; 0 = unlimited)")
     parser.add_argument("--jq", default="", help="jq-like filter applied to JSON output")
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")

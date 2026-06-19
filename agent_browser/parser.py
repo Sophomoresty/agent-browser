@@ -76,13 +76,42 @@ def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
     parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
+    # Agent mode is the default. --human opts out for terminal-friendly output.
+    parser.add_argument("--human", action="store_true",
+                        help="Emit human-readable output (agent mode is the default)")
+    # Backward-compatible no-op: legacy callers (and skill docs) pass --agent.
+    # Now redundant since agent mode is default; accept-and-ignore so we don't
+    # break existing call sites while they migrate.
+    parser.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--max-output", type=int, default=0,
                         help="Truncate output beyond N chars; current implementation cuts raw "
                              "bytes which breaks JSON parsing, so 0 (unlimited) is the safer default")
     parser.add_argument("--jq", default="", help="jq-like filter applied to JSON output")
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
-    sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True)
+
+    # Shared subcommand parent so --human/--agent accept on both top-level
+    # AND subcommand position. Lets users keep typing `ab doctor --human`.
+    common = AgentJsonArgumentParser(add_help=False)
+    common.add_argument("--human", action="store_true", default=argparse.SUPPRESS,
+                        help="Emit human-readable output")
+    common.add_argument("--agent", action="store_true", default=argparse.SUPPRESS,
+                        help=argparse.SUPPRESS)
+
+    sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True,
+                                parser_class_kwargs=None) if False else parser.add_subparsers(
+        parser_class=AgentJsonArgumentParser, dest="command", required=True)
+    # Patch sub.add_parser to default-attach `common` so every sub inherits
+    # --human/--agent/--compact without touching every call site.
+    _orig_add = sub.add_parser
+
+    def _add_with_common(name, *a, **kw):
+        existing_parents = list(kw.pop("parents", []) or [])
+        if common not in existing_parents:
+            existing_parents.append(common)
+        return _orig_add(name, *a, parents=existing_parents, **kw)
+
+    sub.add_parser = _add_with_common  # type: ignore[assignment]
 
     p = sub.add_parser("help")
     p.set_defaults(func=core.cmd_schema)
@@ -354,7 +383,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", "-o", default=None)
     p.add_argument("--url", default=None)
     p.add_argument("--target-id", default=None)
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--inline", action="store_true", help="return PNG as a base64 data URI for one-step agent viewing")
     p.add_argument("--inline-max-bytes", type=int, default=1500000)
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
@@ -437,7 +465,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--wait", default=None, dest="wait_for")
     p.add_argument("--reuse", action="store_true",
                    help="reuse an existing tab matching the URL instead of opening a new one")
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_go)
     p = sub.add_parser("look")
@@ -447,7 +474,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true")
     p.add_argument("--simplified", action="store_true")
     p.add_argument("--a11y", action="store_true", help="Use accessibility tree for refs")
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_look)
     p = sub.add_parser("do")
@@ -459,37 +485,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--monitor", dest="monitor", action="store_true", default=True, help="Report DOM changes (default on)")
     p.add_argument("--no-monitor", dest="monitor", action="store_false", help="Skip DOM change monitoring")
     p.add_argument("--batch", default=None, help='JSON array of steps: [{"ref":"@e1","action":"fill","value":"x"},...]')
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_do)
     p = sub.add_parser("fetch")
     p.add_argument("url")
     p.add_argument("--max-chars", type=int, default=20000)
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_fetch)
     p = sub.add_parser("eval")
     p.add_argument("expression")
     p.add_argument("--timeout", type=float, default=20.0)
     p.add_argument("--monitor", action="store_true", default=False, help="Report DOM changes the eval caused")
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_eval)
     p = sub.add_parser("wait")
     p.add_argument("condition")
     p.add_argument("--value", default=None)
     p.add_argument("--timeout", type=float, default=15.0)
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_wait)
     p = sub.add_parser("hook")
     p.add_argument("pattern", nargs="?", default="*")
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_hook)
     p = sub.add_parser("capture")
     p.add_argument("--filter", default="")
-    p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_capture)
 

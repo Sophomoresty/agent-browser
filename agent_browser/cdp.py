@@ -30,13 +30,35 @@ def tabs(port: int) -> list[dict[str, Any]]:
         return []
 
 
-def new_tab(port: int, url: str = "about:blank") -> dict[str, Any]:
+def new_tab(port: int, url: str = "about:blank", *, background: bool = True) -> dict[str, Any]:
+    """Open a new tab. Defaults to `background=true` (does NOT raise the
+    Chrome window) to avoid stealing focus when several conversations open
+    pages concurrently. Falls back to the legacy /json/new endpoint when the
+    browser-level WS is not reachable."""
+    info = version(port)
+    browser_ws = info.get("webSocketDebuggerUrl") if info else None
+    if browser_ws:
+        resp = node_cdp_call(
+            browser_ws,
+            "Target.createTarget",
+            {"url": url, "background": bool(background)},
+            timeout=8.0,
+        )
+        if resp.get("ok"):
+            target_id = ((resp.get("response") or {}).get("result") or {}).get("targetId")
+            if target_id:
+                # Resolve the new target back to the /json/list shape so callers
+                # keep getting webSocketDebuggerUrl, type, title, url.
+                for tab in tabs(port):
+                    if tab.get("id") == target_id:
+                        return {"ok": True, "tab": tab}
+                return {"ok": True, "tab": {"id": target_id, "url": url, "type": "page", "title": ""}}
     quoted = urllib.parse.quote(url, safe="")
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/json/new?{quoted}", method="PUT")
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read())
-            return {"ok": True, "tab": data}
+            return {"ok": True, "tab": data, "fallback": "json_new"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

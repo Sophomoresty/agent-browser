@@ -76,8 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
     parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
-    parser.add_argument("--max-output", type=int, default=12000,
-                        help="Truncate output beyond N chars (default 12000; 0 = unlimited)")
+    parser.add_argument("--max-output", type=int, default=0,
+                        help="Truncate output beyond N chars; current implementation cuts raw "
+                             "bytes which breaks JSON parsing, so 0 (unlimited) is the safer default")
     parser.add_argument("--jq", default="", help="jq-like filter applied to JSON output")
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
@@ -434,6 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("url")
     p.add_argument("--do", default=None, dest="do")
     p.add_argument("--wait", default=None, dest="wait_for")
+    p.add_argument("--reuse", action="store_true",
+                   help="reuse an existing tab matching the URL instead of opening a new one")
     p.add_argument("--agent", action="store_true")
     p.add_argument("--port", type=int, default=BRIDGE_PORT)
     p.set_defaults(func=cmd_go)

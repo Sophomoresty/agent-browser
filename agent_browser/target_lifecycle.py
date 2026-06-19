@@ -7,6 +7,11 @@ from urllib.parse import urlparse
 
 from agent_browser import bridge, cdp
 from agent_browser.config import BRIDGE_PORT, MAX_OWNED_TABS
+from agent_browser.process_fingerprint import (
+    fingerprint as ppid_fingerprint,
+    fingerprint_str,
+    lease_is_alive,
+)
 from agent_browser.state import (
     _read_leases_unlocked,
     _write_leases_unlocked,
@@ -78,6 +83,52 @@ def lease_for_target(target_id: str, purpose: str | None = None) -> dict[str, An
         if purpose and str(item.get("purpose") or "") != purpose:
             continue
         return item
+
+
+def gc_dead_ppid_leases(port: int = BRIDGE_PORT) -> dict[str, Any]:
+    """Close tabs whose owning conversation process is gone, drop their leases.
+
+    Called from ensure_tab so each ab invocation cleans up after exited
+    conversations before doing anything else. Protected leases are skipped."""
+    closed: list[str] = []
+    dropped: list[str] = []
+    live_ids = live_tab_ids(port)
+    for item in list(read_leases().get("leases", [])):
+        if not isinstance(item, dict):
+            continue
+        if item.get("protected"):
+            continue
+        if lease_is_alive(item):
+            continue
+        tid = str(item.get("targetId") or "")
+        lease_id = str(item.get("leaseId") or "")
+        if tid and tid in live_ids:
+            if cdp.close_tab(port, tid):
+                closed.append(tid)
+                append_event("tab.close", {"targetId": tid, "reason": "ppid_dead"})
+        remove_lease(lease_id=lease_id or None, target_id=tid or None)
+        dropped.append(lease_id or tid)
+    if closed:
+        write_owned_tabs([tid for tid in read_owned_tabs() if tid not in set(closed)])
+    return {"closedTabs": closed, "droppedLeases": dropped}
+
+
+def current_ppid_lease(port: int = BRIDGE_PORT) -> dict[str, Any] | None:
+    """Most-recently-updated lease owned by the current ppid whose tab is alive."""
+    me = fingerprint_str()
+    candidates = [
+        item
+        for item in read_leases().get("leases", [])
+        if isinstance(item, dict) and str(item.get("owner") or "") == me
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: float(x.get("updatedAt") or 0), reverse=True)
+    live_ids = live_tab_ids(port)
+    for item in candidates:
+        if str(item.get("targetId") or "") in live_ids:
+            return item
+    return None
     return None
 
 
@@ -205,7 +256,7 @@ def enforce_owned_limit(
 def register_target_lease(
     target: dict[str, Any],
     *,
-    owner: str = "agent-browser",
+    owner: str | None = None,
     purpose: str = "general",
     policy: str = "reuse",
     ttl_sec: float = 0,
@@ -213,10 +264,14 @@ def register_target_lease(
 ) -> dict[str, Any]:
     tid = tab_id(target)
     existing = lease_for_target(tid, purpose)
+    ppid, ppid_start = ppid_fingerprint()
+    resolved_owner = owner or fingerprint_str()
     lease = {
         "leaseId": str(existing.get("leaseId") if existing else uuid.uuid4().hex),
         "targetId": tid,
-        "owner": owner or "agent-browser",
+        "owner": resolved_owner,
+        "ownerPpid": int(existing.get("ownerPpid") if existing else ppid) if existing else ppid,
+        "ownerPpidStart": int(existing.get("ownerPpidStart") if existing else ppid_start) if existing else ppid_start,
         "purpose": purpose or "general",
         "policy": policy,
         "url": target.get("url") or "",
@@ -247,7 +302,7 @@ def resolve_target(
     target: str,
     port: int = BRIDGE_PORT,
     open_policy: str = "reuse",
-    owner: str = "agent-browser",
+    owner: str | None = None,
     purpose: str = "general",
     ttl_sec: float = 0,
     protected: bool = False,

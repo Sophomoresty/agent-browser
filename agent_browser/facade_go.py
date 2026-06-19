@@ -32,7 +32,7 @@ def cmd_go(args: argparse.Namespace) -> int:
     url = getattr(args, "url", "")
     port = getattr(args, "port", BRIDGE_PORT)
 
-    tab_result = ensure_tab(port, url=url)
+    tab_result = ensure_tab(port, url=url, reuse=getattr(args, "reuse", False))
     if not tab_result["ok"]:
         if is_agent_mode(args):
             return emit_agent_error(tab_result.get("error", "failed to open page"))

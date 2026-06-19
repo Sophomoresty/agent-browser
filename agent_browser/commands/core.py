@@ -24,9 +24,23 @@ from agent_browser.commands.schema import (
 )
 from agent_browser.commands.storage import cmd_storage_find
 from agent_browser.commands.tabs import cmd_close_tab, cmd_list_tabs, cmd_open_tab, cmd_tabs_cleanup, cmd_target
-from agent_browser.commands.tasks import cmd_cookie_sync, cmd_download, cmd_task
+from agent_browser.commands.tasks import (
+    cmd_cookie_setup,
+    cmd_cookie_setup_status,
+    cmd_cookie_sync,
+    cmd_download,
+    cmd_task,
+)
 from agent_browser.config import BRIDGE_PORT
 from agent_browser.target_lifecycle import active_tab, matching_tab
+
+
+def cmd_cookie_setup_dispatch(args):
+    """Route `cookie-setup` to status or deploy depending on --status flag."""
+    if getattr(args, "status", False):
+        return cmd_cookie_setup_status(args)
+    return cmd_cookie_setup(args)
+
 
 __all__ = [
     "cmd_audit",
@@ -37,6 +51,9 @@ __all__ = [
     "cmd_chrome_state",
     "cmd_chrome_visibility",
     "cmd_close_tab",
+    "cmd_cookie_setup",
+    "cmd_cookie_setup_dispatch",
+    "cmd_cookie_setup_status",
     "cmd_cookie_sync",
     "cmd_correlate",
     "cmd_doctor",

@@ -3,11 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import shutil
 from pathlib import Path
 
 from agent_browser import bridge, cdp
+from agent_browser import live as live_bridge
 from agent_browser.commands.page import extract_from_snapshot, page_snapshot, select_tab, wait_ready
-from agent_browser.config import BRIDGE_PORT, CHROME_PORT
+from agent_browser.config import BRIDGE_PORT, CHROME_PORT, LIVE_PORT, PACKAGE_EXTENSION_DIR, WINDOWS_HOME
 from agent_browser.cookies import live_cookie_rows, read_user_cookie_rows, rows_to_cdp_cookies, write_cdp_cookies
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, make
@@ -521,3 +523,117 @@ def cmd_task(args: argparse.Namespace) -> int:
             compact=args.compact,
         )
     raise RuntimeError(args.task_command)
+
+
+def _user_extension_dir() -> Path:
+    """Stable Windows path for the cookie-bridge extension that the user
+    loads into their main Chrome. Lives outside the package so ab upgrades
+    do not invalidate Chrome's extension id / pinned state."""
+    return WINDOWS_HOME / "AppData" / "Local" / "agent-browser-cli" / "main-chrome-ext"
+
+
+def cmd_cookie_setup(args: argparse.Namespace) -> int:
+    """Deploy the cookie-bridge extension to a stable Windows path and ensure
+    the live bridge (28765) is up. Prints exact "Load unpacked" steps so the
+    user can install it into their MAIN Chrome (NOT the managed Chrome). Once
+    loaded, the extension auto-connects to the live bridge and `cookie-sync`
+    reads decrypted cookies from the running browser -- no SQLite lock, no
+    DPAPI, no v20 App-Bound encryption to crack."""
+
+    src = PACKAGE_EXTENSION_DIR
+    if not src.is_dir():
+        return emit(
+            make(False, "cookie-setup", "extension source missing",
+                 data={"source": str(src)},
+                 failure={"error_class": "extension_source_missing",
+                          "symptoms": [f"package extension dir not found: {src}"],
+                          "recovery": None}),
+            compact=args.compact,
+        )
+
+    dest = _user_extension_dir()
+    deployed: list[str] = []
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in src.iterdir():
+            if f.is_file():
+                shutil.copy2(f, dest / f.name)
+                deployed.append(f.name)
+    except OSError as exc:
+        return emit(
+            make(False, "cookie-setup", "extension deploy failed",
+                 data={"source": str(src), "dest": str(dest), "error": str(exc)},
+                 failure={"error_class": "extension_deploy_failed",
+                          "symptoms": [str(exc)], "recovery": None}),
+            compact=args.compact,
+        )
+
+    bridge_status = live_bridge.start_live_bridge(LIVE_PORT)
+
+    dest_windows = bridge._wsl_to_windows_path(dest) if hasattr(bridge, "_wsl_to_windows_path") else str(dest)
+
+    sessions = live_bridge.live_sessions(LIVE_PORT)
+    session_count = len(sessions.get("sessions", [])) if sessions.get("ok") else 0
+
+    instructions = [
+        "1) Open chrome://extensions/ in your MAIN Chrome (not the managed one).",
+        "2) Toggle 'Developer mode' on (top-right).",
+        "3) Click 'Load unpacked' and choose:",
+        f"   {dest_windows}",
+        "4) Confirm 'Agent Browser Bridge' shows up enabled.",
+        "5) Run: agent-browser-cli cookie-setup --status   to verify the bridge sees your tabs.",
+    ]
+    return emit(
+        make(
+            True,
+            "cookie-setup",
+            "extension deployed; load it into your main Chrome",
+            data={
+                "extensionDir": str(dest),
+                "extensionDirWindows": dest_windows,
+                "deployed": deployed,
+                "liveBridge": bridge_status,
+                "sessionCount": session_count,
+                "instructions": instructions,
+            },
+            next_command="agent-browser-cli cookie-setup --status --compact",
+        ),
+        compact=args.compact,
+    )
+
+
+def cmd_cookie_setup_status(args: argparse.Namespace) -> int:
+    """Quick health: extension deployed?  live bridge listening?  any
+    extension sessions connected (i.e. user finished loading the extension)?"""
+    dest = _user_extension_dir()
+    deployed = dest.is_dir() and (dest / "manifest.json").is_file()
+    live_status = live_bridge.live_status(LIVE_PORT)
+    sessions = live_bridge.live_sessions(LIVE_PORT)
+    session_list = sessions.get("sessions", []) if sessions.get("ok") else []
+    main_chrome_connected = any(
+        not str(s.get("url") or "").startswith("chrome-extension://")
+        for s in session_list
+    ) and len(session_list) > 0
+    next_step = None
+    if not deployed:
+        next_step = "agent-browser-cli cookie-setup --compact"
+    elif not main_chrome_connected:
+        next_step = "agent-browser-cli cookie-setup --compact  # then load extension"
+    return emit(
+        make(
+            bool(deployed and live_status.get("ok") and main_chrome_connected),
+            "cookie-setup-status",
+            "ready" if (deployed and live_status.get("ok") and main_chrome_connected)
+            else ("extension not loaded yet" if deployed else "extension not deployed yet"),
+            data={
+                "extensionDeployed": deployed,
+                "extensionDir": str(dest),
+                "liveBridge": live_status,
+                "sessionCount": len(session_list),
+                "sessions": session_list,
+                "mainChromeConnected": main_chrome_connected,
+            },
+            next_command=next_step,
+        ),
+        compact=args.compact,
+    )

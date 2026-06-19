@@ -15,6 +15,7 @@ NEW_COMMANDS = {
     "bridge-up",
     "bridge-health",
     "cookie-sync",
+    "cookie-setup",
     "help",
     "browser-cdp-command",
     "tabs-cleanup",

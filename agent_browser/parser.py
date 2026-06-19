@@ -294,6 +294,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--live-port", type=int, default=LIVE_PORT)
         p.set_defaults(func=core.cmd_cookie_sync)
 
+    p = sub.add_parser("cookie-setup",
+                       help="deploy cookie-bridge extension; loads into your main Chrome")
+    p.add_argument("--status", action="store_true",
+                   help="report whether the extension is deployed AND connected, without redeploying")
+    p.set_defaults(func=core.cmd_cookie_setup_dispatch)
+
     p = sub.add_parser("download")
     p.add_argument("url")
     p.add_argument("-o", "--output")

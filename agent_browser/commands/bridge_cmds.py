@@ -175,6 +175,11 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
     visible = getattr(args, "command", "chrome-hide") == "chrome-show"
     result = bridge.set_chrome_visible(CHROME_PORT, visible=visible)
     ok = bool(result.get("ok"))
+    if ok:
+        from ..state import read_bridge_state, write_bridge_state
+        state = read_bridge_state()
+        state["user_visible"] = visible
+        write_bridge_state(state)
     summary = ("chrome shown" if visible else "chrome hidden") if ok else "chrome visibility failed"
     return emit(
         make(

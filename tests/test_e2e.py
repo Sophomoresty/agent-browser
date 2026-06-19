@@ -40,6 +40,25 @@ def chrome_available() -> bool:
 skip_no_chrome = pytest.mark.skipif(not chrome_available(), reason="Chrome bridge not running (run: ab bridge-up)")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _bridge_warm():
+    """Warm the Chrome bridge once before any Chrome-dependent test runs.
+
+    Without this, the first `go` in a test pays the bridge cold-start cost
+    (Chrome launch + extension load + initial snapshot), which can exceed a
+    single test's 30s timeout and makes results depend on whether an earlier
+    test happened to leave the bridge running. `bridge-up` is idempotent, so
+    this is a fast no-op when the bridge is already healthy.
+    """
+    if chrome_available():
+        # Already warm: nothing to pay, and a bridge-up round-trip would only
+        # add latency.
+        return
+    # A generous, fixture-scoped budget so the cold start is not charged
+    # against any individual test's per-test timeout.
+    ab("bridge-up", timeout=90)
+
+
 # === Scenario 1: CLI basics ===
 
 
@@ -98,14 +117,19 @@ class TestDomSimplify:
 
 
 # === Scenario 4: Batch execution ===
+#
+# These exercise batch *orchestration* (sequencing, conditional skip, variable
+# store), so they use `schema` — a bridge-independent command whose ok is
+# always true — rather than `doctor`, whose ok reflects bridge health and would
+# make the result depend on whether Chrome happens to be running.
 
 
 class TestBatch:
     def test_batch_sequential(self):
         commands = json.dumps(
             [
-                {"cmd": "doctor"},
-                {"cmd": "doctor"},
+                {"cmd": "schema"},
+                {"cmd": "schema"},
             ]
         )
         result = ab("batch", "--commands", commands)
@@ -115,8 +139,8 @@ class TestBatch:
     def test_batch_conditional_skip(self):
         commands = json.dumps(
             [
-                {"cmd": "doctor"},
-                {"cmd": "doctor", "if_prev_ok": True},
+                {"cmd": "schema"},
+                {"cmd": "schema", "if_prev_ok": True},
             ]
         )
         result = ab("batch", "--commands", commands)
@@ -126,7 +150,7 @@ class TestBatch:
     def test_batch_variable_store(self):
         commands = json.dumps(
             [
-                {"cmd": "doctor", "store_as": "doc_result"},
+                {"cmd": "schema", "store_as": "schema_result"},
             ]
         )
         result = ab("batch", "--commands", commands)

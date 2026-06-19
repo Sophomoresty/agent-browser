@@ -10,7 +10,7 @@ import sys
 import time
 from typing import Any
 
-from agent_browser.config import STATE_DIR
+from agent_browser.config import SESSION_ID, STATE_DIR
 
 SOCKET_PATH = STATE_DIR / "daemon.sock"
 PID_FILE = STATE_DIR / "daemon.pid"
@@ -52,7 +52,11 @@ def send_to_daemon(command: list[str]) -> dict[str, Any] | None:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(30.0)
         sock.connect(str(SOCKET_PATH))
-        payload = json.dumps({"argv": command}).encode("utf-8")
+        # The daemon process imported config (and thus the per-session paths)
+        # once at startup, so it can only safely serve its own session. Send
+        # our session id so the daemon can reject a mismatch instead of
+        # silently operating on the wrong session's refs/events.
+        payload = json.dumps({"argv": command, "session": SESSION_ID}).encode("utf-8")
         sock.sendall(len(payload).to_bytes(4, "big") + payload)
         header = sock.recv(4)
         if len(header) < 4:
@@ -67,7 +71,12 @@ def send_to_daemon(command: list[str]) -> dict[str, Any] | None:
             chunks.append(chunk)
             remaining -= len(chunk)
         sock.close()
-        return json.loads(b"".join(chunks).decode("utf-8"))
+        result = json.loads(b"".join(chunks).decode("utf-8"))
+        # Daemon is pinned to another session; fall back to a direct in-process
+        # run so the caller still operates on its own session state.
+        if isinstance(result, dict) and result.get("error") == "session_mismatch":
+            return None
+        return result
     except Exception:
         return None
 
@@ -118,6 +127,26 @@ def start_daemon() -> dict[str, Any]:
                 data = conn.recv(length)
                 request = json.loads(data.decode("utf-8"))
                 argv = request.get("argv", [])
+
+                # Refuse to serve a session other than the one this daemon was
+                # started with: config/per-session paths are pinned at fork
+                # time, so serving a different session would read/write the
+                # wrong refs/events. A request missing the key is treated as a
+                # mismatch (fail safe). The client falls back to a direct run.
+                req_session = request.get("session")
+                if req_session != SESSION_ID:
+                    response = json.dumps(
+                        {
+                            "exit_code": 2,
+                            "output": "",
+                            "error": "session_mismatch",
+                            "daemon_session": SESSION_ID,
+                            "requested_session": req_session,
+                        }
+                    ).encode("utf-8")
+                    conn.sendall(len(response).to_bytes(4, "big") + response)
+                    conn.close()
+                    continue
 
                 import io
                 from contextlib import redirect_stderr, redirect_stdout

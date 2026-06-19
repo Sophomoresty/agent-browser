@@ -10,6 +10,28 @@ from typing import Any
 from .config import BINDINGS_FILE, BRIDGE_STATE_FILE, EVENTS_FILE, LEASES_FILE, OWNERSHIP_FILE, REFS_FILE, STATE_DIR
 
 
+def migrate_legacy_state() -> None:
+    """One-time cleanup of orphan refs/events/bindings left at the old global
+    paths before per-session isolation. These files are ephemeral (sticky tab
+    + element refs tied to a live bridge), so removing them is safe; leaving
+    them only causes confusion. Guarded by a marker so startup stays IO-light.
+    """
+    marker = STATE_DIR / ".session-migration-done"
+    if marker.exists():
+        return
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        for name in ("observe-refs.json", "events.json", "bindings.json"):
+            legacy = STATE_DIR / name
+            # Only touch the legacy top-level file, never the per-session one.
+            if legacy.is_file():
+                legacy.unlink()
+        marker.write_text("1\n", encoding="utf-8")
+    except OSError:
+        # Migration is best-effort; a failure must never block the CLI.
+        pass
+
+
 def read_json(path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -18,7 +40,7 @@ def read_json(path, default):
 
 
 def write_json(path, value: Any) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -35,13 +57,21 @@ def read_owned_tabs() -> list[str]:
 
 
 def write_owned_tabs(value: list[str]) -> None:
-    write_json(OWNERSHIP_FILE, value)
+    # owned-tabs.json is global and written concurrently by multiple sessions,
+    # so it needs the same flock + atomic-replace guard as leases.
+    with state_file_lock(OWNERSHIP_FILE):
+        _atomic_write_json(OWNERSHIP_FILE, list(value))
 
 
 def add_owned_tabs(values: list[str]) -> None:
-    current = read_owned_tabs()
-    merged = list(dict.fromkeys([*current, *[v for v in values if v]]))
-    write_owned_tabs(merged)
+    # Read-modify-write must happen inside the lock or concurrent sessions
+    # lose each other's just-registered tabs (tab leak / wrong-tab GC).
+    with state_file_lock(OWNERSHIP_FILE):
+        current = read_json(OWNERSHIP_FILE, [])
+        if not isinstance(current, list):
+            current = []
+        merged = list(dict.fromkeys([*current, *[v for v in values if v]]))
+        _atomic_write_json(OWNERSHIP_FILE, merged)
 
 
 def read_leases() -> dict[str, Any]:
@@ -61,10 +91,30 @@ def write_leases(value: dict[str, Any]) -> None:
         _write_leases_unlocked(value)
 
 
+def _atomic_write_json(path, value: Any) -> None:
+    """Crash-safe write: serialize to a temp file in the same dir, fsync, then
+    atomically rename over the target. Callers must already hold the matching
+    state_file_lock for the path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+
 @contextmanager
-def lease_file_lock():
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    lock_path = LEASES_FILE.with_suffix(LEASES_FILE.suffix + ".lock")
+def state_file_lock(path):
+    """Exclusive cross-process lock keyed on a state file (uses a sidecar
+    .lock file so the lock survives atomic replaces of the target)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
     with lock_path.open("a+", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
@@ -73,22 +123,17 @@ def lease_file_lock():
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+@contextmanager
+def lease_file_lock():
+    with state_file_lock(LEASES_FILE):
+        yield
+
+
 def _write_leases_unlocked(value: dict[str, Any]) -> None:
     leases = value.get("leases") if isinstance(value, dict) else []
     if not isinstance(leases, list):
         leases = []
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"version": 1, "leases": leases}, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=LEASES_FILE.name + ".", suffix=".tmp", dir=str(STATE_DIR))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, LEASES_FILE)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+    _atomic_write_json(LEASES_FILE, {"version": 1, "leases": leases})
 
 
 def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:

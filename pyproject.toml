@@ -20,7 +20,7 @@ dev = [
 ]
 
 [project.scripts]
-agent-browser-cli = "agent_browser.cli:main"
+agent-browser-cli = "agent_browser._entry:main"
 
 [build-system]
 requires = ["setuptools>=69"]

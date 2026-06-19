@@ -1,10 +1,25 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 TOOL_NAME = "agent-browser-cli"
 HOME = Path.home()
+
+# Single source of truth for session-id validation, shared with _entry.py.
+# Restricting to this charset is what keeps SESSION_DIR inside STATE_DIR (no
+# path traversal via "..", "/", etc.).
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def sanitize_session_id(value: str | None) -> str:
+    """Return a safe session id, falling back to 'default' for missing or
+    malformed input. This is the trust boundary for the per-session path: it
+    runs here (where SESSION_DIR is built) so direct imports of this module
+    cannot be tricked into escaping STATE_DIR, regardless of entry point."""
+    raw = (value or "").strip()
+    return raw if SESSION_ID_RE.match(raw) else "default"
 
 
 def _infer_windows_home() -> Path:
@@ -30,6 +45,13 @@ def _infer_windows_home() -> Path:
 
 
 STATE_DIR = Path(os.environ.get("AGENT_BROWSER_STATE_DIR", str(HOME / ".local/share/agent-browser-cli")))
+# Per-session state isolation: refs/events/bindings live under a session
+# subdirectory so concurrent agents don't clobber each other's sticky tab and
+# element refs. Tab ownership and leases stay global (shared browser resource).
+# SESSION_ID is sanitized here so the path is safe even on direct import;
+# _entry.py additionally hard-fails on a malformed AB_SESSION_ID for CLI UX.
+SESSION_ID = sanitize_session_id(os.environ.get("AB_SESSION_ID"))
+SESSION_DIR = STATE_DIR / "sessions" / SESSION_ID
 ARTIFACT_DIR = Path(
     os.environ.get("AGENT_BROWSER_ARTIFACT_DIR", str(HOME / ".local/share/codex-cli-artifacts/agent-browser"))
 )
@@ -48,9 +70,10 @@ EXTENSION_DIR = Path(os.environ.get("AGENT_BROWSER_EXTENSION_DIR", str(PACKAGE_E
 BRIDGE_STATE_FILE = STATE_DIR / "bridge-state.json"
 OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 LEASES_FILE = STATE_DIR / "target-leases.json"
-BINDINGS_FILE = STATE_DIR / "bindings.json"
-REFS_FILE = STATE_DIR / "observe-refs.json"
-EVENTS_FILE = STATE_DIR / "events.json"
+# Per-session: agent's view of the page (sticky tab + element refs + events).
+BINDINGS_FILE = SESSION_DIR / "bindings.json"
+REFS_FILE = SESSION_DIR / "observe-refs.json"
+EVENTS_FILE = SESSION_DIR / "events.json"
 MAX_OWNED_TABS = int(os.environ.get("AGENT_BROWSER_MAX_OWNED_TABS", "8"))
 CDP_HTTP_PID_FILE = STATE_DIR / "cdp-http.pid"
 CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"

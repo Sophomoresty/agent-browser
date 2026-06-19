@@ -221,7 +221,7 @@ def register_target_lease(
         "policy": policy,
         "url": target.get("url") or "",
         "title": target.get("title") or "",
-        "createdAt": now_ts() if existing else now_ts(),
+        "createdAt": float(existing.get("createdAt") or now_ts()) if existing else now_ts(),
         "updatedAt": now_ts(),
         "ttlSec": float(ttl_sec or existing.get("ttlSec") if existing else ttl_sec or 0),
         "protected": bool(protected or (existing and existing.get("protected"))),

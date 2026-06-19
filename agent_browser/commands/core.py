@@ -25,6 +25,8 @@ from agent_browser.commands.schema import (
 from agent_browser.commands.storage import cmd_storage_find
 from agent_browser.commands.tabs import cmd_close_tab, cmd_list_tabs, cmd_open_tab, cmd_tabs_cleanup, cmd_target
 from agent_browser.commands.tasks import cmd_cookie_sync, cmd_download, cmd_task
+from agent_browser.config import BRIDGE_PORT
+from agent_browser.target_lifecycle import active_tab, matching_tab
 
 __all__ = [
     "cmd_audit",
@@ -54,4 +56,17 @@ __all__ = [
     "cmd_target",
     "cmd_task",
     "cmd_usage_audit",
+    "_resolve_target_id",
 ]
+
+
+def _resolve_target_id(args) -> str:
+    target_id = getattr(args, "target_id", None)
+    if target_id:
+        return str(target_id)
+    port = int(getattr(args, "port", BRIDGE_PORT) or BRIDGE_PORT)
+    tab = matching_tab(port, getattr(args, "target", "") or "")
+    if tab and tab.get("id"):
+        return str(tab["id"])
+    tab = active_tab(port)
+    return str(tab.get("id") or "") if tab else ""

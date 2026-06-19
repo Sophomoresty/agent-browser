@@ -49,8 +49,13 @@ def cmd_go(args: argparse.Namespace) -> int:
     do_action = getattr(args, "do", None)
     wait_cond = getattr(args, "wait_for", None)
 
+    do_result: dict[str, Any] | None = None
     if do_action:
         do_result = _execute_do(port, tab["id"], do_action, refs)
+        # Surface the do result in BOTH output paths. Previously a do failure
+        # was swallowed in envelope mode (the function fell through to a
+        # blanket make(True, "go", ...) below), making the user/agent think
+        # the click landed when it actually did not.
         if not do_result.get("ok") and is_agent_mode(args):
             return emit_agent_error(do_result.get("error", "action failed"))
         if wait_cond:
@@ -66,12 +71,20 @@ def cmd_go(args: argparse.Namespace) -> int:
     if is_agent_mode(args):
         return emit_agent(format_refs(refs, url=snap.get("url", url), title=snap.get("title", "")))
 
+    overall_ok = True if do_result is None else bool(do_result.get("ok"))
+    summary = "page loaded" if overall_ok else "page loaded but action failed"
     return emit(
         make(
-            True,
+            overall_ok,
             "go",
-            "page loaded",
-            data={"url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")},
+            summary,
+            data={
+                "url": snap.get("url"),
+                "title": snap.get("title"),
+                "refs": refs,
+                "counts": snap.get("counts"),
+                **({"do": do_result} if do_result is not None else {}),
+            },
         ),
         compact=True,
     )

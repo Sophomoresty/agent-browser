@@ -27,6 +27,12 @@ def cmd_do(args: argparse.Namespace) -> int:
         return _cmd_do_batch(args, port)
     ref = getattr(args, "ref", "") or ""
     action = getattr(args, "action", "") or "click"
+    # Accept both `do @e1 click` (ref-first) and `do click @e1` (action-first)
+    # so users do not have to memorize a different order than `go --do`.
+    KNOWN_ACTIONS = ("click", "fill", "type", "press", "scroll", "get",
+                     "select", "hover", "check", "upload")
+    if not str(ref).startswith("@e") and str(action).startswith("@e") and ref in KNOWN_ACTIONS:
+        ref, action = str(action), ref
     value = getattr(args, "value", None)
 
     tab_result = ensure_tab(port)
@@ -179,6 +185,80 @@ def _wait_selector(target: str, refs: list[dict[str, Any]]) -> str:
     return t
 
 
+def _key_descriptor(key: str) -> dict[str, Any]:
+    """Map a friendly key name to the fields CDP `Input.dispatchKeyEvent` wants.
+
+    Returning {key, code, windowsVirtualKeyCode, text} lets the browser's input
+    pipeline treat the keystroke as a real one (isTrusted=true), which is what
+    triggers default actions like form submit on Enter -- something the JS
+    `dispatchEvent(KeyboardEvent)` shim never could do."""
+    k = (key or "Enter").strip()
+    table = {
+        "Enter":     {"key": "Enter",      "code": "Enter",     "vk": 13, "text": "\r"},
+        "Return":    {"key": "Enter",      "code": "Enter",     "vk": 13, "text": "\r"},
+        "Tab":       {"key": "Tab",        "code": "Tab",       "vk": 9,  "text": "\t"},
+        "Escape":    {"key": "Escape",     "code": "Escape",    "vk": 27, "text": ""},
+        "Esc":       {"key": "Escape",     "code": "Escape",    "vk": 27, "text": ""},
+        "Backspace": {"key": "Backspace",  "code": "Backspace", "vk": 8,  "text": ""},
+        "Space":     {"key": " ",          "code": "Space",     "vk": 32, "text": " "},
+        "ArrowDown": {"key": "ArrowDown",  "code": "ArrowDown", "vk": 40, "text": ""},
+        "ArrowUp":   {"key": "ArrowUp",    "code": "ArrowUp",   "vk": 38, "text": ""},
+        "ArrowLeft": {"key": "ArrowLeft",  "code": "ArrowLeft", "vk": 37, "text": ""},
+        "ArrowRight":{"key": "ArrowRight", "code": "ArrowRight","vk": 39, "text": ""},
+    }
+    spec = table.get(k)
+    if spec:
+        return {"key": spec["key"], "code": spec["code"], "windowsVirtualKeyCode": spec["vk"], "text": spec["text"]}
+    if len(k) == 1:
+        return {"key": k, "code": f"Key{k.upper()}" if k.isalpha() else k, "windowsVirtualKeyCode": ord(k.upper()), "text": k}
+    return {"key": k, "code": k, "windowsVirtualKeyCode": 0, "text": ""}
+
+
+def _press_via_cdp(port: int, target_id: str, css: str, idx: int, key: str) -> dict[str, Any]:
+    """Real keystroke via CDP `Input.dispatchKeyEvent` so default actions fire.
+
+    Steps: scroll element into view + focus it (page eval), then dispatch
+    rawKeyDown, char (when there's text), keyUp on the page target. Falls
+    back ok=false honestly if either step fails -- never fakes success."""
+    focus_script = f"""
+(() => {{
+  const css = {json.dumps(css)};
+  const idx = {int(idx)};
+  let e = null;
+  if (css) {{ try {{ e = document.querySelector(css); }} catch (err) {{ e = null; }} }}
+  if (!e) {{
+    const sel = {json.dumps(_INTERACTIVE_SEL)};
+    const visible = (x) => {{ const s = getComputedStyle(x), r = x.getBoundingClientRect();
+      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) > 0 && r.width > 0 && r.height > 0; }};
+    const nodes = Array.from(document.querySelectorAll(sel)).filter(visible).slice(0, 200);
+    e = nodes[idx] || null;
+  }}
+  if (!e) return {{ok: false, error: 'element_gone'}};
+  e.scrollIntoView({{block: 'center'}});
+  e.focus();
+  return {{ok: true, tag: e.tagName.toLowerCase()}};
+}})()
+"""
+    focus = cdp.eval_tab(port, target_id, focus_script, timeout=5)
+    focus_value = (focus.get("response", {}).get("result", {}).get("result", {}).get("value")) if focus.get("ok") else None
+    if not isinstance(focus_value, dict) or not focus_value.get("ok"):
+        return {"ok": False, "error": (focus_value or {}).get("error") or "focus_failed"}
+
+    spec = _key_descriptor(key)
+    rk = cdp.tab_cdp_call(port, target_id, "Input.dispatchKeyEvent", {"type": "rawKeyDown", **spec}, timeout=5)
+    if not rk.get("ok"):
+        return {"ok": False, "error": "rawKeyDown failed", "detail": rk}
+    if spec.get("text"):
+        cdp.tab_cdp_call(port, target_id, "Input.dispatchKeyEvent",
+                         {"type": "char", "key": spec["key"], "code": spec["code"],
+                          "windowsVirtualKeyCode": spec["windowsVirtualKeyCode"], "text": spec["text"]},
+                         timeout=5)
+    ku = cdp.tab_cdp_call(port, target_id, "Input.dispatchKeyEvent", {"type": "keyUp", **spec}, timeout=5)
+    if not ku.get("ok"):
+        return {"ok": False, "error": "keyUp failed", "detail": ku}
+    return {"ok": True, "action": "press", "key": spec["key"], "tag": focus_value.get("tag")}
+
+
 def _dispatch_action(
     port: int,
     target_id: str,
@@ -216,6 +296,15 @@ def _dispatch_action(
         from agent_browser.do_actions import do_check
 
         return do_check(port, target_id, css)
+
+    if action == "press":
+        # Real CDP key dispatch (isTrusted=true) so Enter actually submits
+        # forms etc. JS dispatchEvent below cannot trigger default actions.
+        try:
+            ref_idx = int(str(ref_str).lstrip("@e")) - 1 if ref_str else 0
+        except ValueError:
+            ref_idx = 0
+        return _press_via_cdp(port, target_id, css, ref_idx, str(value) if value else "Enter")
 
     do_str = f"{action} {ref_str}" + (f" {value}" if value else "")
     return _execute_do(port, target_id, do_str, refs)

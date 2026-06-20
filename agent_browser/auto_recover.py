@@ -101,13 +101,22 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None, reuse: bool =
         if tab:
             return {"ok": True, "tab": tab, "source": "ppid_lease"}
 
-    if page_tabs(port):
-        return {
-            "ok": False,
-            "error": "no_tab_for_this_conversation",
-            "recovery": "agent-browser-cli go <url>",
-            "detail": "tabs exist but none belong to this conversation; open one with `ab go <url>`",
-        }
+    pages = page_tabs(port)
+    if pages:
+        # Fallback: no sticky/lease hit for this conversation process, but a
+        # page tab is alive. Each CLI invocation is a fresh process whose ppid
+        # differs from the `go` that opened/navigated the tab, so that lease
+        # was gc'd above and the sticky targetId may resolve to nothing.
+        # Attach to the surviving tab (same approach storage-find uses) so
+        # follow-up look/do/eval work in normal CLI flows. Prefer the tab whose
+        # URL contains the last `go` URL, else the first page tab, to avoid
+        # grabbing an unrelated tab when more than one is open.
+        last_url = str(refs_state.get("url") or "")
+        chosen = (
+            next((p for p in pages if last_url and last_url in (p.get("url") or "")), None)
+            or pages[0]
+        )
+        return {"ok": True, "tab": chosen, "source": "fallback_page"}
     return {"ok": False, "error": "no_tabs_available", "recovery": "agent-browser-cli go <url>"}
 
 

@@ -131,6 +131,10 @@ def _missing_cookie_failure(
 
 
 def cmd_cookie_sync(args: argparse.Namespace) -> int:
+    # Ensure the live bridge is running so the extension-based cookie path works.
+    # Idempotent; returns immediately if already listening.
+    live_bridge.start_live_bridge(args.live_port)
+
     source = "sqlite"
     attempts: list[dict[str, object]] = []
     if args.source == "auto":

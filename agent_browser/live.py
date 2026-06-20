@@ -26,7 +26,7 @@ function sendJson(res, payload) {
 function activeSessions() {
   return Object.values(state.sessions)
     .filter(s => s.ws && s.ws.readyState === WebSocket.OPEN)
-    .map(s => ({id:s.id, url:s.url || '', title:s.title || '', type:'ext_ws', connected_at:s.connected_at}));
+    .map(s => ({id:s.id, url:s.url || '', title:s.title || '', type:'ext_ws', label:s.label || 'managed', connected_at:s.connected_at}));
 }
 
 const server = http.createServer((req, res) => {
@@ -54,10 +54,12 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocket.Server({server});
 wss.on('connection', ws => {
+  ws._label = 'managed';
   ws.on('message', raw => {
     let data;
     try { data = JSON.parse(String(raw)); } catch (_) { return; }
     if (data.type === 'ext_ready' || data.type === 'tabs_update') {
+      if (data.label) ws._label = data.label;
       for (const tab of (data.tabs || [])) registerTab(ws, tab);
     } else if (data.type === 'ack') {
       state.acks[data.id || ''] = true;
@@ -74,7 +76,7 @@ wss.on('connection', ws => {
 
 function registerTab(ws, tab) {
   const id = String(tab.id);
-  state.sessions[id] = {id, ws, url:tab.url || '', title:tab.title || '', connected_at:Date.now()/1000};
+  state.sessions[id] = {id, ws, url:tab.url || '', title:tab.title || '', label:ws._label || 'managed', connected_at:Date.now()/1000};
   state.latest = id;
 }
 

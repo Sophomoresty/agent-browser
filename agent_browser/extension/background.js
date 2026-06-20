@@ -348,12 +348,14 @@ function connectWS() {
   ws.onopen = async () => {
     console.log('[AgentBrowser-WS] Connected!');
     scheduleKeepalive(); // Keep SW alive while connected
+    const label = (self.AGENT_BROWSER_BRIDGE_CONFIG && self.AGENT_BROWSER_BRIDGE_CONFIG.label) || 'managed';
     const tabs = await chrome.tabs.query({});
     ws.send(JSON.stringify({
       type: 'ext_ready',
+      label,
       tabs: tabs.map(t => ({ id: t.id, url: t.url || '', title: t.title || '' }))
     }));
-    console.log('[AgentBrowser-WS] Sent ext_ready with', tabs.length, 'tabs');
+    console.log('[AgentBrowser-WS] Sent ext_ready with', tabs.length, 'tabs, label:', label);
     scheduleTabsSync(1000);
   };
   ws.onmessage = async (event) => {

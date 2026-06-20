@@ -310,9 +310,14 @@ def live_cookie_rows(
             "sessionCount": 0,
         }
     needle = _normalize_cookie_domain(domain)
+    # Prefer a session from the user's main Chrome (label=user) over the
+    # managed Chrome (label=managed). The user's browser has the real login
+    # cookies; managed Chrome typically doesn't.
+    user_sessions = [s for s in session_list if str(s.get("label") or "") == "user"]
+    executor_pool = user_sessions if user_sessions else session_list
     executor = next(
-        (s for s in session_list if needle and _domain_related(_domain_from_url(str(s.get("url") or "")), needle)),
-        session_list[0],
+        (s for s in executor_pool if needle and _domain_related(_domain_from_url(str(s.get("url") or "")), needle)),
+        executor_pool[0],
     )
     executor_id = str(executor.get("id"))
     rows: list[dict[str, Any]] = []

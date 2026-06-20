@@ -482,6 +482,11 @@ def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any
     ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
     css_selector = str(ref_obj.get("cssSelector") or "")
 
+    if action == "click":
+        real_click = _real_click(port, target_id, css_selector, idx)
+        if real_click.get("ok"):
+            return real_click
+
     payload = json.dumps({"idx": idx, "action": action, "value": val, "css": css_selector})
     script = _DO_SCRIPT.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload)
     result = cdp.eval_tab(port, target_id, script, timeout=10)
@@ -491,6 +496,92 @@ def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any
     if isinstance(value_out, dict):
         return value_out
     return {"ok": False, "error": "eval failed"}
+
+
+def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[str, Any]:
+    """Dispatch a real CDP mouse click at the element center.
+
+    This preserves browser user-gesture semantics, which plain `element.click()`
+    does not. OAuth popup flows and other gesture-gated actions depend on this.
+    Falls back to the same selector/index resolution model as `_DO_SCRIPT`.
+    """
+    payload = json.dumps({"idx": idx, "css": css_selector})
+    rect_script = """
+(async (payload) => {
+  const {idx, css} = payload;
+  const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
+  let e = null;
+  if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
+  if (!e || !visible(e)) {
+    const nodes = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible).slice(0,200);
+    e = nodes[idx] || e;
+  }
+  if (!e) return {ok:false, error:'element_gone'};
+  e.scrollIntoView({block:'center'});
+  const r = e.getBoundingClientRect();
+  return {
+    ok:true,
+    x:r.left + r.width/2,
+    y:r.top + r.height/2,
+    tag:e.tagName.toLowerCase(),
+    url:location.href
+  };
+})(__PAYLOAD__)
+"""
+    rect_result = cdp.eval_tab(
+        port,
+        target_id,
+        rect_script.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload),
+        timeout=10,
+    )
+    rect = (
+        rect_result.get("response", {}).get("result", {}).get("result", {}).get("value")
+        if rect_result.get("ok")
+        else None
+    )
+    if not isinstance(rect, dict) or not rect.get("ok"):
+        if isinstance(rect, dict):
+            return rect
+        return {"ok": False, "error": rect_result.get("error") or "click_rect_eval_failed"}
+
+    x = float(rect["x"])
+    y = float(rect["y"])
+    moved = cdp.tab_cdp_call(
+        port,
+        target_id,
+        "Input.dispatchMouseEvent",
+        {"type": "mouseMoved", "x": x, "y": y},
+        timeout=8.0,
+    )
+    if not moved.get("ok"):
+        return {"ok": False, "error": moved.get("error", "mouse_move_failed")}
+    pressed = cdp.tab_cdp_call(
+        port,
+        target_id,
+        "Input.dispatchMouseEvent",
+        {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1},
+        timeout=8.0,
+    )
+    if not pressed.get("ok"):
+        return {"ok": False, "error": pressed.get("error", "mouse_press_failed")}
+    released = cdp.tab_cdp_call(
+        port,
+        target_id,
+        "Input.dispatchMouseEvent",
+        {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1},
+        timeout=8.0,
+    )
+    if not released.get("ok"):
+        return {"ok": False, "error": released.get("error", "mouse_release_failed")}
+    return {
+        "ok": True,
+        "action": "click",
+        "tag": rect.get("tag"),
+        "url": rect.get("url"),
+        "x": round(x),
+        "y": round(y),
+        "dispatch": "cdp_mouse",
+    }
 
 
 # Interactive selector kept in sync with simphtml_inject.js collectRefs so the

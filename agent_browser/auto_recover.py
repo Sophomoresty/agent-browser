@@ -79,19 +79,10 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None, reuse: bool =
             return {"ok": True, "tab": resolved["target"], "source": "auto_opened"}
         return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}
 
-    # No URL: facade follow-up command (look/do/eval/...). Pick the current
-    # conversation's tab via its ppid lease, never fall back to pages[0].
-    own_lease = current_ppid_lease(port)
-    if own_lease:
-        tabs = cdp.tabs(port)
-        own_tid = str(own_lease.get("targetId") or "")
-        tab = next((t for t in tabs if t.get("id") == own_tid), None)
-        if tab:
-            return {"ok": True, "tab": tab, "source": "ppid_lease"}
-
-    # Last-resort sticky-tab fallback for legacy single-conversation flows
-    # that ran a look/go before this ppid was tracked. Once the lease path
-    # is established, this branch is rarely hit.
+    # No URL: facade follow-up command (look/do/eval/...). First honor the
+    # current AB_SESSION_ID sticky tab, then fall back to the conversation-wide
+    # ppid lease. This preserves multi-session isolation inside one Codex
+    # conversation while keeping legacy single-session flows working.
     from agent_browser.state import read_refs
 
     refs_state = read_refs()
@@ -101,6 +92,14 @@ def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None, reuse: bool =
         tab = next((t for t in tabs if t.get("id") == sticky_id), None)
         if tab:
             return {"ok": True, "tab": tab, "source": "sticky"}
+
+    own_lease = current_ppid_lease(port)
+    if own_lease:
+        tabs = cdp.tabs(port)
+        own_tid = str(own_lease.get("targetId") or "")
+        tab = next((t for t in tabs if t.get("id") == own_tid), None)
+        if tab:
+            return {"ok": True, "tab": tab, "source": "ppid_lease"}
 
     if page_tabs(port):
         return {

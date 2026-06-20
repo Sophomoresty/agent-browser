@@ -8,6 +8,13 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+_ACCEL_BYPASS_METHOD_PREFIXES = (
+    "Input.",
+)
+_ACCEL_BYPASS_METHODS = {
+    "Page.bringToFront",
+}
+
 
 def http_json(port: int, path: str, timeout: float = 3.0) -> Any:
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
@@ -90,6 +97,8 @@ def _accel_cdp_call(target_id: str, method: str, params: dict[str, Any]) -> dict
     """Try the ab-accel daemon. Returns a node-compatible {ok, response:{result}}
     envelope on success, or None to signal the caller to fall back to node."""
     if not target_id or os.environ.get("AB_DISABLE_ACCEL_CDP"):
+        return None
+    if method in _ACCEL_BYPASS_METHODS or any(method.startswith(prefix) for prefix in _ACCEL_BYPASS_METHOD_PREFIXES):
         return None
     try:
         from agent_browser.accel_client import get_accel

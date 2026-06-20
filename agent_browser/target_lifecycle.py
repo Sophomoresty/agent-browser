@@ -9,7 +9,7 @@ from agent_browser import bridge, cdp
 from agent_browser.config import BRIDGE_PORT, MAX_OWNED_TABS
 from agent_browser.process_fingerprint import (
     fingerprint as ppid_fingerprint,
-    fingerprint_str,
+    session_owner_str,
     lease_is_alive,
 )
 from agent_browser.state import (
@@ -157,7 +157,7 @@ def gc_dead_ppid_leases(port: int = BRIDGE_PORT) -> dict[str, Any]:
 
 def current_ppid_lease(port: int = BRIDGE_PORT) -> dict[str, Any] | None:
     """Most-recently-updated lease owned by the current ppid whose tab is alive."""
-    me = fingerprint_str()
+    me = session_owner_str()
     candidates = [
         item
         for item in read_leases().get("leases", [])
@@ -306,7 +306,7 @@ def register_target_lease(
     tid = tab_id(target)
     existing = lease_for_target(tid, purpose)
     ppid, ppid_start = ppid_fingerprint()
-    resolved_owner = owner or fingerprint_str()
+    resolved_owner = owner or session_owner_str()
     same_owner = bool(existing) and str(existing.get("owner") or "") == resolved_owner
     lease = {
         "leaseId": str(existing.get("leaseId") if existing else uuid.uuid4().hex),

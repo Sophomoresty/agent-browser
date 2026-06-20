@@ -11,7 +11,7 @@ from agent_browser import cdp
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, MAX_OWNED_TABS
 from agent_browser.envelope import emit, make
 from agent_browser.readability import extract_readability_article
-from agent_browser.process_fingerprint import fingerprint_str
+from agent_browser.process_fingerprint import session_owner_str
 from agent_browser.state import append_event, events_since, write_refs
 from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target
 
@@ -45,7 +45,7 @@ def select_tab(
     port: int, *, url: str | None = None, target_id: str | None = None, open_new: bool = False
 ) -> dict[str, Any]:
     if open_new and url:
-        resolved = resolve_target(target=url, port=port, open_policy="new", owner=fingerprint_str(), purpose="page")
+        resolved = resolve_target(target=url, port=port, open_policy="new", owner=session_owner_str(), purpose="page")
         if not resolved.get("ok"):
             return resolved
         return {
@@ -71,7 +71,7 @@ def select_tab(
         return fallback
     if url:
         resolved = resolve_target(
-            target=url, port=port, open_policy="reuse-or-new", owner=fingerprint_str(), purpose="page"
+            target=url, port=port, open_policy="reuse-or-new", owner=session_owner_str(), purpose="page"
         )
         if not resolved.get("ok"):
             return resolved

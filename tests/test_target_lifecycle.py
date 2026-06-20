@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from agent_browser import target_lifecycle as tl
+from agent_browser.process_fingerprint import session_owner_str
 
 
 def test_gc_drops_stale_named_owner_without_closing_live_tabs(monkeypatch):
@@ -55,3 +56,26 @@ def test_matching_tab_owner_filters_to_owned_live_tabs(monkeypatch):
 
     assert tl.matching_tab(1, "https://x.example/", owner="ppid-9@9")["id"] == "A"
     assert tl.matching_tab(1, "https://x.example/", owner="ppid-8@8") is None
+
+
+def test_session_owner_suffix_for_non_default_session(monkeypatch):
+    monkeypatch.setenv("AB_SESSION_ID", "chatpopup")
+    assert session_owner_str().endswith("#session-chatpopup")
+
+
+def test_current_ppid_lease_prefers_session_scoped_owner(monkeypatch):
+    monkeypatch.setenv("AB_SESSION_ID", "chatpopup")
+    owner = session_owner_str()
+    plain_owner = owner.split("#session-", 1)[0]
+    monkeypatch.setattr(tl, "live_tab_ids", lambda port: {"A", "B"})
+    monkeypatch.setattr(
+        tl,
+        "read_leases",
+        lambda: {
+            "leases": [
+                {"leaseId": "L1", "targetId": "A", "owner": plain_owner, "updatedAt": 2},
+                {"leaseId": "L2", "targetId": "B", "owner": owner, "updatedAt": 1},
+            ]
+        },
+    )
+    assert tl.current_ppid_lease(1)["targetId"] == "B"

@@ -63,6 +63,25 @@ def fingerprint_str() -> str:
     return f"ppid-{ppid}@{start}"
 
 
+def session_owner_str() -> str:
+    """Stable owner string for managed-Chrome leases in the current CLI session.
+
+    Multiple Codex calls inside one conversation share the same parent-process
+    fingerprint. When `AB_SESSION_ID` is set to a non-default value we append a
+    session suffix so independent browser flows under the same conversation do
+    not steal each other's sticky tab / lease.
+    """
+    owner = fingerprint_str()
+    try:
+        from agent_browser.config import sanitize_session_id
+    except Exception:
+        return owner
+    session_id = sanitize_session_id(os.environ.get("AB_SESSION_ID"))
+    if session_id and session_id != "default":
+        return f"{owner}#session-{session_id}"
+    return owner
+
+
 def is_alive(ppid: int, start_ticks: int) -> bool:
     """Return True if the process identified by (ppid, start_ticks) is still
     alive AND has the same start time. A different start time means pid was

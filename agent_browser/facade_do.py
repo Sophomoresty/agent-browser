@@ -546,6 +546,15 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
 
     x = float(rect["x"])
     y = float(rect["y"])
+    front = cdp.tab_cdp_call(
+        port,
+        target_id,
+        "Page.bringToFront",
+        {},
+        timeout=8.0,
+    )
+    if not front.get("ok"):
+        return {"ok": False, "error": front.get("error", "bring_to_front_failed")}
     moved = cdp.tab_cdp_call(
         port,
         target_id,

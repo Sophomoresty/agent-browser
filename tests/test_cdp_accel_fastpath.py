@@ -41,6 +41,16 @@ def test_accel_disabled_returns_none(monkeypatch):
     assert cdp._accel_cdp_call("T1", "Runtime.evaluate", {}) is None
 
 
+def test_accel_bypassed_for_input_dispatch(monkeypatch):
+    _stub_accel(monkeypatch, {"ok": True, "result": {"should_not": "be used"}})
+    assert cdp._accel_cdp_call("T1", "Input.dispatchMouseEvent", {"type": "mouseMoved"}) is None
+
+
+def test_accel_bypassed_for_bring_to_front(monkeypatch):
+    _stub_accel(monkeypatch, {"ok": True, "result": {"should_not": "be used"}})
+    assert cdp._accel_cdp_call("T1", "Page.bringToFront", {}) is None
+
+
 def test_accel_empty_target_returns_none():
     assert cdp._accel_cdp_call("", "Runtime.evaluate", {}) is None
 

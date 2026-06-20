@@ -193,6 +193,33 @@ def test_dispatch_routes_hover_and_check(monkeypatch):
     assert ("hover", "#size") in seen and ("check", "#file") in seen
 
 
+def test_real_click_brings_tab_to_front_before_mouse_events(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        facade_do.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": True,
+            "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "button", "url": "https://x.example/"}}}},
+        },
+    )
+
+    def fake_tab_cdp(port, tid, method, params, timeout=8.0):
+        calls.append((method, params))
+        return {"ok": True, "response": {"result": {}}}
+
+    monkeypatch.setattr(facade_do.cdp, "tab_cdp_call", fake_tab_cdp)
+    out = facade_do._real_click(1, "T1", "#btn", 0)
+    assert out["ok"] is True
+    assert [method for method, _ in calls[:4]] == [
+        "Page.bringToFront",
+        "Input.dispatchMouseEvent",
+        "Input.dispatchMouseEvent",
+        "Input.dispatchMouseEvent",
+    ]
+
+
 def test_normalize_ref_action_accepts_third_positional_value():
     ref, action, value = facade_do._normalize_ref_action("@e1", "press", positional_value="Enter")
     assert (ref, action, value) == ("@e1", "press", "Enter")

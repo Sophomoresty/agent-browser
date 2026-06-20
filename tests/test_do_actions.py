@@ -5,6 +5,8 @@ and the honest ok/fail envelopes (e.g. wait-for timeout -> ok:false)."""
 
 from __future__ import annotations
 
+import argparse
+
 from agent_browser import do_actions, facade_do
 
 # --------------------------------------------------------------------------- select
@@ -189,6 +191,25 @@ def test_dispatch_routes_hover_and_check(monkeypatch):
     facade_do._dispatch_action(1, "T1", _refs()[0], "hover", None, _refs())
     facade_do._dispatch_action(1, "T1", _refs()[1], "check", None, _refs())
     assert ("hover", "#size") in seen and ("check", "#file") in seen
+
+
+def test_normalize_ref_action_accepts_third_positional_value():
+    ref, action, value = facade_do._normalize_ref_action("@e1", "press", positional_value="Enter")
+    assert (ref, action, value) == ("@e1", "press", "Enter")
+
+
+def test_cmd_do_accepts_positional_value(monkeypatch):
+    seen = {}
+
+    monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
+    monkeypatch.setattr(facade_do, "read_refs", lambda: {"targetId": "T1", "refs": [{"ref": "@e1", "cssSelector": "#x"}]})
+    monkeypatch.setattr(facade_do, "_dispatch_action", lambda *a, **k: (seen.setdefault("called", True), {"ok": True})[1])
+    monkeypatch.setattr("agent_browser.monitor.start_monitor", lambda *a, **k: False)
+    monkeypatch.setattr(facade_do, "page_snapshot", lambda *a, **k: {"snapshot": {"url": "u", "refs": [], "textLength": 0}})
+
+    args = argparse.Namespace(ref="@e1", action="press", positional_value="Enter", value=None, batch=None, agent=False, human=False, port=1, monitor=False, wait=None, frame=None)
+    code = facade_do.cmd_do(args)
+    assert code == 0 and seen.get("called") is True
 
 
 def test_wait_selector_resolves_ref_css():

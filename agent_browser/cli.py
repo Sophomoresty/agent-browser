@@ -39,6 +39,7 @@ NEW_COMMANDS = {
     "open-new-tab",
     "new-tab",
     "scan-page",
+    "open-and-scan",
     "scan",
     "close-tab",
     "target",

@@ -57,10 +57,14 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
     if not visible:
         hide = _cdp(ws, "Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "minimized"}})
         ok = bool(hide.get("ok"))
+        bounds_resp = _cdp(ws, "Browser.getWindowBounds", {"windowId": window_id})
+        bounds = ((bounds_resp.get("response") or {}).get("result") or {}).get("bounds") if bounds_resp.get("ok") else None
         return {
             "ok": ok,
             "visible": False,
             "windowId": window_id,
+            "bounds": bounds,
+            "verified": bool(bounds and bounds.get("windowState") == "minimized"),
             "transport": "cdp",
             "error": None if ok else f"minimize failed: {hide.get('error') or hide}",
         }
@@ -77,6 +81,7 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
         "visible": True,
         "windowId": window_id,
         "bounds": bounds,
+        "verified": bool(bounds and bounds.get("windowState") == "normal"),
         "transport": "cdp",
         "error": None if ok else f"setWindowBounds failed: {step2.get('error') or step2}",
     }

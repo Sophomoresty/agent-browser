@@ -20,6 +20,8 @@ from agent_browser.config import BRIDGE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import append_event, read_refs
 
+KNOWN_ACTIONS = ("click", "fill", "type", "press", "scroll", "get", "select", "hover", "check", "upload")
+
 
 def cmd_do(args: argparse.Namespace) -> int:
     port = getattr(args, "port", BRIDGE_PORT)
@@ -27,13 +29,12 @@ def cmd_do(args: argparse.Namespace) -> int:
         return _cmd_do_batch(args, port)
     ref = getattr(args, "ref", "") or ""
     action = getattr(args, "action", "") or "click"
-    # Accept both `do @e1 click` (ref-first) and `do click @e1` (action-first)
-    # so users do not have to memorize a different order than `go --do`.
-    KNOWN_ACTIONS = ("click", "fill", "type", "press", "scroll", "get",
-                     "select", "hover", "check", "upload")
-    if not str(ref).startswith("@e") and str(action).startswith("@e") and ref in KNOWN_ACTIONS:
-        ref, action = str(action), ref
-    value = getattr(args, "value", None)
+    ref, action, value = _normalize_ref_action(
+        ref,
+        action,
+        value=getattr(args, "value", None),
+        positional_value=getattr(args, "positional_value", None),
+    )
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
@@ -167,6 +168,19 @@ def cmd_do(args: argparse.Namespace) -> int:
         ),
         compact=True,
     )
+
+
+def _normalize_ref_action(ref: Any, action: Any, *, value: Any = None, positional_value: Any = None) -> tuple[str, str, Any]:
+    """Normalize CLI action order and optional third positional value.
+
+    Accept both `do @e1 press Enter` and `do press @e1 Enter`, while keeping
+    `--value` authoritative when both forms are supplied.
+    """
+    ref_s = str(ref or "")
+    action_s = str(action or "click")
+    if not ref_s.startswith("@e") and action_s.startswith("@e") and ref_s in KNOWN_ACTIONS:
+        ref_s, action_s = action_s, ref_s
+    return ref_s, action_s, value if value is not None else positional_value
 
 
 def _wait_selector(target: str, refs: list[dict[str, Any]]) -> str:
@@ -381,6 +395,49 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
         ),
         compact=True,
     )
+
+
+def _parse_do_parts(do_str: str) -> tuple[str, str, Any]:
+    parts = do_str.strip().split()
+    if not parts:
+        return "", "", None
+    action = parts[0] if parts[0] in KNOWN_ACTIONS else "click"
+    ref_str = ""
+    val = None
+    for i, part in enumerate(parts):
+        if part.startswith("@e"):
+            ref_str = part
+        elif part in KNOWN_ACTIONS:
+            action = part
+        elif val is None:
+            if action in ("fill", "type") and ref_str:
+                val = " ".join(parts[i:])
+                break
+            val = part
+    if not ref_str:
+        ref_str = parts[1] if len(parts) > 1 and parts[1].startswith("@e") else ""
+    return ref_str, action, val
+
+
+def _execute_do_dispatch(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Execute a `go --do` action through the same dispatcher as `ab do`.
+
+    This keeps trusted CDP keypresses, frame/rich-action routing and ref lookup
+    behavior aligned across both public entrypoints.
+    """
+    ref_str, action, val = _parse_do_parts(do_str)
+    if not action:
+        return {"ok": False, "error": "empty action"}
+    if not ref_str:
+        return {"ok": False, "error": "no ref in action string"}
+    try:
+        idx = int(ref_str.lstrip("@e")) - 1
+    except ValueError:
+        return {"ok": False, "error": f"invalid ref: {ref_str}"}
+    if idx < 0 or idx >= len(refs):
+        return {"ok": False, "error": f"ref {ref_str} out of range (max @e{len(refs)})"}
+    ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
+    return _dispatch_action(port, target_id, ref_obj, action, val, refs)
 
 
 def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:

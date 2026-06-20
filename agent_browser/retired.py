@@ -16,7 +16,6 @@ RETIRED_COMMANDS = {
     "open": f"{TOOL_NAME} go <url>",
     "observe": f"{TOOL_NAME} look",
     "act": f"{TOOL_NAME} do @eN <action>",
-    "open-and-scan": f"{TOOL_NAME} go <url>",
     "page-fetch": f"{TOOL_NAME} fetch <url>",
     "wait-page": f"{TOOL_NAME} wait <condition>",
     "execute-js": f"{TOOL_NAME} eval '<js>'",

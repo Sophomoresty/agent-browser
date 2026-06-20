@@ -20,9 +20,12 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_agent_mode(args):
-            return emit_agent_error("no page open for fetch context. Use: ab go <url>")
-        return emit(make(False, "fetch", "no tab available", data=tab_result), compact=True)
+        scratch = ensure_tab(port, url="about:blank", reuse=False)
+        if not scratch.get("ok"):
+            if is_agent_mode(args):
+                return emit_agent_error("no page open for fetch context. Use: ab go <url>")
+            return emit(make(False, "fetch", "no tab available", data=tab_result), compact=True)
+        tab_result = scratch
 
     tab = tab_result["tab"]
     expr = f"fetch({json.dumps(fetch_url)}, {{credentials:'include'}}).then(async r => ({{ok:r.ok,status:r.status,url:r.url,headers:Object.fromEntries(r.headers.entries()),text:(await r.text()).slice(0,{max_chars})}}))"

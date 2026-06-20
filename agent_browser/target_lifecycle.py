@@ -64,13 +64,48 @@ def active_tab(port: int = BRIDGE_PORT) -> dict[str, Any] | None:
     return pages[0] if pages else None
 
 
-def matching_tab(port: int, target: str) -> dict[str, Any] | None:
+def _is_ppid_owner(owner: str) -> bool:
+    return str(owner or "").startswith("ppid-")
+
+
+def _owned_lived_target_ids(port: int, owner: str) -> set[str]:
+    live = live_tab_ids(port)
+    ids: set[str] = set()
+    if not owner:
+        return ids
+    for item in read_leases().get("leases", []):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("owner") or "") != owner:
+            continue
+        tid = str(item.get("targetId") or "")
+        if tid and tid in live:
+            ids.add(tid)
+    return ids
+
+
+def matching_tab(port: int, target: str, owner: str | None = None) -> dict[str, Any] | None:
     if not target or target in {"current", "about:blank"}:
+        if owner:
+            own = _owned_lived_target_ids(port, owner)
+            if own:
+                tabs = page_tabs(port)
+                for tab in tabs:
+                    if tab_id(tab) in own:
+                        return tab
+            return None
         return active_tab(port)
+    allowed_ids = _owned_lived_target_ids(port, owner) if owner else set()
+    if owner and not allowed_ids:
+        return None
     for tab in page_tabs(port):
+        if allowed_ids and tab_id(tab) not in allowed_ids:
+            continue
         if tab_id(tab) == target:
             return tab
     for tab in page_tabs(port):
+        if allowed_ids and tab_id(tab) not in allowed_ids:
+            continue
         if urls_match(target, str(tab.get("url") or "")):
             return tab
     return None
@@ -98,10 +133,17 @@ def gc_dead_ppid_leases(port: int = BRIDGE_PORT) -> dict[str, Any]:
             continue
         if item.get("protected"):
             continue
-        if lease_is_alive(item):
-            continue
         tid = str(item.get("targetId") or "")
         lease_id = str(item.get("leaseId") or "")
+        owner = str(item.get("owner") or "")
+        if tid and tid not in live_ids:
+            remove_lease(lease_id=lease_id or None, target_id=tid or None)
+            dropped.append(lease_id or tid)
+            continue
+        if not _is_ppid_owner(owner):
+            continue
+        if lease_is_alive(item):
+            continue
         if tid and tid in live_ids:
             if cdp.close_tab(port, tid):
                 closed.append(tid)
@@ -128,7 +170,6 @@ def current_ppid_lease(port: int = BRIDGE_PORT) -> dict[str, Any] | None:
     for item in candidates:
         if str(item.get("targetId") or "") in live_ids:
             return item
-    return None
     return None
 
 
@@ -162,10 +203,10 @@ def lease_expiry_and_protection(*, prune_expired: bool = True) -> tuple[set[str]
                 changed = True
                 continue
             kept.append(item)
-            if item.get("protected"):
-                tid = str(item.get("targetId") or "")
-                if tid:
-                    protected.add(tid)
+            tid = str(item.get("targetId") or "")
+            owner = str(item.get("owner") or "")
+            if tid and (item.get("protected") or not _is_ppid_owner(owner)):
+                protected.add(tid)
         if changed and prune_expired:
             _write_leases_unlocked({"leases": kept})
     return expired, protected
@@ -266,20 +307,21 @@ def register_target_lease(
     existing = lease_for_target(tid, purpose)
     ppid, ppid_start = ppid_fingerprint()
     resolved_owner = owner or fingerprint_str()
+    same_owner = bool(existing) and str(existing.get("owner") or "") == resolved_owner
     lease = {
         "leaseId": str(existing.get("leaseId") if existing else uuid.uuid4().hex),
         "targetId": tid,
         "owner": resolved_owner,
-        "ownerPpid": int(existing.get("ownerPpid") if existing else ppid) if existing else ppid,
-        "ownerPpidStart": int(existing.get("ownerPpidStart") if existing else ppid_start) if existing else ppid_start,
+        "ownerPpid": int(existing.get("ownerPpid") if same_owner and existing else ppid),
+        "ownerPpidStart": int(existing.get("ownerPpidStart") if same_owner and existing else ppid_start),
         "purpose": purpose or "general",
         "policy": policy,
         "url": target.get("url") or "",
         "title": target.get("title") or "",
-        "createdAt": float(existing.get("createdAt") or now_ts()) if existing else now_ts(),
+        "createdAt": float(existing.get("createdAt") or now_ts()) if same_owner and existing else now_ts(),
         "updatedAt": now_ts(),
-        "ttlSec": float(ttl_sec or existing.get("ttlSec") if existing else ttl_sec or 0),
-        "protected": bool(protected or (existing and existing.get("protected"))),
+        "ttlSec": float((ttl_sec or existing.get("ttlSec") or 0) if same_owner and existing else (ttl_sec or 0)),
+        "protected": bool(protected or (same_owner and existing and existing.get("protected"))),
     }
     upsert_lease(lease)
     if tid:
@@ -313,7 +355,7 @@ def resolve_target(
     matched = "none"
     tab: dict[str, Any] | None = None
     if open_policy in {"reuse", "reuse-or-new"}:
-        tab = matching_tab(port, target)
+        tab = matching_tab(port, target, owner=owner)
         matched = "existing" if tab else "none"
     if tab is None and open_policy in {"new", "reuse-or-new", "temp"}:
         gc = prune_owned_tabs(port, max_owned=MAX_OWNED_TABS, reserve_slots=1)

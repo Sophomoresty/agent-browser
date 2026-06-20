@@ -33,6 +33,14 @@ def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
 def cmd_go(args: argparse.Namespace) -> int:
     url = getattr(args, "url", "")
     port = getattr(args, "port", BRIDGE_PORT)
+    allowed_hosts = {
+        host
+        for host in (
+            part.strip().lower()
+            for part in str(getattr(args, "allow_domains", "") or "").split(",")
+        )
+        if host
+    }
 
     tab_result = ensure_tab(port, url=url, reuse=getattr(args, "reuse", False))
     if not tab_result["ok"]:
@@ -42,7 +50,7 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     tab = tab_result["tab"]
     ready = wait_ready(port, tab["id"], timeout=8.0, expected_url=url)
-    navigation = _navigation_check(port, tab["id"], expected_url=url)
+    navigation = _navigation_check(port, tab["id"], expected_url=url, allowed_hosts=allowed_hosts)
 
     snap = _snapshot_refs(port, tab["id"])
     refs = snap.get("refs", [])
@@ -122,7 +130,13 @@ def cmd_go(args: argparse.Namespace) -> int:
     )
 
 
-def _navigation_check(port: int, target_id: str, *, expected_url: str | None = None) -> dict[str, object]:
+def _navigation_check(
+    port: int,
+    target_id: str,
+    *,
+    expected_url: str | None = None,
+    allowed_hosts: set[str] | None = None,
+) -> dict[str, object]:
     expr = r"""
 (() => {
   const nav = performance.getEntriesByType('navigation')[0] || null;
@@ -147,13 +161,38 @@ def _navigation_check(port: int, target_id: str, *, expected_url: str | None = N
         return {"ok": False, "error": f"http_{nav_status}", "url": actual, "details": value}
     if expected_url:
         exp = str(expected_url)
-        exp_host = urlparse(exp).hostname or ""
-        act_host = urlparse(actual).hostname or ""
-        exp_scheme = urlparse(exp).scheme
-        act_scheme = urlparse(actual).scheme
-        if exp_scheme in {"http", "https"} and act_scheme in {"http", "https"} and exp_host and act_host and exp_host != act_host:
+        exp_parsed = urlparse(exp)
+        act_parsed = urlparse(actual)
+        exp_host = exp_parsed.hostname or ""
+        act_host = act_parsed.hostname or ""
+        exp_scheme = exp_parsed.scheme
+        act_scheme = act_parsed.scheme
+        if exp_scheme in {"http", "https"} and act_scheme in {"http", "https"} and exp_host and act_host:
+            if exp_host == act_host:
+                return {"ok": True, "details": value}
+            if _host_allowed(act_host, allowed_hosts):
+                return {
+                    "ok": True,
+                    "details": {
+                        **value,
+                        "expectedUrl": exp,
+                        "expectedHost": exp_host,
+                        "actualHost": act_host,
+                        "redirected": True,
+                    },
+                }
             return {"ok": False, "error": "url_host_mismatch", "expected": exp, "actual": actual, "details": value}
     return {"ok": True, "details": value}
+
+
+def _host_allowed(host: str, allowed_hosts: set[str] | None) -> bool:
+    if not allowed_hosts:
+        return False
+    host = host.lower().strip()
+    for allowed in allowed_hosts:
+        if host == allowed or host.endswith("." + allowed):
+            return True
+    return False
 
 
 def _go_failure_summary(ready: dict[str, object], navigation: dict[str, object], do_result: dict[str, object] | None) -> str:

@@ -68,8 +68,8 @@ def test_navigation_check_flags_host_mismatch(monkeypatch):
                 "result": {
                     "result": {
                         "value": {
-                            "url": "https://bad.example/",
-                            "title": "",
+                            "url": "https://wall.smaad.net/wall/590841882?u=463088",
+                            "title": "サービスを利用してポイントGET",
                             "readyState": "complete",
                             "responseStatus": 200,
                             "navType": "navigate",
@@ -81,6 +81,36 @@ def test_navigation_check_flags_host_mismatch(monkeypatch):
     )
     r = facade_go._navigation_check(1, "T1", expected_url="https://good.example/")
     assert r["ok"] is False and r["error"] == "url_host_mismatch"
+
+
+def test_navigation_check_allows_sanctioned_cross_domain_redirect(monkeypatch):
+    monkeypatch.setattr(
+        facade_go.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": True,
+            "response": {
+                "result": {
+                    "result": {
+                        "value": {
+                            "url": "https://wall.smaad.net/wall/590841882?u=463088",
+                            "title": "サービスを利用してポイントGET",
+                            "readyState": "complete",
+                            "responseStatus": 200,
+                            "navType": "navigate",
+                        }
+                    }
+                }
+            },
+        },
+    )
+    r = facade_go._navigation_check(
+        1,
+        "T1",
+        expected_url="https://wallet.alphapolis.co.jp/reward/login/1?source=https://www.alphapolis.co.jp/mypage/wallet/get",
+        allowed_hosts={"wall.smaad.net"},
+    )
+    assert r["ok"] is True and r["details"]["redirected"] is True
 
 
 def test_execute_do_dispatch_uses_rich_dispatcher(monkeypatch):

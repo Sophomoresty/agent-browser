@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cdp
+from . import proxy as proxy_state
 from .config import (
     CDP_HTTP_PID_FILE,
     CDP_HTTP_SCRIPT,
@@ -543,6 +544,10 @@ def launch_chrome(
         )
     if not visible:
         args.append("--window-position=-32000,-32000")
+    configured_proxy = proxy_state.get_proxy()
+    if configured_proxy:
+        args.append(f"--proxy-server={configured_proxy}")
+        args.append("--proxy-bypass-list=127.0.0.1;localhost;*.local")
     args.append(f"--load-extension={extension['windows_path']}")
     args.append("about:blank")
     terminated = (

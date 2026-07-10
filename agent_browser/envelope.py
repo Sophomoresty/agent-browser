@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
@@ -64,7 +65,9 @@ def emit(
             output_data = apply_filter(payload, _emit_jq_filter)
             raw = format_output(output_data)
             if effective_max > 0 and len(raw) > effective_max:
-                raw = raw[:effective_max]
+                raw = json.dumps({"truncated": True}, separators=(",", ":"))
+                if len(raw) > effective_max:
+                    raw = "null" if effective_max >= 4 else "0"
             if effective_boundaries:
                 from agent_browser.security import wrap_content_boundaries
 
@@ -76,17 +79,20 @@ def emit(
         except Exception:
             pass
 
+    output_payload = deepcopy(payload)
     raw = json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
+        output_payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
     )
     if effective_max > 0 and len(raw) > effective_max:
-        payload["data"] = _truncate_data(payload.get("data", {}), effective_max - 200)
-        payload["truncated_output"] = True
+        output_payload = _bounded_payload(output_payload, effective_max)
         raw = json.dumps(
-            payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
+            output_payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
         )
         if len(raw) > effective_max:
-            raw = raw[:effective_max]
+            minimal = json.dumps(
+                {"ok": bool(payload.get("ok")), "truncated": True}, separators=(",", ":")
+            )
+            raw = minimal if len(minimal) <= effective_max else ("null" if effective_max >= 4 else "0")
     if effective_boundaries:
         from agent_browser.security import wrap_content_boundaries
 
@@ -95,6 +101,22 @@ def emit(
     if exit_code is not None:
         return exit_code
     return 0 if payload.get("ok") else 1
+
+
+def _bounded_payload(payload: dict[str, Any], budget: int) -> dict[str, Any]:
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    retained = {
+        key: value
+        for key, value in data.items()
+        if key in {"sessionId", "targetId", "leaseId", "counts", "artifact", "artifacts", "error"}
+    }
+    truncated = _truncate_data(retained or data, max(budget - 300, 50))
+    return {
+        **payload,
+        "data": truncated,
+        "truncated_output": True,
+        "truncation": {"mode": "structural", "budget": budget},
+    }
 
 
 def _truncate_data(data: dict[str, Any], budget: int) -> dict[str, Any]:

@@ -7,7 +7,7 @@ import argparse
 import sys
 
 from .commands import core
-from .config import BRIDGE_PORT, CDP_SESSION_PORT, CHROME_PORT, LIVE_PORT, TOOL_NAME
+from .config import CDP_SESSION_PORT, CHROME_PORT, FACADE_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
 from .retired import RETIRED_COMMANDS
 
@@ -58,7 +58,7 @@ def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--include-unowned", action="store_true")
     p.add_argument("--url-pattern", default="")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--include-blank", dest="include_blank", action="store_true", default=False)
     p.add_argument("--no-include-blank", dest="include_blank", action="store_false")
     p.add_argument("--include-duplicates", dest="include_duplicates", action="store_true", default=False)
@@ -75,6 +75,7 @@ def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
+    parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
     parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
     # Agent mode is the default. --human opts out for terminal-friendly output.
     parser.add_argument("--human", action="store_true",
@@ -83,9 +84,12 @@ def build_parser() -> argparse.ArgumentParser:
     # Now redundant since agent mode is default; accept-and-ignore so we don't
     # break existing call sites while they migrate.
     parser.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--max-output", type=int, default=0,
-                        help="Truncate output beyond N chars; current implementation cuts raw "
-                             "bytes which breaks JSON parsing, so 0 (unlimited) is the safer default")
+    parser.add_argument(
+        "--max-output",
+        type=int,
+        default=0,
+        help="Structurally bound JSON output to N characters",
+    )
     parser.add_argument("--jq", default="", help="jq-like filter applied to JSON output")
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
@@ -97,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Emit human-readable output")
     common.add_argument("--agent", action="store_true", default=argparse.SUPPRESS,
                         help=argparse.SUPPRESS)
+    common.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
     sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True,
                                 parser_class_kwargs=None) if False else parser.add_subparsers(
@@ -115,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("help")
     p.set_defaults(func=core.cmd_schema)
+    p = sub.add_parser("version")
+    p.set_defaults(func=core.cmd_version)
     p = sub.add_parser("schema")
     p.set_defaults(func=core.cmd_schema)
     p = sub.add_parser("doctor")
@@ -130,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=core.cmd_usage_audit)
 
     p = sub.add_parser("bridge-up")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--chrome-port", type=int, default=CHROME_PORT)
     p.add_argument("--live-port", type=int, default=LIVE_PORT)
     p.add_argument("--force-restart", action="store_true")
@@ -138,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stealth", action="store_true")
     p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--live-port", type=int, default=LIVE_PORT)
     p.set_defaults(func=core.cmd_bridge_health)
     p = sub.add_parser("chrome-show")
@@ -146,10 +153,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("chrome-hide")
     p.set_defaults(func=core.cmd_chrome_visibility)
     p = sub.add_parser("bridge-state")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_bridge_state)
     p = sub.add_parser("chrome-state")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_chrome_state)
     p = sub.add_parser("extension-path", aliases=["ext-path"])
     p.add_argument("--windows", action="store_true")
@@ -157,12 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("engine")
     engine_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="engine_command", required=True)
     ed = engine_sub.add_parser("doctor")
-    ed.add_argument("--port", type=int, default=BRIDGE_PORT)
+    ed.add_argument("--port", type=int, default=FACADE_PORT)
     ed.set_defaults(func=core.cmd_engine)
     p = sub.add_parser("browser-cdp-command")
     p.add_argument("method")
     p.add_argument("--params-json", default="{}")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--timeout", type=float, default=10.0)
     p.set_defaults(func=core.cmd_browser_cdp_command)
     p = sub.add_parser("network")
@@ -170,7 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     ns = net_sub.add_parser("start")
     ns.add_argument("--target-id", default="")
     ns.add_argument("--filter", default="")
-    ns.add_argument("--port", type=int, default=BRIDGE_PORT)
+    ns.add_argument("--port", type=int, default=FACADE_PORT)
     ns.add_argument("--session-port", type=int, default=CDP_SESSION_PORT)
     ns.set_defaults(func=core.cmd_network)
     nl = net_sub.add_parser("list")
@@ -219,16 +226,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--url", default="")
     p.set_defaults(func=core.cmd_correlate)
     p = sub.add_parser("list-tabs", aliases=["tabs"])
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_list_tabs)
     p = sub.add_parser("open-new-tab", aliases=["new-tab"])
     p.add_argument("url")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_open_tab)
     p = sub.add_parser("open-and-scan")
     p.add_argument("url")
     p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--limit", type=int, default=30)
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--since", type=int, default=0)
@@ -237,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=core.cmd_scan)
     p = sub.add_parser("scan-page", aliases=["scan"])
     p.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--limit", type=int, default=30)
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--since", type=int, default=0)
@@ -246,31 +253,51 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=core.cmd_scan)
     p = sub.add_parser("close-tab")
     p.add_argument("target_id")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_close_tab)
     p = sub.add_parser("target")
     target_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="target_command", required=True)
     tr = target_sub.add_parser("resolve")
     tr.add_argument("--target", default="current")
     tr.add_argument("--open-policy", choices=["reuse", "reuse-or-new", "new", "temp"], default="reuse")
-    tr.add_argument("--owner", default="agent-browser")
     tr.add_argument("--purpose", default="general")
+    tr.add_argument("--role", choices=["primary", "secondary", "temp"], default="secondary")
     tr.add_argument("--ttl-sec", type=float, default=0.0)
     tr.add_argument("--protect", action="store_true")
-    tr.add_argument("--port", type=int, default=BRIDGE_PORT)
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
+    tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("current")
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
+    tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("verify")
+    tr.add_argument("--target-id", required=True)
+    tr.add_argument("--lease-id", required=True)
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
+    tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("adopt")
+    tr.add_argument("--target-id", required=True)
+    tr.add_argument("--role", choices=["primary", "secondary"], default="secondary")
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
     tr.set_defaults(func=core.cmd_target)
     tr = target_sub.add_parser("release")
     tr.add_argument("--lease-id", default=None)
     tr.add_argument("--target-id", default=None)
     tr.add_argument("--close", action="store_true")
-    tr.add_argument("--port", type=int, default=BRIDGE_PORT)
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
     tr.set_defaults(func=core.cmd_target)
     tr = target_sub.add_parser("protect")
     tr.add_argument("--target-id", required=True)
-    tr.add_argument("--owner", default="agent-browser")
     tr.add_argument("--purpose", default="protected")
     tr.add_argument("--ttl-sec", type=float, default=0.0)
-    tr.add_argument("--port", type=int, default=BRIDGE_PORT)
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
+    tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("session-list")
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
+    tr.set_defaults(func=core.cmd_target)
+    tr = target_sub.add_parser("session-destroy")
+    tr.add_argument("name")
+    tr.add_argument("--force", action="store_true")
+    tr.add_argument("--port", type=int, default=FACADE_PORT)
     tr.set_defaults(func=core.cmd_target)
 
     p = sub.add_parser("tabs-cleanup")
@@ -290,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--include-sensitive", action="store_true")
     p.add_argument("--fixture-json", default="")
     p.add_argument("--target-id", default=None)
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_storage_find)
 
     for name in ("cookie-sync", "sync-user-session"):
@@ -314,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("url")
     p.add_argument("-o", "--output")
     p.add_argument("--filename")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--timeout", type=float, default=60.0)
     p.add_argument("--allow-direct", action="store_true")
     p.set_defaults(func=core.cmd_download)
@@ -324,7 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target-id", default=None)
     p.add_argument("--selector", default="input[type=file]")
     p.add_argument("--open-new", action="store_true")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--timeout", type=float, default=15.0)
     p.set_defaults(func=core.cmd_task, task_command="upload")
 
@@ -335,7 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
     td.add_argument("--out-dir", required=True)
     td.add_argument("--filename", default="download.bin")
     td.add_argument("-o", "--output")
-    td.add_argument("--port", type=int, default=BRIDGE_PORT)
+    td.add_argument("--port", type=int, default=FACADE_PORT)
     td.add_argument("--timeout", type=float, default=60.0)
     td.add_argument("--allow-direct", action="store_true")
     td.set_defaults(func=core.cmd_task)
@@ -345,13 +372,13 @@ def build_parser() -> argparse.ArgumentParser:
     tu.add_argument("--target-id", default=None)
     tu.add_argument("--selector", default="input[type=file]")
     tu.add_argument("--open-new", action="store_true")
-    tu.add_argument("--port", type=int, default=BRIDGE_PORT)
+    tu.add_argument("--port", type=int, default=FACADE_PORT)
     tu.add_argument("--timeout", type=float, default=15.0)
     tu.set_defaults(func=core.cmd_task)
     tp = task_sub.add_parser("open-observe")
     tp.add_argument("url", nargs="?")
     tp.add_argument("--mode", choices=["all", "refs", "ax-tree", "article", "text", "links"], default="all")
-    tp.add_argument("--port", type=int, default=BRIDGE_PORT)
+    tp.add_argument("--port", type=int, default=FACADE_PORT)
     tp.add_argument("--limit", type=int, default=30)
     tp.add_argument("--timeout", type=float, default=10.0)
     tp.set_defaults(func=core.cmd_task)
@@ -362,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tp.add_argument("--goal", default=None)
     tp.add_argument("--out-dir", default=None)
-    tp.add_argument("--port", type=int, default=BRIDGE_PORT)
+    tp.add_argument("--port", type=int, default=FACADE_PORT)
     tp.add_argument("--limit", type=int, default=30)
     tp.add_argument("--timeout", type=float, default=10.0)
     tp.set_defaults(func=core.cmd_task)
@@ -401,7 +428,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target-id", default=None)
     p.add_argument("--inline", action="store_true", help="return PNG as a base64 data URI for one-step agent viewing")
     p.add_argument("--inline-max-bytes", type=int, default=1500000)
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--timeout", type=float, default=15.0)
     p.set_defaults(func=cmd_screenshot)
 
@@ -412,7 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--after-seq", type=int, default=0)
     p.add_argument("--url1", default=None)
     p.add_argument("--url2", default=None)
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--timeout", type=float, default=10.0)
     _add_filter_args(p)
     p.set_defaults(func=cmd_diff)
@@ -441,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     vn = vault_sub.add_parser("login")
     vn.add_argument("--name", required=True)
     vn.add_argument("--url", required=True)
-    vn.add_argument("--port", type=int, default=BRIDGE_PORT)
+    vn.add_argument("--port", type=int, default=FACADE_PORT)
     vn.set_defaults(func=cmd_vault)
 
     from agent_browser.commands.daemon_cmds import cmd_daemon
@@ -462,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt = react_sub.add_parser("tree")
     rt.add_argument("--url", default=None)
     rt.add_argument("--target-id", default=None)
-    rt.add_argument("--port", type=int, default=BRIDGE_PORT)
+    rt.add_argument("--port", type=int, default=FACADE_PORT)
     rt.set_defaults(func=cmd_react)
 
     p = sub.add_parser("perf")
@@ -470,7 +497,7 @@ def build_parser() -> argparse.ArgumentParser:
     pv = perf_sub.add_parser("vitals")
     pv.add_argument("--url", default=None)
     pv.add_argument("--target-id", default=None)
-    pv.add_argument("--port", type=int, default=BRIDGE_PORT)
+    pv.add_argument("--port", type=int, default=FACADE_PORT)
     pv.set_defaults(func=cmd_perf)
 
     from agent_browser.facade import cmd_capture, cmd_do, cmd_eval, cmd_fetch, cmd_go, cmd_hook, cmd_look, cmd_wait
@@ -479,9 +506,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("url")
     p.add_argument("--do", default=None, dest="do")
     p.add_argument("--wait", default=None, dest="wait_for")
-    p.add_argument("--reuse", action="store_true",
-                   help="reuse an existing tab matching the URL instead of opening a new one")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--new-tab", action="store_true", help="Open a secondary leased tab instead of reusing the session primary")
+    p.add_argument("--reuse", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_go)
     p = sub.add_parser("look")
     p.add_argument("--selector", "-s", default="")
@@ -490,7 +517,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true")
     p.add_argument("--simplified", action="store_true")
     p.add_argument("--a11y", action="store_true", help="Use accessibility tree for refs")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_look)
     p = sub.add_parser("do")
     p.add_argument("ref", nargs="?", default=None)
@@ -502,79 +529,57 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--monitor", dest="monitor", action="store_true", default=True, help="Report DOM changes (default on)")
     p.add_argument("--no-monitor", dest="monitor", action="store_false", help="Skip DOM change monitoring")
     p.add_argument("--batch", default=None, help='JSON array of steps: [{"ref":"@e1","action":"fill","value":"x"},...]')
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_do)
     p = sub.add_parser("fetch")
     p.add_argument("url")
     p.add_argument("--max-chars", type=int, default=20000)
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_fetch)
     p = sub.add_parser("eval")
     p.add_argument("expression")
     p.add_argument("--timeout", type=float, default=20.0)
     p.add_argument("--monitor", action="store_true", default=False, help="Report DOM changes the eval caused")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_eval)
     p = sub.add_parser("wait")
     p.add_argument("condition")
     p.add_argument("--value", default=None)
     p.add_argument("--timeout", type=float, default=15.0)
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_wait)
     p = sub.add_parser("hook")
     p.add_argument("pattern", nargs="?", default="*")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_hook)
     p = sub.add_parser("capture")
     p.add_argument("--filter", default="")
-    p.add_argument("--port", type=int, default=BRIDGE_PORT)
+    p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_capture)
 
-    # v1.0: adapter commands
-    from agent_browser.commands.adapter_cmds import register_adapter_parser
-
-    register_adapter_parser(sub)
-
-    # v1.0: session commands
+    # Shared-Chrome session commands.
     def _cmd_session(args):
-        from agent_browser.envelope import emit, make
-        from agent_browser.session import get_session_manager
+        from agent_browser.commands.tabs import cmd_session
 
-        mgr = get_session_manager()
-        sc = getattr(args, "session_command", "")
-        if sc == "create":
-            s = mgr.create(args.name, proxy=getattr(args, "proxy", None))
-            return emit(
-                make(
-                    True,
-                    "session.create",
-                    f"session {s.name} on port {s.port}",
-                    data={"name": s.name, "port": s.port, "pid": s.pid},
-                ),
-                compact=args.compact,
-            )
-        elif sc == "list":
-            return emit(
-                make(True, "session.list", "sessions", data={"sessions": mgr.list_sessions()}), compact=args.compact
-            )
-        elif sc == "destroy":
-            ok = mgr.destroy(args.name)
-            return emit(
-                make(ok, "session.destroy", f"{'destroyed' if ok else 'not found'}: {args.name}"), compact=args.compact
-            )
-        return emit(make(False, "session", "unknown subcommand"), compact=args.compact)
+        return cmd_session(args)
 
     sp = sub.add_parser("session")
     ss = sp.add_subparsers(parser_class=AgentJsonArgumentParser, dest="session_command", required=True)
-    sc = ss.add_parser("create")
-    sc.add_argument("name")
-    sc.add_argument("--proxy", default=None)
+    sc = ss.add_parser("current")
+    sc.add_argument("--port", type=int, default=FACADE_PORT)
     sc.set_defaults(func=_cmd_session)
     sl = ss.add_parser("list")
+    sl.add_argument("--port", type=int, default=FACADE_PORT)
     sl.set_defaults(func=_cmd_session)
     sd = ss.add_parser("destroy")
     sd.add_argument("name")
+    sd.add_argument("--force", action="store_true")
+    sd.add_argument("--port", type=int, default=FACADE_PORT)
     sd.set_defaults(func=_cmd_session)
+    sg = ss.add_parser("gc")
+    sg.add_argument("--all", action="store_true", help="Collect expired leases across all sessions")
+    sg.add_argument("--port", type=int, default=FACADE_PORT)
+    sg.set_defaults(func=_cmd_session)
 
     # v1.0: proxy commands
     def _cmd_proxy(args):
@@ -627,7 +632,7 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--react", action="store_true")
     pi.add_argument("--vue", action="store_true")
     pi.add_argument("--depth", type=int, default=5)
-    pi.add_argument("--port", type=int, default=BRIDGE_PORT)
+    pi.add_argument("--port", type=int, default=FACADE_PORT)
     pi.add_argument("--target-id", default=None)
     pi.set_defaults(func=_cmd_inspect)
 
@@ -644,26 +649,8 @@ def build_parser() -> argparse.ArgumentParser:
         return emit(make(result.get("ok", False), "vitals", "collected", data=result), compact=args.compact)
 
     pv = sub.add_parser("vitals")
-    pv.add_argument("--port", type=int, default=BRIDGE_PORT)
+    pv.add_argument("--port", type=int, default=FACADE_PORT)
     pv.add_argument("--target-id", default=None)
     pv.set_defaults(func=_cmd_vitals)
-
-    # v1.0: site-knowledge command
-    def _cmd_site_knowledge(args):
-        from agent_browser.envelope import emit, make
-        from agent_browser.reverse_context import get_context
-
-        skc = getattr(args, "sk_command", "")
-        domain = getattr(args, "domain", "")
-        if skc == "show":
-            ctx = get_context(domain)
-            return emit(make(True, "site-knowledge.show", domain, data=ctx), compact=args.compact)
-        return emit(make(False, "site-knowledge", "unknown subcommand"), compact=args.compact)
-
-    sk = sub.add_parser("site-knowledge")
-    sks = sk.add_subparsers(parser_class=AgentJsonArgumentParser, dest="sk_command", required=True)
-    skshow = sks.add_parser("show")
-    skshow.add_argument("domain")
-    skshow.set_defaults(func=_cmd_site_knowledge)
 
     return parser

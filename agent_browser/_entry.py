@@ -17,31 +17,30 @@ from __future__ import annotations
 import os
 import sys
 
-# Reuse config's regex so validation here can never drift from the charset that
-# config uses to construct the path.
-from agent_browser.config import SESSION_ID_RE
+from agent_browser.identity import resolve_session_id, session_id_from_argv, session_source
 
 
-def _assert_session_id_valid() -> None:
-    """Hard-fail (exit 2) if AB_SESSION_ID is set but malformed. An unset/empty
-    value is fine — config falls back to the ``default`` session."""
-    raw = os.environ.get("AB_SESSION_ID", "").strip()
-    if raw and not SESSION_ID_RE.match(raw):
-        sys.stderr.write(
-            f"agent-browser-cli: invalid AB_SESSION_ID {raw!r}; "
-            "allowed chars [A-Za-z0-9_-], length 1-64\n"
-        )
-        raise SystemExit(2)
+def _resolve_cli_session(argv: list[str]) -> None:
+    try:
+        explicit = session_id_from_argv(argv)
+        os.environ["AB_SESSION_SOURCE"] = session_source(explicit)
+        if explicit is not None:
+            os.environ["AB_SESSION_ID"] = explicit
+        os.environ["AB_SESSION_ID"] = resolve_session_id()
+    except ValueError as exc:
+        sys.stderr.write(f"agent-browser-cli: {exc}\n")
+        raise SystemExit(2) from exc
 
 
 def main(argv: list[str] | None = None) -> int:
-    _assert_session_id_valid()
+    actual_argv = list(sys.argv[1:] if argv is None else argv)
+    _resolve_cli_session(actual_argv)
     from agent_browser.state import migrate_legacy_state
 
     migrate_legacy_state()
     from agent_browser.cli import main as cli_main
 
-    return cli_main(argv)
+    return cli_main(actual_argv)
 
 
 if __name__ == "__main__":

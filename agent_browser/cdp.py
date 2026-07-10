@@ -84,9 +84,12 @@ def tab_cdp_call(
     # Fast path: route through the ab-accel daemon's pooled, persistent CDP
     # WebSocket (no per-call node spawn). Falls back to node subprocess when the
     # daemon is unavailable or errors, preserving the legacy response shape.
-    accel = _accel_cdp_call(target_id, method, params or {})
-    if accel is not None:
-        return accel
+    # Skip accel when targeting a non-default port (e.g. external Chrome via tunnel).
+    from agent_browser.config import BRIDGE_PORT
+    if port == BRIDGE_PORT or port == BRIDGE_PORT - 1:
+        accel = _accel_cdp_call(target_id, method, params or {})
+        if accel is not None:
+            return accel
     tab = next((t for t in tabs(port) if t.get("id") == target_id), None)
     if not tab or not tab.get("webSocketDebuggerUrl"):
         return {"ok": False, "error": "tab_not_found", "targetId": target_id}
@@ -130,6 +133,15 @@ def eval_tab(
         {"expression": expression, "awaitPromise": await_promise, "returnByValue": True},
         timeout=timeout,
     )
+
+
+def navigate_tab(port: int, target_id: str, url: str, *, timeout: float = 15.0) -> dict[str, Any]:
+    result = tab_cdp_call(port, target_id, "Page.navigate", {"url": url}, timeout=timeout)
+    response = result.get("response", {}).get("result", {}) if result.get("ok") else {}
+    error_text = response.get("errorText") if isinstance(response, dict) else None
+    if error_text:
+        return {"ok": False, "error": str(error_text), "targetId": target_id, "url": url}
+    return {"ok": bool(result.get("ok")), "targetId": target_id, "url": url, "response": response}
 
 
 def node_cdp_call(

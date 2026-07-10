@@ -10,10 +10,9 @@ from urllib.parse import quote
 from agent_browser import cdp
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, MAX_OWNED_TABS
 from agent_browser.envelope import emit, make
-from agent_browser.readability import extract_readability_article
 from agent_browser.process_fingerprint import session_owner_str
 from agent_browser.state import append_event, events_since, write_refs
-from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target
+from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target, target_ownership
 
 TEXT_INLINE_LIMIT = 6000
 
@@ -58,17 +57,13 @@ def select_tab(
         }
     tabs = cdp.tabs(port)
     if target_id:
+        ownership = target_ownership(target_id, session_owner_str(), port)
+        if not ownership.get("ok"):
+            return {"ok": False, "tab": None, **ownership}
         tab = next((t for t in tabs if t.get("id") == target_id), None)
         if tab:
-            return {"ok": bool(tab), "tab": tab, "error": None}
-        # Explicit target is stale (closed/navigated). Rather than dead-ending with
-        # "tab not found", fall back to the sticky/current page so the agent's flow
-        # (go -> screenshot) just works; flag the fallback so callers can surface it.
-        fallback = _sticky_or_first(tabs)
-        if fallback.get("ok"):
-            fallback["staleTargetId"] = target_id
-            fallback["fellBackToSticky"] = True
-        return fallback
+            return {"ok": True, "tab": tab, "error": None, "lease": ownership.get("lease")}
+        return {"ok": False, "tab": None, "error": "tab_no_match", "targetId": target_id}
     if url:
         resolved = resolve_target(
             target=url, port=port, open_policy="reuse-or-new", owner=session_owner_str(), purpose="page"
@@ -84,13 +79,11 @@ def select_tab(
             "matched": resolved.get("matched"),
             "created": resolved.get("created"),
         }
-    return _sticky_or_first(tabs)
+    return _sticky_or_first(tabs, port=port)
 
 
-def _sticky_or_first(tabs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pick the sticky tab (last go/look/eval target) if it is still open, else the
-    first page tab. Shared by the no-target and stale-target paths so screenshot/
-    network/etc. operate on the page the agent is actually working with."""
+def _sticky_or_first(tabs: list[dict[str, Any]], *, port: int = BRIDGE_PORT) -> dict[str, Any]:
+    """Pick only a sticky/current tab leased to the current session."""
     page_tabs = [t for t in tabs if t.get("type") == "page"]
     try:
         from agent_browser.state import read_refs
@@ -99,11 +92,20 @@ def _sticky_or_first(tabs: list[dict[str, Any]]) -> dict[str, Any]:
     except Exception:
         sticky_id = None
     if sticky_id:
+        ownership = target_ownership(str(sticky_id), session_owner_str(), port)
+        if not ownership.get("ok"):
+            return {"ok": False, "tab": None, **ownership}
         sticky = next((t for t in page_tabs if t.get("id") == sticky_id), None)
         if sticky:
-            return {"ok": True, "tab": sticky, "error": None}
-    tab = page_tabs[0] if page_tabs else None
-    return {"ok": bool(tab), "tab": tab, "error": None if tab else "tab_no_match"}
+            return {"ok": True, "tab": sticky, "error": None, "lease": ownership.get("lease")}
+    from agent_browser.target_lifecycle import current_session_lease
+
+    lease = current_session_lease(port)
+    if lease:
+        tab = next((item for item in page_tabs if item.get("id") == lease.get("targetId")), None)
+        if tab:
+            return {"ok": True, "tab": tab, "error": None, "lease": lease}
+    return {"ok": False, "tab": None, "error": "session_has_no_tab_lease"}
 
 
 def wait_ready(port: int, target_id: str, *, timeout: float = 10.0, expected_url: str | None = None) -> dict[str, Any]:
@@ -216,6 +218,7 @@ def page_snapshot(
         return {"ok": False, "error": result.get("error") or "snapshot_failed", "raw": result}
     readability = None
     if mode == "article":
+        from agent_browser.readability import extract_readability_article
         readability = extract_readability_article(port, target_id)
         if readability.get("ok") and isinstance(readability.get("article"), dict):
             value["articleCandidate"] = readability["article"]

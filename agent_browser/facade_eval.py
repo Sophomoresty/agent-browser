@@ -9,7 +9,7 @@ from typing import Any
 from agent_browser import cdp
 from agent_browser.agent_output import emit_agent, emit_agent_error, is_agent_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.config import BRIDGE_PORT
+from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 
 
@@ -21,7 +21,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     eval that `do get` (element-only) and `browser-cdp-command Runtime.evaluate`
     (browser target, no page context) cannot do.
     """
-    port = getattr(args, "port", BRIDGE_PORT)
+    port = getattr(args, "port", None) or FACADE_PORT
     expression = getattr(args, "expression", "") or ""
     timeout = float(getattr(args, "timeout", 20.0) or 20.0)
     if not expression.strip():

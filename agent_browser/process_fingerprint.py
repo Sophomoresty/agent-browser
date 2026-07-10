@@ -1,21 +1,19 @@
-"""Process fingerprint for cross-conversation tab isolation.
+"""Process fingerprint and session-ID derivation for tab isolation.
 
-Each Codex conversation invokes `ab` as a child of its own conversation
-process. We use the parent pid plus the parent's start time as a stable
-"who am I" identifier so:
+Session-based ownership model: each ab invocation belongs to a session
+identified by AB_SESSION_ID. When unset, derive_session_id() walks the
+process tree to find a stable codex/claude ancestor and synthesizes a
+session-id that stays constant across multiple ab calls in the same agent.
 
-- multiple `ab` calls in the same conversation share one fingerprint
-  (and therefore one lease, one tab),
-- different conversations get different fingerprints (different pids),
-- pid-reuse after a conversation exits cannot collide because the
-  start time disambiguates.
-
-Linux/WSL only -- reads /proc directly. No environment variables required.
+ppid fingerprint is retained for diagnostics only — it is no longer used
+as a lease ownership key.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
+
+from agent_browser.identity import derive_session_id as derive_session_id
 
 
 def _read_proc_starttime(pid: int) -> int | None:
@@ -41,6 +39,7 @@ def fingerprint() -> tuple[int, int]:
     """Return (ppid, ppid_start_ticks). Falls back to (pid, 0) if /proc fails.
 
     Override with AB_OWNER_PPID for testing or unusual launchers.
+    Retained for diagnostic fields in lease records.
     """
     override = os.environ.get("AB_OWNER_PPID")
     if override:
@@ -58,46 +57,31 @@ def fingerprint() -> tuple[int, int]:
 
 
 def fingerprint_str() -> str:
-    """Stable string form for use as a lease owner."""
+    """Stable string form — diagnostic only, not a lease key."""
     ppid, start = fingerprint()
     return f"ppid-{ppid}@{start}"
 
 
 def session_owner_str() -> str:
-    """Stable owner string for managed-Chrome leases in the current CLI session.
+    """Lease owner key — purely session-based, no ppid dependency."""
+    from agent_browser.identity import resolve_session_id
 
-    Multiple Codex calls inside one conversation share the same parent-process
-    fingerprint. When `AB_SESSION_ID` is set to a non-default value we append a
-    session suffix so independent browser flows under the same conversation do
-    not steal each other's sticky tab / lease.
-    """
-    owner = fingerprint_str()
-    try:
-        from agent_browser.config import sanitize_session_id
-    except Exception:
-        return owner
-    session_id = sanitize_session_id(os.environ.get("AB_SESSION_ID"))
-    if session_id and session_id != "default":
-        return f"{owner}#session-{session_id}"
-    return owner
+    return f"session-{resolve_session_id()}"
 
 
 def is_alive(ppid: int, start_ticks: int) -> bool:
     """Return True if the process identified by (ppid, start_ticks) is still
-    alive AND has the same start time. A different start time means pid was
-    reused -- treat as dead."""
+    alive AND has the same start time. Retained for diagnostics."""
     if ppid <= 0:
         return False
     current = _read_proc_starttime(ppid)
     if current is None:
         return False
-    if start_ticks and current != start_ticks:
-        return False
-    return True
+    return not (start_ticks and current != start_ticks)
 
 
 def lease_is_alive(lease: dict) -> bool:
-    """Check liveness from a lease dict that carries ownerPpid + ownerPpidStart."""
+    """Check liveness from a lease dict — diagnostic/legacy use only."""
     try:
         ppid = int(lease.get("ownerPpid") or 0)
         start = int(lease.get("ownerPpidStart") or 0)

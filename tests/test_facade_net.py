@@ -53,6 +53,15 @@ def test_empty_capture_false_for_malformed_envelope_without_marker():
 def _patch_tab(monkeypatch):
     monkeypatch.setattr(facade_net, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
     monkeypatch.setattr(
+        facade_net,
+        "target_ownership",
+        lambda target_id, owner, port=None: {
+            "ok": True,
+            "targetId": target_id,
+            "lease": {"leaseId": "LEASE-1", "owner": owner},
+        },
+    )
+    monkeypatch.setattr(
         facade_net.cdp,
         "eval_tab",
         lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": "https://x/"}}}},
@@ -96,3 +105,53 @@ def test_hook_success_reports_count(monkeypatch, capsys):
     code = facade_net.cmd_hook(_hook_args("api"))
     out = capsys.readouterr().out
     assert code == 0 and "Captured 4 requests" in out
+
+
+def test_hook_passes_bound_session_target_lease_and_port(monkeypatch):
+    _patch_tab(monkeypatch)
+    captured = {}
+
+    def run(args, **kwargs):
+        captured["args"] = args
+        return _Proc(json.dumps({"ok": True, "counts": {"network": 0}, "target": {"url": "https://x/"}}))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    facade_net.cmd_hook(_hook_args("api"))
+    args = captured["args"]
+    assert args[args.index("--target-id") + 1] == "T1"
+    assert args[args.index("--lease-id") + 1] == "LEASE-1"
+    assert args[args.index("--port") + 1] == "19222"
+    assert "--session-id" in args
+
+
+def test_hook_unwraps_jsh_v1_envelope(monkeypatch, capsys):
+    _patch_tab(monkeypatch)
+    envelope = json.dumps(
+        {
+            "ok": True,
+            "schema": "jsh.envelope.v1",
+            "data": {
+                "counts": {"network": 3},
+                "target": {"url": "https://x/"},
+                "artifact": "/tmp/capture",
+            },
+        }
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: _Proc(envelope))
+    code = facade_net.cmd_hook(_hook_args("api"))
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "Captured 3 requests" in output
+    assert "/tmp/capture" in output
+
+
+def test_empty_jsh_v1_envelope_is_detected():
+    payload = {
+        "ok": False,
+        "schema": "jsh.envelope.v1",
+        "data": {
+            "error": "no_network_delta",
+            "counts": {"network": 0, "cdpEvents": 0, "replayCandidates": 0, "storageCookies": 0},
+        },
+    }
+    assert facade_net._jsh_is_empty_capture(payload) is True

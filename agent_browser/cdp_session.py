@@ -12,7 +12,6 @@ from typing import Any
 
 from .cdp_session_node import CDP_SESSION_NODE
 from .config import BRIDGE_PORT, CDP_SESSION_PID_FILE, CDP_SESSION_PORT, CDP_SESSION_SCRIPT, STATE_DIR
-from .reverse_context import update_browser_session
 
 
 def _http_json(
@@ -98,6 +97,7 @@ def ensure_session(
     current_target = int(current.get("targetPort") or current.get("target_port") or 0) if current.get("ok") else 0
     if current.get("ok") and not force_restart and current_target == int(target_port):
         current["already_running"] = True
+        from .reverse_context import update_browser_session
         update_browser_session(ok=True, session_port=port, target_port=target_port, pid=None)
         return current
     if current.get("ok") and current_target and current_target != int(target_port):
@@ -163,6 +163,7 @@ def ensure_session(
         last["expectedTargetPort"] = target_port
         last["processPid"] = proc.pid
     last.update({"ok": ok, "pid": int(last.get("pid") or proc.pid), "port": port})
+    from .reverse_context import update_browser_session
     update_browser_session(ok=ok, session_port=port, target_port=target_port, pid=proc.pid)
     return last
 

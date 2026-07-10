@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import re
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
@@ -13,14 +15,17 @@ from agent_browser.config import (
     CHROME_PROFILE,
     EXTENSION_DIR,
     MAX_OWNED_TABS,
+    SESSION_ID,
     STATE_DIR,
+    VERSION,
 )
 from agent_browser.envelope import emit, make
-from agent_browser.state import read_leases, read_owned_tabs
+from agent_browser.state import read_leases, read_owned_tabs, state_database_info
 
 
 def cmd_schema_list() -> list[str]:
     return [
+        "version",
         "doctor",
         "schema",
         "self-test",
@@ -62,8 +67,15 @@ def cmd_schema_list() -> list[str]:
         "scan",
         "close-tab",
         "target resolve",
+        "target current",
+        "target verify",
+        "target adopt",
         "target release",
         "target protect",
+        "session current",
+        "session list",
+        "session destroy",
+        "session gc",
         "task open-observe",
         "task extract",
         "task download",
@@ -95,6 +107,8 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "commands": cmd_schema_list(),
         "aliases": aliases,
         "schema": "ab.envelope.v1",
+        "version": VERSION,
+        "sessionId": SESSION_ID,
         "mcpRuntimeUsed": False,
         "legacyRuntime": "removed",
         "removedCommands": ["page-fetch", "snapshot", "execute-js", "start", "_serve"],
@@ -113,12 +127,19 @@ def cmd_schema(args: argparse.Namespace) -> int:
         },
         "maxOwnedTabs": MAX_OWNED_TABS,
         "targetLifecycle": {
-            "leaseApi": ["target resolve", "target release", "target protect"],
-            "state": "target-leases.json",
-            "defaultCleanup": "owned expired/overflow only; post also closes unprotected temp leases",
+            "leaseApi": ["target current", "target verify", "target adopt", "target release", "target protect"],
+            "state": "SQLite WAL",
+            "primary": "one stable tab per session; normal go navigates it",
+            "secondary": "created only by --new-tab; idle TTL applies",
+            "crossSessionFallback": False,
+            "legacyTabs": "preserved unowned until explicit target adopt",
         },
     }
     return emit(make(True, "schema", "agent-browser command schema", data=data), compact=args.compact)
+
+
+def cmd_version(args: argparse.Namespace) -> int:
+    return emit(make(True, "version", f"agent-browser-cli {VERSION}", data={"version": VERSION}), compact=args.compact)
 
 
 AB_CMD_RE = re.compile(r"agent-browser-cli\s+([^\n`;&|]+)")
@@ -402,7 +423,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         bridge.chrome_launch_diagnostics(CHROME_PORT) if devtools else {"ok": False, "error": "devtools unreachable"}
     )
     launch_ready = bool(launch.get("agentReady", launch.get("ok"))) if devtools else False
+    database = state_database_info()
     data = {
+        "version": VERSION,
+        "sessionId": SESSION_ID,
         "stateDir": str(STATE_DIR),
         "artifactDir": str(ARTIFACT_DIR),
         "bridgePort": BRIDGE_PORT,
@@ -413,8 +437,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "managedExtension": ext,
         "launch": launch,
         "maxOwnedTabs": MAX_OWNED_TABS,
+        "stateDatabase": database,
     }
-    ok = devtools and bool(ext.get("ok")) and launch_ready
+    ok = devtools and bool(ext.get("ok")) and launch_ready and database.get("integrity") == "ok"
     recovery = (
         "agent-browser-cli bridge-up --force-restart --compact"
         if devtools and launch.get("ok") and not launch_ready
@@ -445,13 +470,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_self_test(args: argparse.Namespace) -> int:
+    database = state_database_info()
+    source_pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    try:
+        installed_version = package_version("agent-browser-cli")
+    except PackageNotFoundError:
+        installed_version = None
+    auto_recover_source = (Path(__file__).resolve().parents[1] / "auto_recover.py").read_text(
+        encoding="utf-8", errors="replace"
+    )
     checks = [
         {"name": "state_dir_parent", "ok": STATE_DIR.parent.exists()},
         {"name": "package_facade", "ok": Path(__file__).exists()},
-        {"name": "pyproject", "ok": (Path(__file__).resolve().parents[2] / "pyproject.toml").exists()},
+        {
+            "name": "package_metadata",
+            "ok": source_pyproject.exists() or installed_version == VERSION,
+            "detail": {"sourceTree": source_pyproject.exists(), "installedVersion": installed_version},
+        },
         {
             "name": "extension_source_canonical",
             "ok": EXTENSION_DIR.exists() and (EXTENSION_DIR / "manifest.json").exists(),
+        },
+        {
+            "name": "sqlite_wal_integrity",
+            "ok": database.get("integrity") == "ok" and database.get("journalMode") == "wal",
+            "detail": database,
+        },
+        {"name": "non_default_session_identity", "ok": bool(SESSION_ID) and SESSION_ID != "default", "sessionId": SESSION_ID},
+        {
+            "name": "no_cross_session_page_fallback",
+            "ok": "fallback_page" not in auto_recover_source and "pages[0]" not in auto_recover_source,
+        },
+        {
+            "name": "target_verify_registered",
+            "ok": all(command in cmd_schema_list() for command in ("target current", "target verify", "target adopt")),
         },
     ]
     ok = all(c["ok"] for c in checks)

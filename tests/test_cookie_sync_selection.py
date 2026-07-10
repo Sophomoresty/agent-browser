@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from argparse import Namespace
 
-from agent_browser.commands import tasks
 from agent_browser import cookies as cookie_mod
+from agent_browser.commands import tasks
 from agent_browser.cookies import _candidate_cookie_urls, live_cookie_rows
 
 

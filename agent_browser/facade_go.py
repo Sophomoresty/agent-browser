@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import time
+from typing import Any
 from urllib.parse import urlparse
 
 from agent_browser import cdp
 from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_agent_mode
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import page_snapshot, wait_ready
-from agent_browser.config import BRIDGE_PORT
+from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.facade_common import _execute_wait
 from agent_browser.facade_do import _execute_do_dispatch
@@ -32,7 +33,7 @@ def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
 
 def cmd_go(args: argparse.Namespace) -> int:
     url = getattr(args, "url", "")
-    port = getattr(args, "port", BRIDGE_PORT)
+    port = getattr(args, "port", None) or FACADE_PORT
     allowed_hosts = {
         host
         for host in (
@@ -42,7 +43,7 @@ def cmd_go(args: argparse.Namespace) -> int:
         if host
     }
 
-    tab_result = ensure_tab(port, url=url, reuse=getattr(args, "reuse", False))
+    tab_result = ensure_tab(port, url=url, new_tab=bool(getattr(args, "new_tab", False)))
     if not tab_result["ok"]:
         if is_agent_mode(args):
             return emit_agent_error(tab_result.get("error", "failed to open page"))
@@ -75,6 +76,8 @@ def cmd_go(args: argparse.Namespace) -> int:
                     "title": snap.get("title"),
                     "refs": refs,
                     "counts": snap.get("counts"),
+                    "lease": tab_result.get("lease"),
+                    "tabSource": tab_result.get("source"),
                     "ready": ready,
                     "navigation": navigation,
                 },
@@ -120,6 +123,8 @@ def cmd_go(args: argparse.Namespace) -> int:
                     "title": snap.get("title"),
                     "refs": refs,
                     "counts": snap.get("counts"),
+                "lease": tab_result.get("lease"),
+                "tabSource": tab_result.get("source"),
                 "ready": ready,
                 "navigation": navigation,
                 **({"do": do_result} if do_result is not None else {}),
@@ -189,10 +194,7 @@ def _host_allowed(host: str, allowed_hosts: set[str] | None) -> bool:
     if not allowed_hosts:
         return False
     host = host.lower().strip()
-    for allowed in allowed_hosts:
-        if host == allowed or host.endswith("." + allowed):
-            return True
-    return False
+    return any(host == allowed or host.endswith("." + allowed) for allowed in allowed_hosts)
 
 
 def _go_failure_summary(ready: dict[str, object], navigation: dict[str, object], do_result: dict[str, object] | None) -> str:

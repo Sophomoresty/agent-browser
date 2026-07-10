@@ -9,12 +9,16 @@ from agent_browser import cdp, cdp_session
 from agent_browser.config import CDP_SESSION_PORT
 from agent_browser.diagnostics import diagnose_network
 from agent_browser.envelope import emit, fail, make
+from agent_browser.process_fingerprint import session_owner_str
 from agent_browser.reverse_context import classify_signed, infer_domain, update_network
+from agent_browser.target_lifecycle import current_session_lease, target_ownership
 
 
 def _resolve_target(port: int, target_id: str | None) -> dict[str, Any] | None:
     tabs = cdp.tabs(port)
     if target_id:
+        if not target_ownership(target_id, session_owner_str(), port).get("ok"):
+            return None
         return next((t for t in tabs if t.get("id") == target_id), None)
     page_tabs = [t for t in tabs if t.get("type") == "page" and not str(t.get("url") or "").startswith("devtools://")]
     # Prefer the sticky tab (last go/look/eval target) so network attaches to the
@@ -26,10 +30,13 @@ def _resolve_target(port: int, target_id: str | None) -> dict[str, Any] | None:
     except Exception:
         sticky_id = None
     if sticky_id:
+        if not target_ownership(str(sticky_id), session_owner_str(), port).get("ok"):
+            return None
         sticky = next((t for t in page_tabs if t.get("id") == sticky_id), None)
         if sticky:
             return sticky
-    return page_tabs[0] if page_tabs else None
+    lease = current_session_lease(port)
+    return next((tab for tab in page_tabs if tab.get("id") == (lease or {}).get("targetId")), None)
 
 
 def _session_target_url(port: int, target_id: str = "") -> str:
@@ -44,9 +51,6 @@ def _session_target_url(port: int, target_id: str = "") -> str:
         if target_id and str(sess.get("targetId") or "") != str(target_id):
             continue
         return str(sess.get("url") or "")
-    if sessions:
-        first = sessions[0] if isinstance(sessions[0], dict) else {}
-        return str(first.get("url") or "")
     return ""
 
 

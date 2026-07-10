@@ -2,8 +2,8 @@
 
 Regression for: multiple concurrent agents sharing one global state dir, where
 agent A's `go` overwrites the sticky tab/refs that agent B then reads, causing
-B's `do` to operate on A's tab. Refs/events/bindings are now isolated per
-``AB_SESSION_ID``; tab ownership and leases stay global.
+B's `do` to operate on A's tab. SQLite keeps refs/events/bindings isolated per
+``AB_SESSION_ID`` while tab ownership and leases remain globally coordinated.
 
 Path resolution happens at config import time, so isolation is exercised via
 subprocess with distinct env rather than monkeypatch (which can't re-trigger
@@ -43,22 +43,22 @@ def _run(code: str, *, session: str | None, state_dir: Path) -> dict:
 # --- path resolution -------------------------------------------------------
 
 
-def test_refs_path_is_session_scoped(tmp_path):
+def test_session_identity_is_explicit_and_database_is_global(tmp_path):
     out = _run(
         """
         import json, agent_browser.config as c
         print(json.dumps({
-            "refs": str(c.REFS_FILE),
-            "events": str(c.EVENTS_FILE),
-            "bindings": str(c.BINDINGS_FILE),
+            "database": str(c.STATE_DB_FILE),
+            "session_id": c.SESSION_ID,
             "session_dir": str(c.SESSION_DIR),
         }))
         """,
         session="agent-a",
         state_dir=tmp_path,
     )
-    for key in ("refs", "events", "bindings", "session_dir"):
-        assert "sessions/agent-a" in out[key], (key, out[key])
+    assert out["session_id"] == "agent-a"
+    assert "sessions/agent-a" in out["session_dir"]
+    assert "sessions" not in out["database"]
 
 
 def test_global_files_not_session_scoped(tmp_path):
@@ -69,26 +69,27 @@ def test_global_files_not_session_scoped(tmp_path):
             "leases": str(c.LEASES_FILE),
             "owned": str(c.OWNERSHIP_FILE),
             "bridge": str(c.BRIDGE_STATE_FILE),
+            "database": str(c.STATE_DB_FILE),
         }))
         """,
         session="agent-a",
         state_dir=tmp_path,
     )
-    for key in ("leases", "owned", "bridge"):
+    for key in ("leases", "owned", "bridge", "database"):
         assert "sessions" not in out[key], (key, out[key])
 
 
-def test_default_session_when_unset(tmp_path):
+def test_unset_session_is_derived_not_shared_default(tmp_path):
     out = _run(
         """
         import json, agent_browser.config as c
-        print(json.dumps({"refs": str(c.REFS_FILE), "sid": c.SESSION_ID}))
+        print(json.dumps({"sid": c.SESSION_ID}))
         """,
         session=None,
         state_dir=tmp_path,
     )
-    assert out["sid"] == "default"
-    assert "sessions/default" in out["refs"]
+    assert out["sid"].startswith("proc-")
+    assert out["sid"] != "default"
 
 
 # --- actual write isolation ------------------------------------------------
@@ -118,8 +119,8 @@ def test_refs_writes_do_not_clobber_across_sessions(tmp_path):
     )
     assert a_again["targetId"] == "TAB_agent-a"
 
-    assert (tmp_path / "sessions" / "agent-a" / "observe-refs.json").exists()
-    assert (tmp_path / "sessions" / "agent-b" / "observe-refs.json").exists()
+    assert (tmp_path / "state.sqlite3").exists()
+    assert not (tmp_path / "sessions" / "agent-a" / "observe-refs.json").exists()
 
 
 def test_events_isolated_per_session(tmp_path):
@@ -143,7 +144,13 @@ def test_leases_shared_across_sessions(tmp_path):
         """
         import json
         from agent_browser.state import upsert_lease
-        upsert_lease({"leaseId": "L1", "targetId": "T1", "purpose": "general"})
+        upsert_lease({
+            "leaseId": "L1",
+            "targetId": "T1",
+            "owner": "session-agent-a",
+            "sessionId": "agent-a",
+            "purpose": "general",
+        })
         print(json.dumps({"done": True}))
         """,
         session="agent-a",
@@ -162,7 +169,7 @@ def test_leases_shared_across_sessions(tmp_path):
     assert "T1" in ids
 
 
-def test_owned_tabs_shared_across_sessions(tmp_path):
+def test_owned_tabs_are_isolated_across_sessions(tmp_path):
     _run(
         """
         import json
@@ -182,7 +189,18 @@ def test_owned_tabs_shared_across_sessions(tmp_path):
         session="agent-b",
         state_dir=tmp_path,
     )
-    assert set(b["owned"]) == {"T1", "T2"}
+    assert b["owned"] == []
+
+    a = _run(
+        """
+        import json
+        from agent_browser.state import read_owned_tabs
+        print(json.dumps({"owned": read_owned_tabs()}))
+        """,
+        session="agent-a",
+        state_dir=tmp_path,
+    )
+    assert set(a["owned"]) == {"T1", "T2"}
 
 
 # --- session id validation (in _entry) -------------------------------------
@@ -192,7 +210,7 @@ def _entry_rc(session: str) -> int:
     proc = subprocess.run(
         [sys.executable, str(REPO / "agent_browser" / "_entry.py"), "--help"],
         cwd=str(REPO),
-        env={"PATH": "/usr/bin:/bin", "AB_SESSION_ID": session},
+        env={"PATH": "/usr/bin:/bin", "AB_SESSION_ID": session, "PYTHONPATH": str(REPO), "HOME": str(REPO)},
         capture_output=True,
         text=True,
         timeout=30,
@@ -219,7 +237,7 @@ def test_overlong_session_id_rejected():
 # --- legacy migration ------------------------------------------------------
 
 
-def test_migration_removes_orphan_global_files(tmp_path):
+def test_migration_backs_up_legacy_files_without_deleting_them(tmp_path):
     # Seed legacy top-level files (pre-isolation layout).
     (tmp_path).mkdir(parents=True, exist_ok=True)
     for name in ("observe-refs.json", "events.json", "bindings.json"):
@@ -235,19 +253,17 @@ def test_migration_removes_orphan_global_files(tmp_path):
         session="default",
         state_dir=tmp_path,
     )
-    # Orphans gone, marker written, per-session refs untouched.
-    assert not (tmp_path / "observe-refs.json").exists()
-    assert not (tmp_path / "events.json").exists()
-    assert not (tmp_path / "bindings.json").exists()
-    assert (tmp_path / ".session-migration-done").exists()
+    assert (tmp_path / "observe-refs.json").exists()
+    assert (tmp_path / "events.json").exists()
+    assert (tmp_path / "bindings.json").exists()
+    manifests = list((tmp_path / "migration-backups").glob("v1-*/manifest.json"))
+    assert len(manifests) == 1
     assert out["sticky"] == "T_AFTER"
-    assert (tmp_path / "sessions" / "default" / "observe-refs.json").exists()
+    assert (tmp_path / "state.sqlite3").exists()
 
 
-def test_migration_is_idempotent_and_skips_after_marker(tmp_path):
+def test_migration_is_idempotent(tmp_path):
     (tmp_path).mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".session-migration-done").write_text("1\n", encoding="utf-8")
-    # A legacy file created AFTER the marker must be left alone (already migrated).
     (tmp_path / "observe-refs.json").write_text("{}", encoding="utf-8")
     _run(
         """
@@ -259,6 +275,7 @@ def test_migration_is_idempotent_and_skips_after_marker(tmp_path):
         state_dir=tmp_path,
     )
     assert (tmp_path / "observe-refs.json").exists()
+    assert len(list((tmp_path / "migration-backups").glob("v1-*/manifest.json"))) == 1
 
 
 # --- security: config-boundary sanitization -------------------------------
@@ -281,7 +298,7 @@ def test_config_sanitizes_hostile_session_id_on_direct_import(tmp_path):
         session="../../../../tmp/ab_escape_test_marker",
         state_dir=tmp_path,
     )
-    assert out["sid"] == "default"
+    assert out["sid"].startswith("proc-")
     assert out["escaped"] is False
     assert str(tmp_path) in out["session_dir"]
     assert ".." not in out["session_dir"]

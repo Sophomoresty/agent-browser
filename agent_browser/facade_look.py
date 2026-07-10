@@ -9,13 +9,13 @@ import time
 from agent_browser import cdp
 from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_agent_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.config import BRIDGE_PORT
+from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import write_refs
 
 
 def cmd_look(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", BRIDGE_PORT)
+    port = getattr(args, "port", None) or FACADE_PORT
     simplified = getattr(args, "simplified", False)
     a11y = getattr(args, "a11y", False)
 

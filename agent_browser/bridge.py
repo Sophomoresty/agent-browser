@@ -23,9 +23,9 @@ from .config import (
     MAX_OWNED_TABS,
     STATE_DIR,
 )
-from .windows_ps import run_pwsh
-from .state import add_owned_tabs, write_bridge_state
+from .state import write_bridge_state
 from .visibility import chrome_visibility_state
+from .windows_ps import run_pwsh
 
 NODE_SHIM = r"""
 const http = require('http');
@@ -655,8 +655,6 @@ def ensure_bridge(
     tabs_now = cdp.tabs(port)
     _prune_startup_tabs(port, tabs_now)
     tab = cdp.new_tab(port, "about:blank") if info and not tabs_now else {"ok": False}
-    if tab.get("ok") and tab.get("tab", {}).get("id"):
-        add_owned_tabs([tab["tab"]["id"]])
     state = state_payload(launched=launched, shim=shim, tab=tab)
     state["hide"] = (
         {"ok": True, "skipped": True, "reason": "visible requested"}

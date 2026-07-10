@@ -8,6 +8,7 @@ from .envelope import fail
 from .retired import RETIRED_COMMANDS
 
 NEW_COMMANDS = {
+    "version",
     "doctor",
     "schema",
     "self-test",
@@ -60,12 +61,10 @@ NEW_COMMANDS = {
     "wait",
     "hook",
     "capture",
-    "adapter",
     "session",
     "proxy",
     "inspect",
     "vitals",
-    "site-knowledge",
 }
 
 
@@ -78,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     cleaned = [a for a in argv if a != "--compact"]
 
     # Find command: skip flag values (args following --jq, --max-output, --allow-domains)
-    flags_with_values = {"--jq", "--max-output", "--allow-domains"}
+    flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id"}
     command = None
     skip_next = False
     for a in cleaned:

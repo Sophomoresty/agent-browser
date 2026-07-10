@@ -52,4 +52,6 @@ RETIRED_COMMANDS = {
     "bindings": f"{TOOL_NAME} list-tabs --compact",
     "print-to-pdf": f"{TOOL_NAME} browser-cdp-command Page.printToPDF --params-json '{{}}' --compact",
     "_serve": f"{TOOL_NAME} bridge-up --compact",
+    "adapter": "legacy_command_removed: adapter subsystem deleted — see git history",
+    "site-knowledge": "legacy_command_removed: site-knowledge subsystem deleted — see git history",
 }

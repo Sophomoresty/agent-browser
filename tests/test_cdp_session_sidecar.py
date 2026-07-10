@@ -7,7 +7,7 @@ def test_cdp_session_sidecar_status(tmp_path, monkeypatch):
     monkeypatch.setattr("agent_browser.cdp_session.STATE_DIR", tmp_path)
     monkeypatch.setattr("agent_browser.cdp_session.CDP_SESSION_SCRIPT", tmp_path / "cdp-session.cjs")
     monkeypatch.setattr("agent_browser.cdp_session.CDP_SESSION_PID_FILE", tmp_path / "cdp-session.pid")
-    monkeypatch.setattr("agent_browser.cdp_session.update_browser_session", lambda **kwargs: {"ok": kwargs.get("ok")})
+    monkeypatch.setattr("agent_browser.reverse_context.update_browser_session", lambda **kwargs: {"ok": kwargs.get("ok")})
     port = 19370
     try:
         result = cdp_session.ensure_session(port=port, target_port=19371, force_restart=True)
@@ -23,7 +23,7 @@ def test_cdp_session_restarts_on_target_port_mismatch(tmp_path, monkeypatch):
     monkeypatch.setattr("agent_browser.cdp_session.STATE_DIR", tmp_path)
     monkeypatch.setattr("agent_browser.cdp_session.CDP_SESSION_SCRIPT", tmp_path / "cdp-session.cjs")
     monkeypatch.setattr("agent_browser.cdp_session.CDP_SESSION_PID_FILE", tmp_path / "cdp-session.pid")
-    monkeypatch.setattr("agent_browser.cdp_session.update_browser_session", lambda **kwargs: {"ok": kwargs.get("ok")})
+    monkeypatch.setattr("agent_browser.reverse_context.update_browser_session", lambda **kwargs: {"ok": kwargs.get("ok")})
     first_port = 19372
     try:
         first = cdp_session.ensure_session(port=first_port, target_port=19373, force_restart=True)
@@ -40,7 +40,7 @@ def test_cdp_session_refuses_stale_port_that_ignores_sigterm(tmp_path, monkeypat
     monkeypatch.setattr("agent_browser.cdp_session.STATE_DIR", tmp_path)
     monkeypatch.setattr("agent_browser.cdp_session.CDP_SESSION_SCRIPT", tmp_path / "cdp-session.cjs")
     monkeypatch.setattr("agent_browser.cdp_session.CDP_SESSION_PID_FILE", tmp_path / "cdp-session.pid")
-    monkeypatch.setattr("agent_browser.cdp_session.update_browser_session", lambda **kwargs: {"ok": kwargs.get("ok")})
+    monkeypatch.setattr("agent_browser.reverse_context.update_browser_session", lambda **kwargs: {"ok": kwargs.get("ok")})
     port = 19376
     monkeypatch.setattr(
         "agent_browser.cdp_session.status", lambda port=port: {"ok": True, "targetPort": 11111, "pid": 99, "port": port}

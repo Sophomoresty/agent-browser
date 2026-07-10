@@ -43,81 +43,165 @@ def ensure_bridge(port: int = BRIDGE_PORT) -> dict[str, Any]:
     return {"ok": False, "error": "bridge_start_failed", "detail": result}
 
 
-def ensure_tab(port: int = BRIDGE_PORT, *, url: str | None = None, reuse: bool = False) -> dict[str, Any]:
+def ensure_tab(
+    port: int = BRIDGE_PORT,
+    *,
+    url: str | None = None,
+    new_tab: bool = False,
+    reuse: bool | None = None,
+) -> dict[str, Any]:
     bridge = ensure_bridge(port)
     if not bridge["ok"]:
         return bridge
 
-    from agent_browser.commands.page import select_tab
+    from agent_browser.process_fingerprint import session_owner_str
     from agent_browser.target_lifecycle import (
-        current_ppid_lease,
-        gc_dead_ppid_leases,
-        page_tabs,
+        current_session_lease,
+        gc_orphan_leases,
+        register_target_lease,
         resolve_target,
+        target_ownership,
     )
 
-    # Each invocation cleans up tabs whose owning conversation process is
-    # gone. This is what keeps the managed Chrome from accumulating dead
-    # tabs across conversations -- every ab call is itself the gc.
-    gc_dead_ppid_leases(port)
+    gc_orphan_leases(port, owner=session_owner_str())
+    _adopt_owned_popups(port)
 
     if url:
-        # Default: open a NEW tab so concurrent conversations never
-        # overwrite each other's pages. --reuse is opt-in for the rare
-        # case where the caller really wants to navigate the existing tab.
-        if reuse:
-            selected = select_tab(port, url=url)
-            if selected.get("ok"):
-                return {"ok": True, "tab": selected["tab"], "source": "reused"}
         from agent_browser.commands.page import wait_ready
 
-        resolved = resolve_target(target=url, port=port, open_policy="new", purpose="go")
+        role = "secondary" if new_tab else "primary"
+        purpose = f"go-{role}"
+        if not new_tab:
+            primary = current_session_lease(port, role="primary")
+            if primary:
+                target_id = str(primary.get("targetId") or "")
+                tab = next((item for item in cdp.tabs(port) if str(item.get("id") or "") == target_id), None)
+                if tab:
+                    navigated = cdp.navigate_tab(port, target_id, url)
+                    if not navigated.get("ok"):
+                        return {"ok": False, "error": "navigation_failed", "detail": navigated}
+                    tab = {**tab, "url": url}
+                    lease = register_target_lease(
+                        tab,
+                        owner=session_owner_str(),
+                        purpose=str(primary.get("purpose") or purpose),
+                        policy="reuse-primary",
+                        ttl_sec=float(primary.get("ttlSec") or 0),
+                        protected=bool(primary.get("protected")),
+                        role="primary",
+                        port=port,
+                    )
+                    wait_ready(port, target_id, timeout=8.0, expected_url=url)
+                    _bypass_csp(port, target_id)
+                    return {"ok": True, "tab": tab, "lease": lease, "source": "primary_reused"}
+
+        resolved = resolve_target(
+            target=url,
+            port=port,
+            open_policy="new",
+            owner=session_owner_str(),
+            purpose=purpose,
+            role=role,
+        )
         if resolved.get("ok"):
             time.sleep(0.8)
             _bypass_csp(port, resolved["target"]["id"])
             wait_ready(port, resolved["target"]["id"], timeout=8.0, expected_url=url)
-            return {"ok": True, "tab": resolved["target"], "source": "auto_opened"}
+            return {
+                "ok": True,
+                "tab": resolved["target"],
+                "lease": resolved.get("lease"),
+                "source": "secondary_opened" if new_tab else "primary_opened",
+            }
         return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}
 
-    # No URL: facade follow-up command (look/do/eval/...). First honor the
-    # current AB_SESSION_ID sticky tab, then fall back to the conversation-wide
-    # ppid lease. This preserves multi-session isolation inside one Codex
-    # conversation while keeping legacy single-session flows working.
-    from agent_browser.state import read_refs
+    # No URL: use only sticky/current state owned by this exact session.
+    from agent_browser.state import read_refs, touch_lease
 
     refs_state = read_refs()
     sticky_id = refs_state.get("targetId")
     if sticky_id:
+        ownership = target_ownership(str(sticky_id), session_owner_str(), port)
+        if not ownership.get("ok"):
+            return {
+                "ok": False,
+                "error": "sticky_target_not_owned",
+                "targetId": sticky_id,
+                "detail": ownership,
+                "recovery": "agent-browser-cli go <url>",
+            }
         tabs = cdp.tabs(port)
         tab = next((t for t in tabs if t.get("id") == sticky_id), None)
         if tab:
-            return {"ok": True, "tab": tab, "source": "sticky"}
+            lease = ownership.get("lease") or {}
+            lease_id = str(lease.get("leaseId") or "")
+            refreshed = touch_lease(lease_id, session_owner_str()) if lease_id else None
+            return {"ok": True, "tab": tab, "lease": refreshed or lease, "source": "sticky"}
 
-    own_lease = current_ppid_lease(port)
+    own_lease = current_session_lease(port)
     if own_lease:
         tabs = cdp.tabs(port)
         own_tid = str(own_lease.get("targetId") or "")
         tab = next((t for t in tabs if t.get("id") == own_tid), None)
         if tab:
-            return {"ok": True, "tab": tab, "source": "ppid_lease"}
+            lease_id = str(own_lease.get("leaseId") or "")
+            refreshed = touch_lease(lease_id, session_owner_str()) if lease_id else None
+            return {"ok": True, "tab": tab, "lease": refreshed or own_lease, "source": "session_lease"}
 
-    pages = page_tabs(port)
-    if pages:
-        # Fallback: no sticky/lease hit for this conversation process, but a
-        # page tab is alive. Each CLI invocation is a fresh process whose ppid
-        # differs from the `go` that opened/navigated the tab, so that lease
-        # was gc'd above and the sticky targetId may resolve to nothing.
-        # Attach to the surviving tab (same approach storage-find uses) so
-        # follow-up look/do/eval work in normal CLI flows. Prefer the tab whose
-        # URL contains the last `go` URL, else the first page tab, to avoid
-        # grabbing an unrelated tab when more than one is open.
-        last_url = str(refs_state.get("url") or "")
-        chosen = (
-            next((p for p in pages if last_url and last_url in (p.get("url") or "")), None)
-            or pages[0]
-        )
-        return {"ok": True, "tab": chosen, "source": "fallback_page"}
-    return {"ok": False, "error": "no_tabs_available", "recovery": "agent-browser-cli go <url>"}
+    return {
+        "ok": False,
+        "error": "session_has_no_tab_lease",
+        "sessionOwner": session_owner_str(),
+        "recovery": "agent-browser-cli go <url>",
+    }
+
+
+def _adopt_owned_popups(port: int) -> list[str]:
+    """Lease popups only when their opener is already owned by this session."""
+    from agent_browser.process_fingerprint import session_owner_str
+    from agent_browser.state import read_leases
+    from agent_browser.target_lifecycle import lease_for_target, register_target_lease
+
+    info = cdp.version(port) or {}
+    ws_url = str(info.get("webSocketDebuggerUrl") or "")
+    if not ws_url:
+        return []
+    response = cdp.node_cdp_call(ws_url, "Target.getTargets", {}, timeout=5)
+    target_infos = (
+        response.get("response", {}).get("result", {}).get("targetInfos", [])
+        if response.get("ok")
+        else []
+    )
+    owner = session_owner_str()
+    owned = {
+        str(item.get("targetId") or "")
+        for item in read_leases().get("leases", [])
+        if isinstance(item, dict) and str(item.get("owner") or "") == owner
+    }
+    adopted: list[str] = []
+    for item in target_infos if isinstance(target_infos, list) else []:
+        if not isinstance(item, dict) or item.get("type") != "page":
+            continue
+        target_id = str(item.get("targetId") or "")
+        opener_id = str(item.get("openerId") or "")
+        if not target_id or opener_id not in owned or lease_for_target(target_id, port=port):
+            continue
+        tab = next((tab for tab in cdp.tabs(port) if str(tab.get("id") or "") == target_id), item)
+        try:
+            register_target_lease(
+                tab,
+                owner=owner,
+                purpose=f"popup:{opener_id}",
+                policy="opener-owned",
+                role="secondary",
+                port=port,
+            )
+        except RuntimeError as exc:
+            if str(exc).startswith("tab_capacity_exhausted"):
+                break
+            raise
+        adopted.append(target_id)
+    return adopted
 
 
 def with_retry(fn: Callable[[], T], *, max_retries: int = 2, delay: float = 1.0) -> T:

@@ -1,26 +1,22 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
+from agent_browser.identity import (
+    SESSION_ID_RE as SESSION_ID_RE,
+)
+from agent_browser.identity import (
+    resolve_session_id,
+    session_source,
+)
+from agent_browser.identity import (
+    sanitize_session_id as sanitize_session_id,
+)
+
 TOOL_NAME = "agent-browser-cli"
+VERSION = "2.0.0"
 HOME = Path.home()
-
-# Single source of truth for session-id validation, shared with _entry.py.
-# Restricting to this charset is what keeps SESSION_DIR inside STATE_DIR (no
-# path traversal via "..", "/", etc.).
-SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
-def sanitize_session_id(value: str | None) -> str:
-    """Return a safe session id, falling back to 'default' for missing or
-    malformed input. This is the trust boundary for the per-session path: it
-    runs here (where SESSION_DIR is built) so direct imports of this module
-    cannot be tricked into escaping STATE_DIR, regardless of entry point."""
-    raw = (value or "").strip()
-    return raw if SESSION_ID_RE.match(raw) else "default"
-
 
 def _infer_windows_home() -> Path:
     explicit = os.environ.get("AGENT_BROWSER_WINDOWS_HOME")
@@ -50,13 +46,26 @@ STATE_DIR = Path(os.environ.get("AGENT_BROWSER_STATE_DIR", str(HOME / ".local/sh
 # element refs. Tab ownership and leases stay global (shared browser resource).
 # SESSION_ID is sanitized here so the path is safe even on direct import;
 # _entry.py additionally hard-fails on a malformed AB_SESSION_ID for CLI UX.
-SESSION_ID = sanitize_session_id(os.environ.get("AB_SESSION_ID"))
+_SESSION_SOURCE = session_source()
+try:
+    SESSION_ID = resolve_session_id()
+except ValueError:
+    # Direct imports remain path-safe. The CLI entry point reports malformed
+    # explicit IDs as a user-facing validation error before importing config.
+    SESSION_ID = resolve_session_id("")
+os.environ.setdefault("AB_SESSION_ID", SESSION_ID)
+os.environ.setdefault("AB_SESSION_SOURCE", _SESSION_SOURCE)
 SESSION_DIR = STATE_DIR / "sessions" / SESSION_ID
+STATE_DB_FILE = STATE_DIR / "state.sqlite3"
 ARTIFACT_DIR = Path(
     os.environ.get("AGENT_BROWSER_ARTIFACT_DIR", str(HOME / ".local/share/codex-cli-artifacts/agent-browser"))
 )
 BRIDGE_PORT = int(os.environ.get("AGENT_BROWSER_BRIDGE_PORT", "19222"))
 CHROME_PORT = int(os.environ.get("AGENT_BROWSER_CHROME_PORT", "19221"))
+# FACADE_PORT: the port facades use by default when --port is not explicit.
+# If AGENT_BROWSER_CHROME_PORT is set to a non-default value, prefer it (direct CDP);
+# otherwise fall back to BRIDGE_PORT (managed bridge proxy).
+FACADE_PORT = CHROME_PORT if os.environ.get("AGENT_BROWSER_CHROME_PORT") else BRIDGE_PORT
 WINDOWS_HOME = _infer_windows_home()
 WINDOWS_USER = WINDOWS_HOME.name
 CHROME_BINARY_ROOT = Path(
@@ -75,6 +84,9 @@ BINDINGS_FILE = SESSION_DIR / "bindings.json"
 REFS_FILE = SESSION_DIR / "observe-refs.json"
 EVENTS_FILE = SESSION_DIR / "events.json"
 MAX_OWNED_TABS = int(os.environ.get("AGENT_BROWSER_MAX_OWNED_TABS", "8"))
+AB_PRIMARY_LEASE_TTL = float(os.environ.get("AB_PRIMARY_LEASE_TTL", "86400"))
+AB_SECONDARY_LEASE_TTL = float(os.environ.get("AB_SECONDARY_LEASE_TTL", "1800"))
+AB_SESSION_LEASE_TTL = AB_PRIMARY_LEASE_TTL
 CDP_HTTP_PID_FILE = STATE_DIR / "cdp-http.pid"
 CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
 CDP_SESSION_PORT = int(os.environ.get("AGENT_BROWSER_CDP_SESSION_PORT", "19223"))

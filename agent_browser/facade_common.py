@@ -9,12 +9,12 @@ import time
 from agent_browser import cdp
 from agent_browser.agent_output import emit_agent, emit_agent_error, format_wait_result, is_agent_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.config import BRIDGE_PORT
+from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", BRIDGE_PORT)
+    port = getattr(args, "port", None) or FACADE_PORT
     condition = getattr(args, "condition", "") or "load"
     value = getattr(args, "value", None)
     timeout = float(getattr(args, "timeout", 15.0) or 15.0)

@@ -16,7 +16,7 @@ from agent_browser.agent_output import (
 )
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import dom_signature, page_snapshot
-from agent_browser.config import BRIDGE_PORT
+from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import append_event, read_refs
 
@@ -24,7 +24,7 @@ KNOWN_ACTIONS = ("click", "fill", "type", "press", "scroll", "get", "select", "h
 
 
 def cmd_do(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", BRIDGE_PORT)
+    port = getattr(args, "port", None) or FACADE_PORT
     if getattr(args, "batch", None):
         return _cmd_do_batch(args, port)
     ref = getattr(args, "ref", "") or ""

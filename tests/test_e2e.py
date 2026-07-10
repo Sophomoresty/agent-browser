@@ -80,23 +80,7 @@ class TestCliBasics:
         assert "true" in r.stdout.strip()
 
 
-# === Scenario 2: Adapter system ===
-
-
-class TestAdapters:
-    def test_adapter_list(self):
-        result = ab("adapter", "list")
-        assert result.get("ok") is True
-        assert result.get("data", {}).get("count", 0) >= 25
-
-    def test_adapter_info_douyin(self):
-        result = ab("adapter", "info", "douyin")
-        assert result.get("ok") is True
-        assert "douyin" in result.get("data", {}).get("name", "").lower()
-
-    def test_adapter_info_unknown(self):
-        result = ab("adapter", "info", "nonexistent_xyz")
-        assert result.get("ok") is False
+# === Scenario 2: Adapter system (removed — adapters deleted) ===
 
 
 # === Scenario 3: DOM simplify ===

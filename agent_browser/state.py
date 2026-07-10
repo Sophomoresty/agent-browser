@@ -1,47 +1,88 @@
 from __future__ import annotations
 
-import fcntl
 import json
-import os
-import tempfile
+import shutil
+import time
+from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
-from .config import BINDINGS_FILE, BRIDGE_STATE_FILE, EVENTS_FILE, LEASES_FILE, OWNERSHIP_FILE, REFS_FILE, STATE_DIR
+from agent_browser import state_db
+from agent_browser.config import (
+    BRIDGE_STATE_FILE,
+    LEASES_FILE,
+    OWNERSHIP_FILE,
+    SESSION_ID,
+    STATE_DIR,
+)
+from agent_browser.identity import session_source
 
 
-def migrate_legacy_state() -> None:
-    """One-time cleanup of orphan refs/events/bindings left at the old global
-    paths before per-session isolation. These files are ephemeral (sticky tab
-    + element refs tied to a live bridge), so removing them is safe; leaving
-    them only causes confusion. Guarded by a marker so startup stays IO-light.
-    """
-    marker = STATE_DIR / ".session-migration-done"
-    if marker.exists():
-        return
-    try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        for name in ("observe-refs.json", "events.json", "bindings.json"):
-            legacy = STATE_DIR / name
-            # Only touch the legacy top-level file, never the per-session one.
-            if legacy.is_file():
-                legacy.unlink()
-        marker.write_text("1\n", encoding="utf-8")
-    except OSError:
-        # Migration is best-effort; a failure must never block the CLI.
-        pass
-
-
-def read_json(path, default):
+def read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return default
 
 
-def write_json(path, value: Any) -> None:
+def write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def migrate_legacy_state() -> None:
+    """Back up v1 JSON state and register its tabs as unowned legacy targets.
+
+    Existing Chrome tabs are never closed or silently adopted. SQLite is the
+    only v2 source of truth after this idempotent migration.
+    """
+    state_db.register_session(SESSION_ID, session_source())
+    if state_db.get_meta("legacy_json_migration"):
+        return
+
+    timestamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    backup_dir = STATE_DIR / "migration-backups" / f"v1-{timestamp}"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for path in (BRIDGE_STATE_FILE, OWNERSHIP_FILE, LEASES_FILE, STATE_DIR / "bindings.json", STATE_DIR / "observe-refs.json", STATE_DIR / "events.json"):
+        if not path.is_file():
+            continue
+        shutil.copy2(path, backup_dir / path.name)
+        copied.append(path.name)
+
+    sessions_dir = STATE_DIR / "sessions"
+    session_manifest: list[dict[str, Any]] = []
+    if sessions_dir.is_dir():
+        for entry in sorted(sessions_dir.iterdir()):
+            if not entry.is_dir():
+                continue
+            files = sorted(str(path.relative_to(entry)) for path in entry.rglob("*") if path.is_file())
+            session_manifest.append({"sessionId": entry.name, "files": files})
+
+    legacy_leases = read_json(LEASES_FILE, {"leases": []})
+    legacy_owned = read_json(OWNERSHIP_FILE, [])
+    targets: dict[str, dict[str, Any]] = {}
+    for item in legacy_leases.get("leases", []) if isinstance(legacy_leases, dict) else []:
+        if not isinstance(item, dict) or not item.get("targetId"):
+            continue
+        targets[str(item["targetId"])] = {**item, "source": "target-leases.json", "legacyUnowned": True}
+    for target_id in legacy_owned if isinstance(legacy_owned, list) else []:
+        if target_id:
+            targets.setdefault(str(target_id), {"targetId": str(target_id), "source": "owned-tabs.json", "legacyUnowned": True})
+    legacy_count = state_db.import_legacy_targets(list(targets.values()))
+    write_json(
+        backup_dir / "manifest.json",
+        {
+            "version": 1,
+            "createdAt": timestamp,
+            "copiedFiles": copied,
+            "sessions": session_manifest,
+            "legacyTargets": legacy_count,
+            "policy": "tabs-preserved-unowned",
+        },
+    )
+    state_db.set_meta("legacy_json_migration", str(backup_dir))
 
 
 def read_bridge_state() -> dict[str, Any]:
@@ -52,171 +93,132 @@ def write_bridge_state(value: dict[str, Any]) -> None:
     write_json(BRIDGE_STATE_FILE, value)
 
 
-def read_owned_tabs() -> list[str]:
-    return read_json(OWNERSHIP_FILE, [])
+def read_owned_tabs(session_id: str = SESSION_ID) -> list[str]:
+    return state_db.read_owned_tabs(session_id)
 
 
-def write_owned_tabs(value: list[str]) -> None:
-    # owned-tabs.json is global and written concurrently by multiple sessions,
-    # so it needs the same flock + atomic-replace guard as leases.
-    with state_file_lock(OWNERSHIP_FILE):
-        _atomic_write_json(OWNERSHIP_FILE, list(value))
+def write_owned_tabs(value: list[str], session_id: str = SESSION_ID) -> None:
+    state_db.write_owned_tabs(value, session_id)
 
 
-def add_owned_tabs(values: list[str]) -> None:
-    # Read-modify-write must happen inside the lock or concurrent sessions
-    # lose each other's just-registered tabs (tab leak / wrong-tab GC).
-    with state_file_lock(OWNERSHIP_FILE):
-        current = read_json(OWNERSHIP_FILE, [])
-        if not isinstance(current, list):
-            current = []
-        merged = list(dict.fromkeys([*current, *[v for v in values if v]]))
-        _atomic_write_json(OWNERSHIP_FILE, merged)
+def add_owned_tabs(values: list[str], session_id: str = SESSION_ID) -> None:
+    state_db.add_owned_tabs(values, session_id)
 
 
 def read_leases() -> dict[str, Any]:
-    data = _read_leases_unlocked()
-    return data
+    return state_db.read_leases()
 
 
 def _read_leases_unlocked() -> dict[str, Any]:
-    data = read_json(LEASES_FILE, {"version": 1, "leases": []})
-    if isinstance(data, dict) and isinstance(data.get("leases"), list):
-        return data
-    return {"version": 1, "leases": []}
+    return read_leases()
 
 
 def write_leases(value: dict[str, Any]) -> None:
-    with lease_file_lock():
-        _write_leases_unlocked(value)
-
-
-def _atomic_write_json(path, value: Any) -> None:
-    """Crash-safe write: serialize to a temp file in the same dir, fsync, then
-    atomically rename over the target. Callers must already hold the matching
-    state_file_lock for the path."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-
-
-@contextmanager
-def state_file_lock(path):
-    """Exclusive cross-process lock keyed on a state file (uses a sidecar
-    .lock file so the lock survives atomic replaces of the target)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_suffix(path.suffix + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-
-
-@contextmanager
-def lease_file_lock():
-    with state_file_lock(LEASES_FILE):
-        yield
+    leases = value.get("leases") if isinstance(value, dict) else []
+    state_db.replace_leases([item for item in leases if isinstance(item, dict)] if isinstance(leases, list) else [])
 
 
 def _write_leases_unlocked(value: dict[str, Any]) -> None:
-    leases = value.get("leases") if isinstance(value, dict) else []
-    if not isinstance(leases, list):
-        leases = []
-    _atomic_write_json(LEASES_FILE, {"version": 1, "leases": leases})
+    write_leases(value)
+
+
+@contextmanager
+def state_file_lock(_path: Path) -> Iterator[None]:
+    # Compatibility shim. All v2 state mutations are already serialized by
+    # BEGIN IMMEDIATE transactions in state_db.
+    yield
+
+
+@contextmanager
+def lease_file_lock() -> Iterator[None]:
+    yield
 
 
 def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
-    with lease_file_lock():
-        state = _read_leases_unlocked()
-        leases = [item for item in state.get("leases", []) if isinstance(item, dict)]
-        key = str(lease.get("leaseId") or "")
-        target_id = str(lease.get("targetId") or "")
-        kept = [
-            item
-            for item in leases
-            if not (key and str(item.get("leaseId") or "") == key)
-            and not (
-                target_id
-                and str(item.get("targetId") or "") == target_id
-                and str(item.get("purpose") or "") == str(lease.get("purpose") or "")
-            )
-        ]
-        kept.append(lease)
-        _write_leases_unlocked({"leases": kept})
-    return lease
+    return state_db.upsert_lease(lease)
+
+
+def touch_lease(lease_id: str, owner: str) -> dict[str, Any] | None:
+    return state_db.touch_lease(lease_id, owner)
 
 
 def remove_lease(
-    *, lease_id: str | None = None, target_id: str | None = None, owner: str | None = None, purpose: str | None = None
+    *,
+    lease_id: str | None = None,
+    target_id: str | None = None,
+    owner: str | None = None,
+    purpose: str | None = None,
+    port: int | None = None,
 ) -> list[dict[str, Any]]:
-    with lease_file_lock():
-        state = _read_leases_unlocked()
-        removed: list[dict[str, Any]] = []
-        kept: list[dict[str, Any]] = []
-        for item in [it for it in state.get("leases", []) if isinstance(it, dict)]:
-            matched = bool(lease_id and str(item.get("leaseId") or "") == lease_id) or bool(
-                target_id and str(item.get("targetId") or "") == target_id
-            )
-            if matched and owner is not None:
-                matched = str(item.get("owner") or "") == str(owner)
-            if matched and purpose is not None:
-                matched = str(item.get("purpose") or "") == str(purpose)
-            if matched:
-                removed.append(item)
-            else:
-                kept.append(item)
-        _write_leases_unlocked({"leases": kept})
-        return removed
+    return state_db.remove_lease(
+        lease_id=lease_id,
+        target_id=target_id,
+        owner=owner,
+        purpose=purpose,
+        port=port,
+    )
+
+
+def prune_expired_leases(
+    now: float, owner: str | None = None, port: int | None = None
+) -> tuple[set[str], set[str]]:
+    return state_db.prune_expired_leases(now, owner, port)
 
 
 def read_bindings() -> dict[str, Any]:
-    return read_json(BINDINGS_FILE, {})
+    return state_db.read_session_state("bindings", {})
 
 
 def write_bindings(value: dict[str, Any]) -> None:
-    write_json(BINDINGS_FILE, value)
+    state_db.write_session_state("bindings", value)
 
 
 def read_refs() -> dict[str, Any]:
-    return read_json(REFS_FILE, {})
+    return state_db.read_session_state("refs", {})
 
 
 def write_refs(value: dict[str, Any]) -> None:
-    write_json(REFS_FILE, value)
+    state_db.write_session_state("refs", value)
 
 
 def read_events() -> dict[str, Any]:
-    return read_json(EVENTS_FILE, {"seq": 0, "events": []})
+    return state_db.read_events()
 
 
 def write_events(value: dict[str, Any]) -> None:
-    write_json(EVENTS_FILE, value)
+    # Kept for callers that replace the event stream. Normal writes use
+    # append_event, which is atomic across processes.
+    existing = state_db.read_events().get("events", [])
+    if existing:
+        raise RuntimeError("write_events replacement is unsupported in SQLite state; use append_event")
+    for item in value.get("events", []) if isinstance(value, dict) else []:
+        if isinstance(item, dict):
+            state_db.append_event(str(item.get("kind") or "event"), {k: v for k, v in item.items() if k not in {"seq", "kind"}})
 
 
 def append_event(kind: str, payload: dict[str, Any] | None = None) -> int:
-    state = read_events()
-    seq = int(state.get("seq") or 0) + 1
-    events = state.get("events") if isinstance(state.get("events"), list) else []
-    events.append({"seq": seq, "kind": kind, **(payload or {})})
-    state["seq"] = seq
-    state["events"] = events[-2000:]
-    write_events(state)
-    return seq
+    return state_db.append_event(kind, payload)
 
 
 def events_since(seq: int) -> list[dict[str, Any]]:
-    events = read_events().get("events")
-    if not isinstance(events, list):
-        return []
-    return [e for e in events if int(e.get("seq") or 0) > int(seq or 0)]
+    return state_db.events_since(seq)
+
+
+def state_database_info() -> dict[str, Any]:
+    return state_db.database_info()
+
+
+def legacy_target(target_id: str) -> dict[str, Any] | None:
+    return state_db.legacy_target(target_id)
+
+
+def mark_legacy_target_adopted(target_id: str) -> None:
+    state_db.mark_legacy_target_adopted(target_id)
+
+
+def list_sessions() -> list[dict[str, Any]]:
+    return state_db.list_sessions()
+
+
+def delete_session(session_id: str) -> None:
+    state_db.delete_session(session_id)

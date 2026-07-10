@@ -59,7 +59,9 @@ class TestEmit:
         set_emit_globals(jq_filter="", max_output=50)
         emit(make(True, "test", "ok", data={"big": "x" * 1000}), compact=True)
         captured = capsys.readouterr()
-        assert len(captured.out.strip()) <= 50
+        raw = captured.out.strip()
+        assert len(raw) <= 50
+        assert json.loads(raw) is not None
         set_emit_globals(max_output=0)
 
 

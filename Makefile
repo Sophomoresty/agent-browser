@@ -1,6 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BIN := $(PREFIX)/bin/agent-browser-cli
 PYTHON ?= python3
+UV ?= uv
 
 .PHONY: install-local check self-test audit health lint type test test-unit format build build-accel clean
 
@@ -13,10 +14,10 @@ type:
 	pyright agent_browser/
 
 test-unit:
-	pytest tests/ -x -q --timeout=30
+	$(UV) run --extra dev pytest tests/ -x -q --timeout=30
 
 test:
-	pytest tests/ -q --timeout=30
+	$(UV) run --extra dev pytest tests/ -q --timeout=30
 
 # Run all quality checks (CI equivalent)
 ci: lint type test-unit
@@ -27,7 +28,7 @@ format:
 
 # === Legacy targets ===
 check:
-	$(PYTHON) -m py_compile agent_browser/*.py agent_browser/commands/*.py agent_browser/adapters/*.py
+	$(PYTHON) -m compileall -q agent_browser
 
 self-test: check
 	agent-browser-cli self-test --compact
@@ -41,7 +42,9 @@ health: check
 # === Build ===
 install-local: check
 	mkdir -p $(PREFIX)/bin
-	python -m pip install -e .
+	rm -f $(BIN)
+	printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'cd "$${AGENT_BROWSER_SOURCE_DIR:-$$HOME/code/clis/agent-browser-cli}"' 'exec python3 -m agent_browser "$$@"' > $(BIN)
+	chmod +x $(BIN)
 	@command -v agent-browser-cli
 
 build:

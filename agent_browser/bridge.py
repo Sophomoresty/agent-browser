@@ -114,10 +114,10 @@ def _chrome_arg_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _extension_bridge_config(port: int = LIVE_PORT) -> str:
+def _extension_bridge_config(port: int = LIVE_PORT, label: str = "managed") -> str:
     ws = f"ws://127.0.0.1:{port}"
     probe = f"http://127.0.0.1:{port}"
-    config = {"label": "managed", "ws_url": ws, "probe_url": probe}
+    config = {"label": label, "ws_url": ws, "probe_url": probe}
     return "self.AGENT_BROWSER_BRIDGE_CONFIG = " + json.dumps(config, ensure_ascii=False, indent=2) + ";\n"
 
 
@@ -183,7 +183,7 @@ def _sanitize_extension_identity(directory: Path) -> dict[str, Any]:
         return {"ok": False, "error": str(exc), "patched": patched}
 
 
-def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT) -> dict[str, Any]:
+def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT, label: str = "managed") -> dict[str, Any]:
     patched: list[str] = []
     try:
         bg = directory / "background.js"
@@ -209,7 +209,7 @@ def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT) -> d
                 bg.write_text(new, encoding="utf-8")
                 patched.append("background.js")
         cfg = directory / "bridge_config.js"
-        desired = _extension_bridge_config(port)
+        desired = _extension_bridge_config(port, label=label)
         if not cfg.exists() or cfg.read_text(encoding="utf-8", errors="replace") != desired:
             cfg.write_text(desired, encoding="utf-8")
             patched.append("bridge_config.js")
@@ -309,7 +309,7 @@ def _extension_mirror_dir(*, metadata_error: str | None = None) -> dict[str, Any
     return {"ok": False, "error": "extension source missing", "source": str(EXTENSION_DIR)}
 
 
-def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
+def _sync_extension_dir(destination: Path | None, label: str = "managed") -> dict[str, Any]:
     if destination is None:
         return {
             "ok": False,
@@ -337,7 +337,7 @@ def _sync_extension_dir(destination: Path | None) -> dict[str, Any]:
                 continue
             shutil.copy2(item, destination / item.name)
             copied += 1
-        dest_config = _patch_extension_runtime_config(destination)
+        dest_config = _patch_extension_runtime_config(destination, label=label)
         return {
             "ok": bool(identity.get("ok") and config.get("ok") and dest_config.get("ok")),
             "copied": copied,
@@ -493,8 +493,46 @@ def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, An
     return {"ok": bool(info), "pid": proc.pid, "port": listen_port, "target_port": target_port}
 
 
+
+def _turnstile_patch_windows_path() -> str | None:
+    """Always co-load turnstilePatch (MAIN-world screenX/Y) with managed-extension.
+
+    Cloudflare Turnstile detects CDP clicks where screenX==clientX (chromium #40280325).
+    Without this extension, managed challenges on grok.com stick.
+    """
+    env = os.environ.get("AGENT_BROWSER_TURNSTILE_PATCH")
+    candidates: list[Path] = []
+    if env:
+        candidates.append(Path(env))
+    try:
+        from .config import WINDOWS_HOME
+
+        candidates.append(WINDOWS_HOME / "AppData/Local/agent-browser-cli/turnstilePatch")
+    except Exception:
+        pass
+    user = os.environ.get("USER", "Sophomores")
+    candidates.append(Path("/mnt/c/Users") / user / "AppData/Local/agent-browser-cli/turnstilePatch")
+    candidates.append(Path.home() / ".codex/skills/turnstile-bypass/assets/turnstilePatch")
+    for cand in candidates:
+        wsl = cand
+        try:
+            accessed = _wsl_access_path(cand)
+            if accessed is not None:
+                wsl = accessed
+        except Exception:
+            pass
+        try:
+            if wsl.is_dir() and (wsl / "manifest.json").is_file():
+                win = _wsl_to_windows_path(wsl)
+                if win:
+                    return win
+        except Exception:
+            continue
+    return None
+
+
 def launch_chrome(
-    port: int = CHROME_PORT, *, force_restart: bool = False, visible: bool = False, stealth: bool = False
+    port: int = CHROME_PORT, *, force_restart: bool = False, visible: bool = True, stealth: bool = False
 ) -> dict[str, Any]:
     chrome = find_chrome_binary()
     if not chrome:
@@ -544,11 +582,20 @@ def launch_chrome(
         )
     if not visible:
         args.append("--window-position=-32000,-32000")
+    else:
+        args.append("--window-position=100,100")
     configured_proxy = proxy_state.get_proxy()
     if configured_proxy:
         args.append(f"--proxy-server={configured_proxy}")
         args.append("--proxy-bypass-list=127.0.0.1;localhost;*.local")
-    args.append(f"--load-extension={extension['windows_path']}")
+    ext_paths = [extension["windows_path"]]
+    turnstile_win = _turnstile_patch_windows_path()
+    if turnstile_win and turnstile_win not in ext_paths:
+        ext_paths.append(turnstile_win)
+    args.append(f"--load-extension={','.join(ext_paths)}")
+    if turnstile_win:
+        extension = {**extension, "turnstile_patch": turnstile_win}
+
     args.append("about:blank")
     terminated = (
         _terminate_stale_managed_chrome(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
@@ -586,9 +633,15 @@ def ensure_bridge(
     chrome_port: int = CHROME_PORT,
     *,
     force_restart: bool = False,
-    visible: bool = False,
+    visible: bool = True,
     stealth: bool = False,
 ) -> dict[str, Any]:
+    from .state import read_bridge_state as _read_state
+    stored_visible = _read_state().get("user_visible")
+    if stored_visible is False and not visible:
+        visible = False
+    elif stored_visible is True or visible:
+        visible = True
     info = cdp.version(port)
     chrome_info = cdp.version(chrome_port)
     extension = _windows_extension_dir()
@@ -635,14 +688,24 @@ def ensure_bridge(
             state["bootstrap_tab"] = tab
         return state
 
+    launch_now = chrome_launch_diagnostics(chrome_port) if (info and chrome_info) else {}
+    cmdline = str(launch_now.get("commandLine") or "")
+    wanted_proxy = proxy_state.get_proxy()
+    stale_proxy = bool(cmdline) and (
+        "18701" in cmdline or (wanted_proxy and f"--proxy-server={wanted_proxy}" not in cmdline)
+    )
+    if stale_proxy:
+        force_restart = True
     if info and not force_restart:
         state = state_payload()
-        state["hide"] = (
-            {"ok": True, "skipped": True, "reason": "visible requested"}
-            if visible
-            else hide_managed_chrome_if_needed(chrome_port)
-        )
+        if visible:
+            if not launch_now.get("visibleMode", True):
+                state["show"] = set_chrome_visible(chrome_port, visible=True)
+            state["hide"] = {"ok": True, "skipped": True, "reason": "visible requested"}
+        else:
+            state["hide"] = hide_managed_chrome_if_needed(chrome_port)
         write_bridge_state(state)
+        _persist_user_visible(visible)
         return state
     launched = None
     if force_restart or not chrome_info:
@@ -662,7 +725,16 @@ def ensure_bridge(
         else hide_managed_chrome_if_needed(chrome_port)
     )
     write_bridge_state(state)
+    _persist_user_visible(visible)
     return state
+
+
+def _persist_user_visible(visible: bool) -> None:
+    from .state import read_bridge_state, write_bridge_state as _write_visible
+
+    persisted = read_bridge_state()
+    persisted["user_visible"] = bool(visible)
+    _write_visible(persisted)
 
 
 def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -683,7 +755,7 @@ def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None)
 def chrome_should_stay_hidden(port: int = CHROME_PORT) -> bool:
     from .state import read_bridge_state
     state = read_bridge_state()
-    if state.get("user_visible"):
+    if state.get("user_visible", True):
         return False
     launch = chrome_launch_diagnostics(port)
     return bool(launch.get("ok") and not launch.get("visibleMode"))

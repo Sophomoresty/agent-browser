@@ -103,8 +103,12 @@ class SessionManager:
                 "--remote-allow-origins=*",
                 "--disable-blink-features=AutomationControlled",
                 "--window-size=1920,1080",
-                "--window-position=-32000,-32000",
+                "--window-position=100,100",
             ]
+            if proxy is None:
+                from agent_browser.proxy import DEFAULT_PROXY
+
+                proxy = DEFAULT_PROXY
             if proxy:
                 args.append(f"--proxy-server={proxy}")
             args.append("about:blank")

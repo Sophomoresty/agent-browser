@@ -102,6 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--agent", action="store_true", default=argparse.SUPPRESS,
                         help=argparse.SUPPRESS)
     common.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--label", default=None, help="Route to a specific Chrome instance by extension label (e.g. son, union)")
 
     sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True,
                                 parser_class_kwargs=None) if False else parser.add_subparsers(
@@ -141,7 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--chrome-port", type=int, default=CHROME_PORT)
     p.add_argument("--live-port", type=int, default=LIVE_PORT)
     p.add_argument("--force-restart", action="store_true")
-    p.add_argument("--visible", action="store_true")
+    p.add_argument("--visible", action="store_true", help="Launch visible (default)")
+    p.add_argument("--hidden", action="store_true", help="Launch off-screen; default is visible")
     p.add_argument("--stealth", action="store_true")
     p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health")
@@ -161,6 +163,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("extension-path", aliases=["ext-path"])
     p.add_argument("--windows", action="store_true")
     p.set_defaults(func=core.cmd_extension_path)
+
+    from agent_browser.commands.instance_cmds import cmd_instance_up, cmd_instance_down, cmd_instance_list
+    p = sub.add_parser("instance-up")
+    p.add_argument("--name", required=True, help="Instance name (becomes the --label for routing)")
+    p.add_argument("--proxy", default=None, help="Proxy URL (socks5://... or http://...)")
+    p.add_argument("--hidden", action="store_true", help="Launch hidden off-screen (default: visible)")
+    p.add_argument("--stealth", action="store_true")
+    p.set_defaults(func=cmd_instance_up)
+    p = sub.add_parser("instance-down")
+    p.add_argument("--name", required=True)
+    p.set_defaults(func=cmd_instance_down)
+    p = sub.add_parser("instance-list")
+    p.set_defaults(func=cmd_instance_list)
+
     p = sub.add_parser("engine")
     engine_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="engine_command", required=True)
     ed = engine_sub.add_parser("doctor")
@@ -589,7 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
         pc = getattr(args, "proxy_command", "")
         if pc == "set":
             r = px.set_proxy(args.url)
-            return emit(make(True, "proxy.set", r.get("proxy", ""), data=r), compact=args.compact)
+            return emit(make(bool(r.get("ok")), "proxy.set", r.get("proxy") or r.get("error") or "", data=r), compact=args.compact)
         elif pc == "get":
             p = px.get_proxy()
             return emit(make(True, "proxy.get", p or "none", data={"proxy": p}), compact=args.compact)

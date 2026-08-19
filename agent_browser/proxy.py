@@ -11,9 +11,24 @@ _PROXY_FILE = Path(os.environ.get("AB_PROXY_FILE", os.path.expanduser("~/.local/
 _STATE_FILE = Path(
     os.environ.get("AB_PROXY_STATE", os.path.expanduser("~/.local/share/agent-browser/proxy_state.json"))
 )
+DEFAULT_PROXY = os.environ.get("AB_DEFAULT_PROXY", "http://127.0.0.1:7899").strip()
+_FORBIDDEN_PROXY_MARKERS = ("18701",)
+
+
+def _is_forbidden_proxy(proxy_url: str | None) -> bool:
+    text = (proxy_url or "").strip().lower()
+    return any(marker in text for marker in _FORBIDDEN_PROXY_MARKERS)
 
 
 def set_proxy(proxy_url: str) -> dict[str, Any]:
+    if _is_forbidden_proxy(proxy_url):
+        return {
+            "ok": False,
+            "error": "forbidden_proxy",
+            "proxy": DEFAULT_PROXY,
+            "rejected": proxy_url,
+            "note": "18701 is not the AB default. Use http://127.0.0.1:7899.",
+        }
     _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     state = _load_state()
     state["current"] = proxy_url
@@ -23,20 +38,26 @@ def set_proxy(proxy_url: str) -> dict[str, Any]:
 
 def get_proxy() -> str | None:
     state = _load_state()
-    return state.get("current")
+    current = state.get("current")
+    if not current or _is_forbidden_proxy(current):
+        if current != DEFAULT_PROXY:
+            state["current"] = DEFAULT_PROXY
+            _save_state(state)
+        return DEFAULT_PROXY
+    return current
 
 
 def clear_proxy() -> dict[str, Any]:
     state = _load_state()
-    state.pop("current", None)
+    state["current"] = DEFAULT_PROXY
     _save_state(state)
-    return {"ok": True, "proxy": None}
+    return {"ok": True, "proxy": DEFAULT_PROXY}
 
 
 def rotate_proxy() -> dict[str, Any]:
     proxies = load_proxy_list()
     if not proxies:
-        return {"ok": False, "error": f"no proxies in {_PROXY_FILE}"}
+        return {"ok": False, "error": f"no proxies in {_PROXY_FILE}", "proxy": DEFAULT_PROXY}
     state = _load_state()
     idx = state.get("rotate_index", -1) + 1
     if idx >= len(proxies):
@@ -51,7 +72,11 @@ def load_proxy_list() -> list[str]:
     if not _PROXY_FILE.exists():
         return []
     lines = _PROXY_FILE.read_text().strip().splitlines()
-    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    return [
+        line.strip()
+        for line in lines
+        if line.strip() and not line.startswith("#") and not _is_forbidden_proxy(line)
+    ]
 
 
 def _load_state() -> dict:

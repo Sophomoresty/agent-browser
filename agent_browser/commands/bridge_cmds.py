@@ -11,11 +11,14 @@ from agent_browser.target_lifecycle import owned_view
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
     stealth_requested = bool(getattr(args, "stealth", False))
+    visible = not bool(getattr(args, "hidden", False))
+    if bool(getattr(args, "visible", False)):
+        visible = True
     state = bridge.ensure_bridge(
         args.port,
         chrome_port=args.chrome_port,
         force_restart=bool(getattr(args, "force_restart", False)),
-        visible=bool(getattr(args, "visible", False)),
+        visible=visible,
         stealth=stealth_requested,
     )
     live_state = live.start_live_bridge(args.live_port)

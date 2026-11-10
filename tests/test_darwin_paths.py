@@ -9,32 +9,6 @@ from agent_browser.config import CHROME_PORT
 from agent_browser.identity import derive_session_id
 
 
-def test_cookie_setup_darwin_disabled_by_default(monkeypatch, capsys):
-    from agent_browser.commands import tasks
-
-    monkeypatch.setattr(tasks, "IS_DARWIN", True)
-    monkeypatch.delenv("AGENT_BROWSER_COOKIE_SETUP_MAIN", raising=False)
-    args = argparse.Namespace(compact=True)
-    code = tasks.cmd_cookie_setup(args)
-    out = json.loads(capsys.readouterr().out)
-    assert code != 0
-    assert out["ok"] is False
-    assert out["failure"]["error_class"] == "cookie_setup_main_chrome_disabled"
-    assert "extensionDir" not in (out.get("data") or {})
-
-
-def test_cookie_setup_status_darwin_disabled(monkeypatch, capsys):
-    from agent_browser.commands import tasks
-
-    monkeypatch.setattr(tasks, "IS_DARWIN", True)
-    monkeypatch.delenv("AGENT_BROWSER_COOKIE_SETUP_MAIN", raising=False)
-    args = argparse.Namespace(compact=True)
-    code = tasks.cmd_cookie_setup_status(args)
-    out = json.loads(capsys.readouterr().out)
-    assert code != 0
-    assert out["failure"]["error_class"] == "cookie_setup_main_chrome_disabled"
-
-
 def test_uploads_darwin_uses_posix_path(monkeypatch, tmp_path):
     from agent_browser import uploads
 

@@ -7,7 +7,6 @@ import argparse
 from agent_browser import facade_go
 from agent_browser.parser import build_parser
 
-
 def test_navigation_check_flags_chrome_error(monkeypatch):
     monkeypatch.setattr(
         facade_go.cdp,
@@ -31,7 +30,6 @@ def test_navigation_check_flags_chrome_error(monkeypatch):
     )
     r = facade_go._navigation_check(1, "T1", expected_url="https://x.example/")
     assert r["ok"] is False and r["error"] == "chrome_error_page"
-
 
 def test_navigation_check_flags_http_status(monkeypatch):
     monkeypatch.setattr(
@@ -57,7 +55,6 @@ def test_navigation_check_flags_http_status(monkeypatch):
     r = facade_go._navigation_check(1, "T1", expected_url="https://x.example/")
     assert r["ok"] is False and r["error"] == "http_404"
 
-
 def test_navigation_check_flags_host_mismatch(monkeypatch):
     monkeypatch.setattr(
         facade_go.cdp,
@@ -81,7 +78,6 @@ def test_navigation_check_flags_host_mismatch(monkeypatch):
     )
     r = facade_go._navigation_check(1, "T1", expected_url="https://good.example/")
     assert r["ok"] is False and r["error"] == "url_host_mismatch"
-
 
 def test_navigation_check_allows_sanctioned_cross_domain_redirect(monkeypatch):
     monkeypatch.setattr(
@@ -112,7 +108,6 @@ def test_navigation_check_allows_sanctioned_cross_domain_redirect(monkeypatch):
     )
     assert r["ok"] is True and r["details"]["redirected"] is True
 
-
 def test_execute_do_dispatch_uses_rich_dispatcher(monkeypatch):
     called = {}
 
@@ -122,7 +117,6 @@ def test_execute_do_dispatch_uses_rich_dispatcher(monkeypatch):
     refs = [{"ref": "@e1", "cssSelector": "#x"}]
     r = facade_go._execute_do_dispatch(1, "T1", "press @e1 Enter", refs)
     assert r["ok"] is True and called.get("ok") is True
-
 
 def test_cmd_go_envelope_fails_on_navigation_error(monkeypatch):
     monkeypatch.setattr(facade_go, "ensure_tab", lambda *a, **k: {"ok": True, "tab": {"id": "T1"}})
@@ -137,7 +131,6 @@ def test_cmd_go_envelope_fails_on_navigation_error(monkeypatch):
     payload = facade_go.cmd_go(args)
     assert payload["ok"] is False and payload["failure"]["error_class"] == "navigation_failed"
 
-
 def test_cmd_go_includes_target_id_in_envelope(monkeypatch):
     monkeypatch.setattr(facade_go, "ensure_tab", lambda *a, **k: {"ok": True, "tab": {"id": "T1"}})
     monkeypatch.setattr(facade_go, "wait_ready", lambda *a, **k: {"ok": True, "state": {"url": "https://x/"}})
@@ -151,7 +144,3 @@ def test_cmd_go_includes_target_id_in_envelope(monkeypatch):
     payload = facade_go.cmd_go(args)
     assert payload["ok"] is True and payload["data"]["targetId"] == "T1"
 
-
-def test_open_and_scan_alias_parses_as_go():
-    args = build_parser().parse_args(["open-and-scan", "https://x.example/", "--mode", "refs", "--port", "19222"])
-    assert args.func.__name__ == "cmd_scan"

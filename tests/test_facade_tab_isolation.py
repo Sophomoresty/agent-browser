@@ -4,7 +4,6 @@ import pytest
 
 from agent_browser import auto_recover
 
-
 @pytest.fixture(autouse=True)
 def _base(monkeypatch):
     monkeypatch.setenv("AB_SESSION_ID", "agent-a")
@@ -13,7 +12,6 @@ def _base(monkeypatch):
     monkeypatch.setattr(auto_recover, "_bypass_csp", lambda *args: None)
     monkeypatch.setattr("agent_browser.target_lifecycle.gc_orphan_leases", lambda port, **kwargs: {})
     monkeypatch.setattr("agent_browser.commands.page.wait_ready", lambda *args, **kwargs: {"ok": True})
-
 
 def test_followup_never_uses_foreign_global_page(monkeypatch):
     monkeypatch.setattr("agent_browser.state.read_refs", lambda **k: {})
@@ -24,7 +22,6 @@ def test_followup_never_uses_foreign_global_page(monkeypatch):
 
     assert result["ok"] is False
     assert result["error"] == "session_has_no_tab_lease"
-
 
 def test_foreign_sticky_binding_fails_closed(monkeypatch):
     monkeypatch.setattr("agent_browser.state.read_refs", lambda **k: {"targetId": "FOREIGN"})
@@ -37,7 +34,6 @@ def test_foreign_sticky_binding_fails_closed(monkeypatch):
 
     assert result["ok"] is False
     assert result["error"] == "sticky_target_not_owned"
-
 
 def test_normal_go_reuses_and_navigates_primary(monkeypatch):
     primary = {
@@ -75,7 +71,6 @@ def test_normal_go_reuses_and_navigates_primary(monkeypatch):
     assert result["source"] == "primary_reused"
     assert navigated == [("PRIMARY", "https://next.example/")]
 
-
 @pytest.mark.parametrize(
     ("new_tab", "expected_role", "expected_source"),
     [(False, "primary", "primary_opened"), (True, "secondary", "secondary_opened")],
@@ -101,16 +96,6 @@ def test_go_creation_role_is_explicit(monkeypatch, new_tab, expected_role, expec
     assert result["source"] == expected_source
     assert seen["role"] == expected_role
     assert seen["open_policy"] == "new"
-
-
-def test_target_verify_parser_requires_exact_pair():
-    from agent_browser.parser import build_parser
-
-    args = build_parser().parse_args(["target", "verify", "--target-id", "T1", "--lease-id", "L1"])
-    assert args.target_command == "verify"
-    assert args.target_id == "T1"
-    assert args.lease_id == "L1"
-
 
 def test_version_parser_is_structured():
     from agent_browser.parser import build_parser

@@ -8,77 +8,28 @@ from .envelope import fail
 from .retired import RETIRED_COMMANDS
 
 NEW_COMMANDS = {
-    "version",
-    "doctor",
-    "schema",
-    "self-test",
-    "audit",
-    "bridge-up",
-    "bridge-health",
-    "cookie-sync",
-    "cookie-setup",
-    "help",
-    "browser-cdp-command",
-    "tabs-cleanup",
-    "browser-hygiene",
-    "download",
-    "upload",
-    "task",
-    "sync-user-session",
-    "live",
-    "chrome-show",
-    "chrome-hide",
-    "bridge-state",
-    "chrome-state",
-    "extension-path",
-    "ext-path",
-    "engine",
-    "usage-audit",
-    "storage-find",
-    "list-tabs",
-    "tabs",
-    "open-new-tab",
-    "new-tab",
-    "scan-page",
-    "open-and-scan",
-    "scan",
-    "close-tab",
+    "help", "version", "schema", "doctor", "self-test",
+    "bridge-up", "bridge-health",
+    "chrome-show", "chrome-hide",
+    "instance-up", "instance-down", "instance-list", "instance-gc",
+    "list-tabs", "open-new-tab", "close-tab",
     "target",
-    "network",
-    "correlate",
-    "batch",
+    "live",
     "screenshot",
-    "diff",
-    "vault",
-    "daemon",
-    "react",
-    "perf",
-    "go",
-    "look",
-    "do",
-    "fetch",
-    "eval",
-    "wait",
-    "hook",
-    "capture",
+    "go", "look", "do", "fetch", "eval", "wait",
     "session",
+    "task",
     "proxy",
-    "inspect",
-    "vitals",
-    "instance-up",
-    "instance-down",
-    "instance-list",
-    "instance-gc",
 }
 
 
-from .parser import _retired_command, build_parser # noqa: E402
+from .parser import REMOVED_COMMANDS, _removed_command, _retired_command, build_parser # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     compact = "--compact" in argv or bool(os.environ.get("AGENT_BROWSER_COMPACT"))
-    cleaned = [a for a in argv if a != "--compact"]
+    cleaned = [a for a in argv if a != "--compact" and a != ""]
 
     # Find command: skip flag values (args following --jq, --max-output, --allow-domains)
     flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id"}
@@ -108,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if command in NEW_COMMANDS:
         pass # proceed to parser
+    elif command in REMOVED_COMMANDS:
+        from .parser import _removed_command
+
+        return _removed_command(cleaned)
     elif command in RETIRED_COMMANDS:
         return _retired_command(cleaned)
     else:

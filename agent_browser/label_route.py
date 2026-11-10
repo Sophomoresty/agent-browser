@@ -30,6 +30,15 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         if not str(s.get("url") or "").startswith(("chrome://", "chrome-extension://", "devtools://"))
     ]
     pool = scriptable or matching
+    # Reconcile against the extension's live tab list so closed tabs registered
+    # as sessions never get routed to. Best-effort: on tabs-command failure the
+    # un-reconciled pool is used as before.
+    live = label_tabs(label, port=port)
+    if live.get("ok") and isinstance(live.get("result"), list):
+        live_ids = {str(t.get("id")) for t in live["result"] if isinstance(t, dict)}
+        if live_ids:
+            reconciled = [s for s in pool if str(s.get("id")) in live_ids]
+            pool = reconciled or pool
     if prefer_tab is not None:
         wanted = str(prefer_tab)
         for s in pool:
@@ -103,16 +112,24 @@ def label_navigate(label: str, url: str, *, session_id: str | None = None, port:
 
 
 def label_tabs(label: str, *, port: int = LIVE_PORT) -> dict[str, Any]:
-    """List all tabs for a label via the extension's tabs API."""
+    """List all tabs for a label via the extension's tabs API.
+
+    Retries across the label's sessions so a dead first registration does not
+    break the listing.
+    """
     sessions = _get_sessions(port)
     if not sessions.get("ok"):
         return sessions
     matching = [s for s in sessions.get("sessions", []) if s.get("label") == label]
     if not matching:
         return {"ok": False, "error": f"no sessions for label '{label}'"}
-    session_id = matching[0]["id"]
     code = {"cmd": "tabs"}
-    return _send_command(port, session_id, code, timeout=5.0)
+    last: dict[str, Any] = {}
+    for s in matching:
+        last = _send_command(port, s["id"], code, timeout=5.0)
+        if last.get("ok") and last.get("result") is not None:
+            return last
+    return last
 
 
 def _get_sessions(port: int) -> dict[str, Any]:

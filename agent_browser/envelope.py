@@ -31,20 +31,22 @@ def make(
     confidence: float = 1.0,
     diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    # Lean envelope: ok/phase/summary/data always; failure and artifacts only
+    # when they carry content. decision/confidence/next/diagnostics are
+    # dropped from output (kept as accepted kwargs so callers do not break).
+    payload: dict[str, Any] = {
         "ok": bool(ok),
         "schema": "ab.envelope.v1",
         "phase": phase,
         "summary": summary[:220],
-        "decision": decision or ("continue" if ok else "recover"),
-        "confidence": confidence,
         "data": data or {},
-        "next": {"command": next_command, "reason": "next recommended action"} if next_command else None,
-        "diagnostics": diagnostics,
-        "artifacts": artifacts or [],
-        "failure": failure,
-        "generated_at": datetime.now(UTC).isoformat(),
     }
+    if failure:
+        payload["failure"] = failure
+    if artifacts:
+        payload["artifacts"] = artifacts
+    payload["generated_at"] = datetime.now(UTC).isoformat()
+    return payload
 
 
 def emit(

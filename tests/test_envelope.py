@@ -13,12 +13,11 @@ class TestMakeEnvelope:
         assert env["phase"] == "test"
         assert env["summary"] == "all good"
         assert env["schema"] == "ab.envelope.v1"
-        assert env["decision"] == "continue"
+        assert "decision" not in env  # lean envelope: dropped
 
     def test_fail_envelope(self):
         env = make(False, "download", "timeout")
         assert env["ok"] is False
-        assert env["decision"] == "recover"
 
     def test_with_data(self):
         env = make(True, "go", "loaded", data={"url": "https://x.com"})
@@ -29,9 +28,14 @@ class TestMakeEnvelope:
         env = make(True, "test", long_summary)
         assert len(env["summary"]) <= 220
 
-    def test_next_command(self):
+    def test_next_command_dropped(self):
         env = make(True, "go", "done", next_command="ab look --agent")
-        assert env["next"]["command"] == "ab look --agent"
+        assert "next" not in env  # lean envelope: dropped
+
+    def test_failure_and_artifacts_kept_when_set(self):
+        env = make(False, "go", "no tab", failure={"error_class": "x"}, artifacts=["a"])
+        assert env["failure"] == {"error_class": "x"}
+        assert env["artifacts"] == ["a"]
 
 
 class TestEmit:

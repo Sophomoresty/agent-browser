@@ -49,8 +49,7 @@ def test_event_requests_and_diff_detect_dynamic_signature():
                     "headers": {"X-A": "1"},
                 },
             },
-        },
-    ]
+        }]
     rows = net._event_requests(events)
     assert len(rows) == 2
     assert rows[0]["signed"] is True

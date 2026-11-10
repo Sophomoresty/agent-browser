@@ -116,7 +116,7 @@ def build_filter_script(
 """
 
 
-PLACEHOLDER_FILTER_APPLY = True  # marker for append
+PLACEHOLDER_FILTER_APPLY = True # marker for append
 
 
 def apply_filter_to_snapshot(snapshot: dict[str, Any], *, mode: str, limit: int = 30) -> dict[str, Any]:

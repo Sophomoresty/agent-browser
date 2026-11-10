@@ -21,7 +21,7 @@ def _do_args(batch=None, ref=None, action="click", value=None, agent=True):
 @pytest.fixture
 def _stub_do(monkeypatch):
     monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade_do, "read_refs", lambda: {"targetId": "T1", "refs": [{"i": 0}, {"i": 1}]})
+    monkeypatch.setattr(facade_do, "read_refs", lambda **k: {"targetId": "T1", "refs": [{"i": 0}, {"i": 1}]})
     monkeypatch.setattr(facade_do, "append_event", lambda *a, **k: None)
 
 
@@ -37,7 +37,7 @@ def test_do_batch_stops_on_failure(_stub_do, monkeypatch, capsys):
     monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: {"ok": False, "error": "boom"})
     facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"click"}]'))
     out = capsys.readouterr().out
-    assert "0/2 ok" in out  # second step not attempted after first fails
+    assert "0/2 ok" in out # second step not attempted after first fails
 
 
 def test_do_batch_continue_on_error(_stub_do, monkeypatch, capsys):
@@ -46,7 +46,7 @@ def test_do_batch_continue_on_error(_stub_do, monkeypatch, capsys):
     facade_do.cmd_do(
         _do_args(batch='[{"ref":"@e1","action":"click","continueOnError":true},{"ref":"@e2","action":"click"}]')
     )
-    assert len(seen) == 2  # both attempted despite first failing
+    assert len(seen) == 2 # both attempted despite first failing
 
 
 def test_do_batch_invalid_json(_stub_do, capsys):

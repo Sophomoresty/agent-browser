@@ -9,17 +9,16 @@ AGENT_MODE = bool(os.environ.get("AGENT_BROWSER_AGENT_MODE") or os.environ.get("
 
 
 def is_agent_mode(args: object = None) -> bool:
-    """Free-text agent output is opt-in via --agent or AB_AGENT=1.
-
-    The default JSON envelope is already agent-friendly (structured, parseable,
-    carries recovery hints). The free-text path here is a denser legacy format
-    some skills still pin to. Until the two output systems are unified we keep
-    this opt-in so agents/tests get predictable JSON by default."""
+    """Free-text output is opt-in via --agent or AB_AGENT=1. Default is JSON."""
     if args is not None and getattr(args, "human", False):
         return False
     if args is not None and getattr(args, "agent", False):
         return True
     return AGENT_MODE
+
+
+def is_human_mode(args: object = None) -> bool:
+    return is_agent_mode(args)
 
 
 def format_refs(refs: list[dict[str, Any]], *, url: str = "", title: str = "") -> str:

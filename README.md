@@ -2,82 +2,61 @@
 
 Agent-facing managed Chrome CLI. 默认输出 `ab.envelope.v1` JSON, 人类说明不是主入口.
 
+这台 Darwin 上的 PATH 入口是 `agent-browser-cli` (uv tool editable → 本仓库). 不要跑 `make install-local`, 它会覆盖这个入口.
+
 ## 固定入口
 
 ```bash
-agent-browser-cli bridge-up --compact
-agent-browser-cli bridge-health --compact
-agent-browser-cli schema --compact
+agent-browser-cli bridge-up
+agent-browser-cli bridge-health
+agent-browser-cli schema
 ```
 
-## 浏览器隔离与路径契约
+## Darwin 契约
 
-- 用户 Chrome 不被直接控制.
-- Managed Chrome profile 默认在 Windows LocalAppData 下的 `CodexChrome`.
-- 扩展源在 `$HOME/.local/share/agent-browser-cli/managed-extension`, 运行前同步到 Windows 可加载目录.
-- Chrome 启动参数里的 `--user-data-dir` 与 `--load-extension` 必须是 Windows 路径, 由 `agent-browser-cli extension-path --compact` 和 `bridge-health` 验证.
-- cookie 通过显式 `cookie-sync` 从用户 Chrome 或 live extension 同步到 managed Chrome.
+- 浏览器是 `~/Applications/AB Test Chrome.app` (`com.agentbrowser.testchrome`), 不是系统 Google Chrome.
+- 默认后台, 不抢焦点. 用户要看才 `chrome-show`; 看完 `chrome-hide`. 无 `--label` 的 show/hide 只动 managed 进程 pid, 不把 instance 窗一起拉出来.
+- 默认代理 `http://127.0.0.1:7890`. 禁止 `18701`.
+- facade 默认走 shim **19222**, Chrome CDP **19221**. `--label managed` 直连 19221.
+- `--label <instance>` 走该实例 CDP; 未运行则硬失败, 不掉进 live-bridge / 主 Chrome.
+- `--label son|union` 才是用户主 Chrome live-bridge, 仅用户点名.
+- `cookie-setup` 默认 `cookie_setup_main_chrome_disabled`. Darwin `cookie-sync` sqlite 不可用, 需要 live-bridge 才同步.
+- Chrome 142+ 忽略 `--load-extension`. 用 `--enable-unsafe-extension-debugging` + CDP `Extensions.loadUnpacked`. 全失败会杀该口 Chrome; 杀不掉则记 unhealthy, 下次不得把裸 Chrome 当成 `existing`.
+- 多实例: `instance-up --name us --proxy http://127.0.0.1:7890`, 然后 `go <url> --label us`.
+
+## 浏览器隔离与路径
+
+- 用户主 Chrome (son/union/Default) 不被默认控制, 也不装 AB 扩展.
+- Darwin managed profile: `~/Library/Application Support/agent-browser-cli/CodexChrome`.
+- Darwin 实例 profile: `~/Library/Application Support/agent-browser-cli/instances/<name>`.
+- 扩展同步到 `~/.local/share/agent-browser-cli/managed-extension` (只 patch dest, 不改源树).
+- Windows 路径契约只适用于非 Darwin 分支.
 
 ## Agent 主路径
 
 ```bash
-# 启动与诊断
-agent-browser-cli bridge-up --compact
-agent-browser-cli bridge-health --compact
-agent-browser-cli audit --compact
-agent-browser-cli usage-audit --session <session.jsonl|dir> --strict --compact
-
-# tab hygiene, 只清理 agent-owned / transient tabs
-agent-browser-cli browser-hygiene --phase pre --execute --compact
-agent-browser-cli browser-hygiene --phase post --execute --compact
-
-# target lease, 给 jsh/agent 工具分配同一 managed Chrome tab
-agent-browser-cli target resolve --target https://example.com --open-policy reuse-or-new --owner jsh --purpose cdp --compact
-agent-browser-cli target release --lease-id <lease-id> --close --compact
-
-# cookie 同步
-agent-browser-cli cookie-sync --domain example.com --dry-run --compact
-agent-browser-cli cookie-sync --domain example.com --execute --compact
-
-# 页面观察和轻动作 (facade)
-agent-browser-cli go https://example.com --agent
-agent-browser-cli look --agent
-agent-browser-cli do @e1 get --agent
-agent-browser-cli do @e1 click --agent
-agent-browser-cli do @e1 fill --value value --agent
-agent-browser-cli do @e2 select --value "large" --agent
-agent-browser-cli do @e3 check --agent
-agent-browser-cli do @e4 hover --agent
-agent-browser-cli do @e5 upload --value /path/to/file --agent
-agent-browser-cli do @e6 click --wait "#result" --agent
-agent-browser-cli do "#inner" fill --frame "iframe#app" --value x --agent
-
-# 下载与 fetch
-agent-browser-cli task download <url> --out-dir <dir> --filename <name> --compact
-agent-browser-cli fetch <url> --agent
-agent-browser-cli eval '<js>' --agent
-
-# 原始 CDP
-agent-browser-cli browser-cdp-command Browser.getVersion --compact
-
-# 会话用法审计, P3+ 发现会在 strict 下失败
-agent-browser-cli usage-audit --session <session.jsonl|dir> --strict --compact
+agent-browser-cli bridge-up
+agent-browser-cli bridge-health
+agent-browser-cli go https://example.com
+agent-browser-cli look
+agent-browser-cli do @e1 click
+agent-browser-cli eval 'location.href'
+agent-browser-cli instance-up --name us --proxy 'http://127.0.0.1:7890'
+agent-browser-cli go https://example.com --label us
+agent-browser-cli chrome-show --label us
+agent-browser-cli chrome-hide --label us
+agent-browser-cli instance-list
+agent-browser-cli instance-down --name us
 ```
+
+用户主 Chrome 登录页仅在用户点名时: `look --label son`. Darwin 不要跑 `cookie-setup`.
 
 ## 成功标准
 
 - `bridge-health.ok=true`.
-- `managedExtension.ok=true` 且 `managedExtension.windows_path` 为 Windows 路径.
-- `extension_target_count>=1`.
-- cookie sync 执行后目标 domain 在 managed Chrome 中可复用.
-- 下载以文件落盘和大小稳定为准.
-- 结构化页面数据优先 `task extract`, 不用连续 `look/fetch` 替代.
-- API/JS/replay/token trace 最多用 `fetch` 建 baseline, 后续切 `jsh`.
-- `usage-audit --strict` 中 P3+ finding 必须修复后才能收口.
-- `tabs-cleanup --dry-run` 只读; `--execute` 才能关闭 tab 或写 lease/ownership state.
-- `target release` 未命中 lease/owned target 时必须 `ok=false`, 不允许误报释放成功.
-
-
-## Runtime policy
-
-AB 默认只执行 native managed-Chrome 能力. `network start/list/inspect/diff/body/command` 与 `correlate` 是当前 native reverse-runtime 入口; 旧 `fetch/snapshot/start` 等入口只返回 `legacy_command_removed` JSON 和 replacement; 深度 runtime hook/replay/token trace 能力切到 `jsh`.
+- Darwin 进程二进制是 `AB Test Chrome.app`, 不是 `/Applications/Google Chrome.app`.
+- `--label us` 的 go/look 打到实例 port (>=19231), 默认 go 打 managed 19222/19221.
+- 实例未运行时 `go --label us` 为 `instance_not_running` 或 `unknown_label`, 主 Chrome 无新导航.
+- `cookie-setup ` 在 Darwin 上 `cookie_setup_main_chrome_disabled`.
+- `Extensions.loadUnpacked` 全失败时启动 `ok=false`; leftover Chrome 不得在后续 `ensure_bridge` 里变成 `existing`.
+- `target release` 未命中 lease 时必须 `ok=false`.

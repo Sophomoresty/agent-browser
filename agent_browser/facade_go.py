@@ -8,10 +8,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_agent_mode
+from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_human_mode
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import page_snapshot, wait_ready
-from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.facade_common import _execute_wait
 from agent_browser.facade_do import _execute_do_dispatch
@@ -33,7 +32,22 @@ def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
 
 def cmd_go(args: argparse.Namespace) -> int:
     url = getattr(args, "url", "")
-    port = getattr(args, "port", None) or FACADE_PORT
+    from agent_browser.facade_common import emit_route_failure, resolve_command_port
+
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("go", route, args)
+    port, label = route["port"], route.get("live_label")
+
+    if label:
+        from agent_browser.label_route import label_navigate
+        result = label_navigate(label, url, prefer_tab=getattr(args, "tab", None))
+        if is_human_mode(args):
+            if not result.get("ok"):
+                return emit_agent_error(result.get("error", "label navigate failed"))
+            return emit_agent(f"navigated to {url}")
+        return emit(make(result.get("ok", False), "go", "page loaded" if result.get("ok") else "failed", data=result), compact=True)
+
     allowed_hosts = {
         host
         for host in (
@@ -45,7 +59,7 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     tab_result = ensure_tab(port, url=url, new_tab=bool(getattr(args, "new_tab", False)))
     if not tab_result["ok"]:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error(tab_result.get("error", "failed to open page"))
         return emit(make(False, "go", "failed to open page", data=tab_result), compact=True)
 
@@ -55,7 +69,7 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     snap = _snapshot_refs(port, tab["id"])
     refs = snap.get("refs", [])
-    write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
+    write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
 
     # Golden path: --do and --wait
     do_action = getattr(args, "do", None)
@@ -63,7 +77,7 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     if not navigation.get("ok"):
         summary = _go_failure_summary(ready, navigation, None)
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error(summary)
         return emit(
             make(
@@ -93,13 +107,13 @@ def cmd_go(args: argparse.Namespace) -> int:
         # was swallowed in envelope mode (the function fell through to a
         # blanket make(True, "go", ...) below), making the user/agent think
         # the click landed when it actually did not.
-        if not do_result.get("ok") and is_agent_mode(args):
+        if not do_result.get("ok") and is_human_mode(args):
             return emit_agent_error(do_result.get("error", "action failed"))
         if wait_cond:
             _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
         snap = _snapshot_refs(port, tab["id"]) or snap
         refs = snap.get("refs", [])
-        write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()})
+        write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
     elif wait_cond:
         _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
         snap = _snapshot_refs(port, tab["id"]) or snap
@@ -108,7 +122,7 @@ def cmd_go(args: argparse.Namespace) -> int:
     nav_ok = bool(ready.get("ok")) and bool(navigation.get("ok"))
     overall_ok = nav_ok and (True if do_result is None else bool(do_result.get("ok")))
     summary = "page loaded" if overall_ok else _go_failure_summary(ready, navigation, do_result)
-    if is_agent_mode(args):
+    if is_human_mode(args):
         if overall_ok:
             return emit_agent(format_refs(refs, url=snap.get("url", url), title=snap.get("title", "")))
         return emit_agent_error(summary)

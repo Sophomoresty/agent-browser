@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import unquote_to_bytes
 
 from . import bridge, cdp
-from .config import ARTIFACT_DIR, BRIDGE_PORT, WINDOWS_HOME
+from .config import ARTIFACT_DIR, BRIDGE_PORT, IS_DARWIN, WINDOWS_HOME
 
 
 def wait_stable(path: Path, timeout: float = 60.0) -> bool:
@@ -75,6 +75,14 @@ def _wsl_to_windows_path(path: Path | str) -> str | None:
 
 
 def _prepare_download_paths(output: Path) -> dict[str, Any]:
+    if IS_DARWIN:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        return {
+            "download_dir": output.parent,
+            "download_dir_win": str(output.parent),
+            "expected": output,
+            "copy_back": False,
+        }
     output_parent_win = _wsl_to_windows_path(output.parent)
     if output_parent_win:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -180,7 +188,7 @@ def browser_download(
             "ok": False,
             "error": "bridge_not_ready",
             "expected_path": str(output),
-            "recovery": "agent-browser-cli bridge-up --compact",
+            "recovery": "agent-browser-cli bridge-up ",
         }
     paths = _prepare_download_paths(output)
     expected = Path(paths["expected"])

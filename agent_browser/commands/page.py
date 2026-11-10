@@ -88,7 +88,7 @@ def _sticky_or_first(tabs: list[dict[str, Any]], *, port: int = BRIDGE_PORT) -> 
     try:
         from agent_browser.state import read_refs
 
-        sticky_id = read_refs().get("targetId")
+        sticky_id = read_refs(port=port).get("targetId")
     except Exception:
         sticky_id = None
     if sticky_id:
@@ -304,7 +304,8 @@ def page_snapshot(
                     "url": value.get("url"),
                     "refs": value.get("refs", []),
                     "generated_at": time.time(),
-                }
+                },
+                port=port,
             )
     seq = append_event("observe", {"targetId": target_id, "url": value.get("url"), "mode": mode})
     return {"ok": True, "snapshot": value, "artifacts": artifacts, "seq": seq}
@@ -394,7 +395,7 @@ def spa_degrade_hint(snapshot: dict[str, Any]) -> dict[str, Any] | None:
             "degraded": True,
             "data_source": "api",
             "endpoint": endpoints[0],
-            "next_command": "agent-browser-cli fetch " + quote(str(endpoints[0]), safe=":/?&=%") + " --compact",
+            "next_command": "agent-browser-cli fetch " + quote(str(endpoints[0]), safe=":/?&=%") + " ",
         }
     return None
 
@@ -437,7 +438,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "tab_no_match",
                     "symptoms": [selected.get("error", "")],
-                    "recovery": {"command": "agent-browser-cli go <url> --compact"},
+                    "recovery": {"command": "agent-browser-cli go <url> "},
                 },
             ),
             compact=args.compact,
@@ -484,7 +485,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         "raw": None if ok else snapshot,
     }
     next_command = (degrade or {}).get("next_command") or (
-        "agent-browser-cli scan-page --mode refs --compact" if ok and getattr(args, "mode", "all") != "refs" else None
+        "agent-browser-cli scan-page --mode refs " if ok and getattr(args, "mode", "all") != "refs" else None
     )
     return emit(
         make(
@@ -499,7 +500,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
             else {
                 "error_class": "scan_failed",
                 "symptoms": [snapshot.get("error", "")],
-                "recovery": {"command": "agent-browser-cli bridge-up --compact"},
+                "recovery": {"command": "agent-browser-cli bridge-up "},
             },
         ),
         compact=args.compact,

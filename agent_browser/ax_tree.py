@@ -30,8 +30,7 @@ INTERACTIVE_ROLES = frozenset(
         "option",
         "menuitemcheckbox",
         "menuitemradio",
-        "treeitem",
-    ]
+        "treeitem"]
 )
 
 CONTENT_ROLES = frozenset(
@@ -46,8 +45,7 @@ CONTENT_ROLES = frozenset(
         "code",
         "navigation",
         "banner",
-        "main",
-    ]
+        "main"]
 )
 
 SKIP_ROLES = frozenset(
@@ -58,8 +56,7 @@ SKIP_ROLES = frozenset(
         "group",
         "LineBreak",
         "InlineTextBox",
-        "StaticText",
-    ]
+        "StaticText"]
 )
 
 
@@ -127,7 +124,7 @@ def get_ax_snapshot(
             ref_counter += 1
 
         props = _format_properties(node)
-        line = f"{ref_label} [{role}]" if ref_label else f"  [{role}]"
+        line = f"{ref_label} [{role}]" if ref_label else f" [{role}]"
         if name:
             line += f' "{name[:60]}"'
         if props:

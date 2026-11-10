@@ -8,6 +8,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from .node_runtime import node_env
+
 _ACCEL_BYPASS_METHOD_PREFIXES = (
     "Input.",
 )
@@ -157,7 +159,13 @@ ws.on('message', (data) => {{ const parsed = JSON.parse(data); if (parsed.id ===
 ws.on('error', (e) => {{ console.log(JSON.stringify({{error:String(e)}})); process.exit(1); }});
 setTimeout(() => {{ if (!done) {{ console.log(JSON.stringify({{error:'timeout'}})); process.exit(1); }} }}, {int(timeout * 1000)});
 """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=timeout + 5)
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 5,
+        env=node_env(),
+    )
     if proc.returncode != 0:
         return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip(), "returncode": proc.returncode}
     try:

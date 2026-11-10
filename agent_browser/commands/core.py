@@ -128,8 +128,7 @@ __all__ = [
     "cmd_task",
     "cmd_usage_audit",
     "cmd_version",
-    "_resolve_target_id",
-]
+    "_resolve_target_id"]
 
 
 def _resolve_target_id(args) -> str:

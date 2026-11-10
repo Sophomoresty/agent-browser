@@ -65,10 +65,14 @@ NEW_COMMANDS = {
     "proxy",
     "inspect",
     "vitals",
+    "instance-up",
+    "instance-down",
+    "instance-list",
+    "instance-gc",
 }
 
 
-from .parser import _retired_command, build_parser  # noqa: E402
+from .parser import _retired_command, build_parser # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,21 +103,19 @@ def main(argv: list[str] | None = None) -> int:
             "args",
             "missing command",
             error_class="missing_command",
-            recovery=f"{TOOL_NAME} schema --compact",
-            compact=compact,
+            recovery=f"{TOOL_NAME} schema",
             exit_code=2,
         )
     if command in NEW_COMMANDS:
-        pass  # proceed to parser
+        pass # proceed to parser
     elif command in RETIRED_COMMANDS:
-        return _retired_command(cleaned, compact=compact)
+        return _retired_command(cleaned)
     else:
         return fail(
             "args",
             f"unknown command: {command}",
             error_class="unknown_command",
-            recovery=f"{TOOL_NAME} schema --compact",
-            compact=compact,
+            recovery=f"{TOOL_NAME} schema",
             exit_code=2,
         )
     parser = build_parser()

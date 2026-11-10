@@ -16,8 +16,7 @@ _REMOVE_TAGS = frozenset(
         "link",
         "meta",
         "head",
-        "comment",
-    ]
+        "comment"]
 )
 
 _SEMANTIC_TAGS = frozenset(
@@ -54,8 +53,7 @@ _SEMANTIC_TAGS = frozenset(
         "figcaption",
         "blockquote",
         "code",
-        "pre",
-    ]
+        "pre"]
 )
 
 _KEEP_ATTRS = frozenset(
@@ -73,8 +71,7 @@ _KEEP_ATTRS = frozenset(
         "method",
         "title",
         "data-e2e",
-        "data-testid",
-    ]
+        "data-testid"]
 )
 
 

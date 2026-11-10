@@ -132,8 +132,7 @@ def test_wait_for_ref_false_on_timeout(monkeypatch):
 def _refs():
     return [
         {"ref": "@e1", "tag": "select", "cssSelector": "#size"},
-        {"ref": "@e2", "tag": "input", "cssSelector": "#file"},
-    ]
+        {"ref": "@e2", "tag": "input", "cssSelector": "#file"}]
 
 
 def test_dispatch_routes_select(monkeypatch):
@@ -148,6 +147,52 @@ def test_dispatch_routes_select(monkeypatch):
     monkeypatch.setattr(da, "do_select", _sel)
     r = facade_do._dispatch_action(1, "T1", _refs()[0], "select", "Large", _refs())
     assert r["ok"] is True and called["select"] == ("#size", "Large")
+
+
+def test_oopif_frame_uses_iframe_cdp_target(monkeypatch):
+    evals = []
+
+    def fake_eval(port, tid, expr, timeout=10):
+        evals.append((tid, expr[:80]))
+        if "document.querySelector" in expr and "src" in expr:
+            return {
+                "ok": True,
+                "response": {
+                    "result": {
+                        "result": {
+                            "value": {
+                                "src": "https://js.stripe.com/v3/pay.html",
+                                "title": "安全支付输入框",
+                                "name": "__privateStripeFrame1",
+                            }
+                        }
+                    }
+                },
+            }
+        return {
+            "ok": True,
+            "response": {"result": {"result": {"value": {"ok": True, "action": "fill", "tag": "input"}}}},
+        }
+
+    monkeypatch.setattr(do_actions.cdp, "eval_tab", fake_eval)
+    monkeypatch.setattr(
+        do_actions.cdp,
+        "tabs",
+        lambda port: [
+            {"id": "PARENT", "type": "page", "url": "https://grok.com/plans"},
+            {
+                "id": "IFRAME",
+                "type": "iframe",
+                "url": "https://js.stripe.com/v3/pay.html#hash",
+                "webSocketDebuggerUrl": "ws://127.0.0.1/iframe",
+            },
+        ],
+    )
+    r = do_actions.do_in_frame(1, "PARENT", 'iframe[title="安全支付输入框"]', "input#card", "fill", "4242")
+    assert r.get("ok") is True
+    assert r.get("via") == "oopif"
+    assert r.get("frameTargetId") == "IFRAME"
+    assert any(tid == "IFRAME" for tid, _ in evals)
 
 
 def test_dispatch_routes_frame(monkeypatch):
@@ -193,7 +238,7 @@ def test_dispatch_routes_hover_and_check(monkeypatch):
     assert ("hover", "#size") in seen and ("check", "#file") in seen
 
 
-def test_real_click_brings_tab_to_front_before_mouse_events(monkeypatch):
+def test_real_click_skips_bring_to_front_when_hidden(monkeypatch):
     calls = []
 
     monkeypatch.setattr(
@@ -204,6 +249,34 @@ def test_real_click_brings_tab_to_front_before_mouse_events(monkeypatch):
             "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "button", "url": "https://x.example/"}}}},
         },
     )
+    monkeypatch.setattr("agent_browser.bridge.chrome_is_user_visible", lambda: False)
+
+    def fake_tab_cdp(port, tid, method, params, timeout=8.0):
+        calls.append((method, params))
+        return {"ok": True, "response": {"result": {}}}
+
+    monkeypatch.setattr(facade_do.cdp, "tab_cdp_call", fake_tab_cdp)
+    out = facade_do._real_click(1, "T1", "#btn", 0)
+    assert out["ok"] is True
+    assert "Page.bringToFront" not in [method for method, _ in calls]
+    assert [method for method, _ in calls[:3]] == [
+        "Input.dispatchMouseEvent",
+        "Input.dispatchMouseEvent",
+        "Input.dispatchMouseEvent"]
+
+
+def test_real_click_brings_tab_to_front_when_user_visible(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        facade_do.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": True,
+            "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "button", "url": "https://x.example/"}}}},
+        },
+    )
+    monkeypatch.setattr("agent_browser.bridge.chrome_is_user_visible", lambda: True)
 
     def fake_tab_cdp(port, tid, method, params, timeout=8.0):
         calls.append((method, params))
@@ -216,8 +289,7 @@ def test_real_click_brings_tab_to_front_before_mouse_events(monkeypatch):
         "Page.bringToFront",
         "Input.dispatchMouseEvent",
         "Input.dispatchMouseEvent",
-        "Input.dispatchMouseEvent",
-    ]
+        "Input.dispatchMouseEvent"]
 
 
 def test_normalize_ref_action_accepts_third_positional_value():
@@ -229,7 +301,7 @@ def test_cmd_do_accepts_positional_value(monkeypatch):
     seen = {}
 
     monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade_do, "read_refs", lambda: {"targetId": "T1", "refs": [{"ref": "@e1", "cssSelector": "#x"}]})
+    monkeypatch.setattr(facade_do, "read_refs", lambda **k: {"targetId": "T1", "refs": [{"ref": "@e1", "cssSelector": "#x"}]})
     monkeypatch.setattr(facade_do, "_dispatch_action", lambda *a, **k: (seen.setdefault("called", True), {"ok": True})[1])
     monkeypatch.setattr("agent_browser.monitor.start_monitor", lambda *a, **k: False)
     monkeypatch.setattr(facade_do, "page_snapshot", lambda *a, **k: {"snapshot": {"url": "u", "refs": [], "textLength": 0}})
@@ -245,5 +317,5 @@ def test_wait_selector_resolves_ref_css():
 
 
 def test_wait_selector_ref_without_css_keeps_token():
-    refs = [{"ref": "@e1", "tag": "a"}]  # no cssSelector
+    refs = [{"ref": "@e1", "tag": "a"}] # no cssSelector
     assert facade_do._wait_selector("@e1", refs) == "@e1"

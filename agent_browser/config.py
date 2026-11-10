@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+
+IS_DARWIN = sys.platform == "darwin"
 
 from agent_browser.identity import (
     SESSION_ID_RE as SESSION_ID_RE,
@@ -27,8 +30,7 @@ def _infer_windows_home() -> Path:
         os.environ.get("AGENT_BROWSER_WINDOWS_USER"),
         os.environ.get("USERNAME"),
         os.environ.get("USER"),
-        HOME.name,
-    ]
+        HOME.name]
     if users_root.is_dir():
         entries = [p for p in users_root.iterdir() if p.is_dir()]
         for name in preferred:
@@ -68,12 +70,14 @@ CHROME_PORT = int(os.environ.get("AGENT_BROWSER_CHROME_PORT", "19221"))
 FACADE_PORT = CHROME_PORT if os.environ.get("AGENT_BROWSER_CHROME_PORT") else BRIDGE_PORT
 WINDOWS_HOME = _infer_windows_home()
 WINDOWS_USER = WINDOWS_HOME.name
-CHROME_BINARY_ROOT = Path(
-    os.environ.get(
-        "AGENT_BROWSER_CHROME_BINARY_ROOT", str(WINDOWS_HOME / "AppData/Local/agent-browser-cli/chrome-for-testing")
-    )
-)
-CHROME_PROFILE = Path(os.environ.get("AGENT_BROWSER_CHROME_PROFILE", str(WINDOWS_HOME / "AppData/Local/CodexChrome")))
+if IS_DARWIN:
+    _default_chrome_root = HOME / "Library/Application Support/agent-browser-cli/chrome-for-testing"
+    _default_chrome_profile = HOME / "Library/Application Support/agent-browser-cli/CodexChrome"
+else:
+    _default_chrome_root = WINDOWS_HOME / "AppData/Local/agent-browser-cli/chrome-for-testing"
+    _default_chrome_profile = WINDOWS_HOME / "AppData/Local/CodexChrome"
+CHROME_BINARY_ROOT = Path(os.environ.get("AGENT_BROWSER_CHROME_BINARY_ROOT", str(_default_chrome_root)))
+CHROME_PROFILE = Path(os.environ.get("AGENT_BROWSER_CHROME_PROFILE", str(_default_chrome_profile)))
 PACKAGE_EXTENSION_DIR = Path(__file__).resolve().parent / "extension"
 EXTENSION_DIR = Path(os.environ.get("AGENT_BROWSER_EXTENSION_DIR", str(PACKAGE_EXTENSION_DIR)))
 BRIDGE_STATE_FILE = STATE_DIR / "bridge-state.json"
@@ -100,9 +104,12 @@ REVERSE_CONTEXT_DIR = Path(
 )
 LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))
 USER_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_USER_CHROME_PROFILE", "Default")
-USER_CHROME_COOKIES = Path(
-    os.environ.get(
-        "AGENT_BROWSER_USER_CHROME_COOKIES",
-        str(WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data" / USER_CHROME_PROFILE / "Network/Cookies"),
+if IS_DARWIN:
+    _default_user_cookies = (
+        HOME / "Library/Application Support/Google/Chrome" / USER_CHROME_PROFILE / "Cookies"
     )
-)
+else:
+    _default_user_cookies = (
+        WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data" / USER_CHROME_PROFILE / "Network/Cookies"
+    )
+USER_CHROME_COOKIES = Path(os.environ.get("AGENT_BROWSER_USER_CHROME_COOKIES", str(_default_user_cookies)))

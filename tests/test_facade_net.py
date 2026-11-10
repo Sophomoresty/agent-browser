@@ -76,7 +76,7 @@ def test_hook_backend_failure_is_error_not_fake_success(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert code != 0
     assert "failed" in out and "bridge_disconnected" in out
-    assert "hook activated" not in out  # never the old fake-success string
+    assert "hook activated" not in out # never the old fake-success string
 
 
 def test_hook_empty_capture_gives_hint_not_error(monkeypatch, capsys):

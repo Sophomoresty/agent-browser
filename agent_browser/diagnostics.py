@@ -9,9 +9,9 @@ def diagnose_network(result: dict[str, Any], context: dict[str, Any] | None = No
     next_action = str(ctx_diag.get("next_action") or "")
     if not result.get("ok"):
         blockers.insert(0, str(result.get("error") or "network_command_failed"))
-        next_action = "agent-browser-cli bridge-up --compact"
+        next_action = "agent-browser-cli bridge-up "
     elif not next_action:
-        next_action = "agent-browser-cli network list --compact"
+        next_action = "agent-browser-cli network list "
     return {
         "next_action": next_action,
         "blockers": blockers,
@@ -23,7 +23,7 @@ def diagnose_network(result: dict[str, Any], context: dict[str, Any] | None = No
 def diagnose_correlation(context: dict[str, Any]) -> dict[str, Any]:
     diag = context.get("diagnostics") if isinstance(context.get("diagnostics"), dict) else {}
     return {
-        "next_action": diag.get("next_action") or "jsh cdp replay build <capture-dir> --compact",
+        "next_action": diag.get("next_action") or "jsh cdp replay build <capture-dir> ",
         "blockers": list(diag.get("blockers") or []),
         "phase": diag.get("phase") or context.get("phase") or "hooked",
         "signals": diag.get("signals") or {},

@@ -4,14 +4,16 @@ import argparse
 import json
 
 from agent_browser import bridge, cdp, cdp_session, live
-from agent_browser.config import CHROME_PORT
+from agent_browser.config import CHROME_PORT, IS_DARWIN
 from agent_browser.envelope import emit, fail, make
 from agent_browser.target_lifecycle import owned_view
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
     stealth_requested = bool(getattr(args, "stealth", False))
-    visible = not bool(getattr(args, "hidden", False))
+    visible = False if IS_DARWIN else not bool(getattr(args, "hidden", False))
+    if bool(getattr(args, "hidden", False)):
+        visible = False
     if bool(getattr(args, "visible", False)):
         visible = True
     state = bridge.ensure_bridge(
@@ -45,9 +47,9 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     if isinstance(state.get("stealth"), dict):
         state["stealth"]["active"] = bool(stealth_requested and stealth_ready)
     recovery = (
-        "agent-browser-cli bridge-up --force-restart --stealth --compact"
+        "agent-browser-cli bridge-up --force-restart --stealth "
         if stealth_requested
-        else "agent-browser-cli bridge-up --force-restart --compact"
+        else "agent-browser-cli bridge-up --force-restart "
     )
     missing = (
         launch.get("missingStealthFlags")
@@ -71,7 +73,7 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
             "bridge-up",
             "managed Chrome bridge ready" if ok else "bridge not ready",
             data=state,
-            next_command="agent-browser-cli bridge-health --compact" if ok else recovery,
+            next_command="agent-browser-cli bridge-health " if ok else recovery,
             failure=failure,
         ),
         compact=args.compact,
@@ -135,9 +137,9 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         "cdpSessionTargetPortOk": session_port_ok,
     }
     recovery = (
-        "agent-browser-cli bridge-up --force-restart --compact"
+        "agent-browser-cli bridge-up --force-restart "
         if (session_state.get("ok") and not session_port_ok) or (launch.get("ok") and not agent_ready)
-        else "agent-browser-cli bridge-up --compact"
+        else "agent-browser-cli bridge-up "
     )
     if session_state.get("ok") and not session_port_ok:
         error_class = "cdp_session_target_port_mismatch"
@@ -160,25 +162,70 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
 
 
 def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
-    info = cdp.version(args.port)
+    from agent_browser.config import BRIDGE_PORT
+
+    port = int(getattr(args, "port", CHROME_PORT) or CHROME_PORT)
+    # Facade shim 19222 has no Page/DOM/Target domains. Prefer Chrome 19221
+    # unless the caller named a non-bridge port (instance CDP).
+    if port == BRIDGE_PORT:
+        port = CHROME_PORT
+    info = cdp.version(port)
     if not info or not info.get("webSocketDebuggerUrl"):
         return fail(
             "browser-cdp-command",
             "bridge_not_ready",
             error_class="bridge_not_ready",
-            recovery="agent-browser-cli bridge-up --compact",
+            recovery="agent-browser-cli bridge-up ",
             compact=args.compact,
         )
-    params = json.loads(args.params_json or "{}")
+    raw = args.params_json or "{}"
+    params = None
+    try:
+        params = json.loads(raw)
+    except json.JSONDecodeError:
+        from pathlib import Path
+
+        candidate = Path(raw)
+        if candidate.is_file():
+            try:
+                params = json.loads(candidate.read_text())
+            except json.JSONDecodeError:
+                params = None
+    if not isinstance(params, dict):
+        return fail(
+            "browser-cdp-command",
+            "params_json_invalid",
+            error_class="invalid_args",
+            recovery='--params-json \'{"name":"sso"}\' or a JSON file path',
+            compact=args.compact,
+        )
     result = cdp.node_cdp_call(info["webSocketDebuggerUrl"], args.method, params, timeout=args.timeout)
+    if isinstance(result, dict):
+        result = {**result, "cdpPort": port}
     return emit(make(bool(result.get("ok")), "browser-cdp-command", args.method, data=result), compact=args.compact)
 
 
 def cmd_chrome_visibility(args: argparse.Namespace) -> int:
     visible = getattr(args, "command", "chrome-hide") == "chrome-show"
-    result = bridge.set_chrome_visible(CHROME_PORT, visible=visible)
+    label = getattr(args, "label", None)
+    port = CHROME_PORT
+    if label:
+        from agent_browser.instances import running_port_for_label
+
+        inst_port = running_port_for_label(label)
+        if inst_port:
+            port = inst_port
+        elif label not in (None, "managed"):
+            return fail(
+                getattr(args, "command", "chrome-visibility"),
+                f"no running instance for label '{label}'",
+                error_class="instance_not_running",
+                recovery="agent-browser-cli instance-list ",
+                compact=args.compact,
+            )
+    result = bridge.set_chrome_visible(port, visible=visible)
     ok = bool(result.get("ok"))
-    if ok:
+    if ok and port == CHROME_PORT:
         from ..state import read_bridge_state, write_bridge_state
         state = read_bridge_state()
         state["user_visible"] = visible
@@ -195,7 +242,7 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
             else {
                 "error_class": "chrome_window_not_found",
                 "symptoms": [str(result.get("error") or "managed Chrome window not found")],
-                "recovery": {"command": "agent-browser-cli bridge-up --compact"},
+                "recovery": {"command": "agent-browser-cli bridge-up "},
             },
         ),
         compact=args.compact,

@@ -7,9 +7,8 @@ import json
 from typing import Any
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, is_agent_mode
+from agent_browser.agent_output import emit_agent, emit_agent_error, is_human_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 
 
@@ -21,17 +20,37 @@ def cmd_eval(args: argparse.Namespace) -> int:
     eval that `do get` (element-only) and `browser-cdp-command Runtime.evaluate`
     (browser target, no page context) cannot do.
     """
-    port = getattr(args, "port", None) or FACADE_PORT
+    from agent_browser.facade_common import emit_route_failure, resolve_command_port
+
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("eval", route, args)
+    port, label = route["port"], route.get("live_label")
     expression = getattr(args, "expression", "") or ""
     timeout = float(getattr(args, "timeout", 20.0) or 20.0)
+
     if not expression.strip():
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("empty expression. Use: ab eval '<js>'")
         return emit(make(False, "eval", "empty expression", data={}), compact=True)
 
+    if label:
+        from agent_browser.label_route import label_eval
+        prefer_tab = getattr(args, "tab", None)
+        result = label_eval(label, expression, timeout=timeout, prefer_tab=prefer_tab)
+        if is_human_mode(args):
+            if not result.get("ok"):
+                return emit_agent_error(result.get("error", "label eval failed"))
+            value = result.get("result")
+            out = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+            return emit_agent(out)
+        value = result.get("result") if result.get("ok") else None
+        data = {**result, "result": value, "value": value}
+        return emit(make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data), compact=True)
+
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("no page open. Use: ab go <url>")
         return emit(make(False, "eval", "no tab available", data=tab_result), compact=True)
 
@@ -80,7 +99,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if report.get("ok"):
             monitor_changes = report
 
-    if is_agent_mode(args):
+    if is_human_mode(args):
         if err:
             return emit_agent_error(f"eval error: {err}")
         out = "(no return value)" if (value is None and body_mode) else (
@@ -99,7 +118,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
             ok,
             "eval",
             "eval done" if ok else "eval failed",
-            data={"value": value, "error": err, "bodyMode": body_mode, "monitorChanges": monitor_changes},
+            data={"value": value, "result": value, "error": err, "bodyMode": body_mode, "monitorChanges": monitor_changes},
         ),
         compact=True,
     )
@@ -152,7 +171,7 @@ def _has_top_level_semicolon(s: str) -> bool:
     depth = 0
     i = 0
     n = len(s)
-    quote = None  # active string delimiter: ' " `
+    quote = None # active string delimiter: ' " `
     while i < n:
         c = s[i]
         if quote:

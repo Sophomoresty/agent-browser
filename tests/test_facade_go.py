@@ -130,7 +130,7 @@ def test_cmd_go_envelope_fails_on_navigation_error(monkeypatch):
     monkeypatch.setattr(facade_go, "_navigation_check", lambda *a, **k: {"ok": False, "error": "chrome_error_page"})
     monkeypatch.setattr(facade_go, "_snapshot_refs", lambda *a, **k: {"url": "chrome-error://chromewebdata/", "title": "", "refs": [], "counts": {}})
     monkeypatch.setattr(facade_go, "write_refs", lambda *a, **k: None)
-    monkeypatch.setattr(facade_go, "is_agent_mode", lambda args: False)
+    monkeypatch.setattr(facade_go, "is_human_mode", lambda args: False)
     monkeypatch.setattr(facade_go, "emit", lambda payload, compact=True: payload)
 
     args = argparse.Namespace(url="file:///nonexistent", do=None, wait_for=None, reuse=False, agent=False, human=False, port=1)
@@ -144,7 +144,7 @@ def test_cmd_go_includes_target_id_in_envelope(monkeypatch):
     monkeypatch.setattr(facade_go, "_navigation_check", lambda *a, **k: {"ok": True, "details": {"url": "https://x/"}})
     monkeypatch.setattr(facade_go, "_snapshot_refs", lambda *a, **k: {"url": "https://x/", "title": "x", "refs": [], "counts": {}})
     monkeypatch.setattr(facade_go, "write_refs", lambda *a, **k: None)
-    monkeypatch.setattr(facade_go, "is_agent_mode", lambda args: False)
+    monkeypatch.setattr(facade_go, "is_human_mode", lambda args: False)
     monkeypatch.setattr(facade_go, "emit", lambda payload, compact=True: payload)
 
     args = argparse.Namespace(url="https://x/", do=None, wait_for=None, reuse=False, agent=False, human=False, port=1)

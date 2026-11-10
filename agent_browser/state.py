@@ -173,12 +173,19 @@ def write_bindings(value: dict[str, Any]) -> None:
     state_db.write_session_state("bindings", value)
 
 
-def read_refs() -> dict[str, Any]:
-    return state_db.read_session_state("refs", {})
+def _refs_kind(port: int | None) -> str:
+    return f"refs:{int(port)}" if port is not None else "refs"
 
 
-def write_refs(value: dict[str, Any]) -> None:
-    state_db.write_session_state("refs", value)
+def read_refs(*, port: int | None = None) -> dict[str, Any]:
+    return state_db.read_session_state(_refs_kind(port), {})
+
+
+def write_refs(value: dict[str, Any], *, port: int | None = None) -> None:
+    payload = dict(value)
+    if port is not None:
+        payload["port"] = int(port)
+    state_db.write_session_state(_refs_kind(port), payload)
 
 
 def read_events() -> dict[str, Any]:

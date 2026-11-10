@@ -16,7 +16,7 @@ def _base(monkeypatch):
 
 
 def test_followup_never_uses_foreign_global_page(monkeypatch):
-    monkeypatch.setattr("agent_browser.state.read_refs", lambda: {})
+    monkeypatch.setattr("agent_browser.state.read_refs", lambda **k: {})
     monkeypatch.setattr("agent_browser.target_lifecycle.current_session_lease", lambda port, role=None: None)
     monkeypatch.setattr(auto_recover.cdp, "tabs", lambda port: [{"id": "FOREIGN", "type": "page"}])
 
@@ -27,7 +27,7 @@ def test_followup_never_uses_foreign_global_page(monkeypatch):
 
 
 def test_foreign_sticky_binding_fails_closed(monkeypatch):
-    monkeypatch.setattr("agent_browser.state.read_refs", lambda: {"targetId": "FOREIGN"})
+    monkeypatch.setattr("agent_browser.state.read_refs", lambda **k: {"targetId": "FOREIGN"})
     monkeypatch.setattr(
         "agent_browser.target_lifecycle.target_ownership",
         lambda target_id, owner, port=None: {"ok": False, "error": "target_owned_by_other_session"},

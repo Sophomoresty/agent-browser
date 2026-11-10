@@ -72,7 +72,7 @@ def empty_context(domain: str) -> dict[str, Any]:
         "correlations": {"verified": [], "uncorrelated_signed": []},
         "replay": {"attempts": 0, "verified": False, "last_attempt": None},
         "diagnostics": {
-            "next_action": "agent-browser-cli network start --compact",
+            "next_action": "agent-browser-cli network start ",
             "blockers": ["network_not_started"],
         },
     }
@@ -154,20 +154,20 @@ def diagnostics_for(ctx: dict[str, Any]) -> dict[str, Any]:
     hooks = ctx.get("hooks") if isinstance(ctx.get("hooks"), dict) else {}
     correlations = ctx.get("correlations") if isinstance(ctx.get("correlations"), dict) else {}
     blockers: list[str] = []
-    next_action = "agent-browser-cli network start --compact"
+    next_action = "agent-browser-cli network start "
     if not network.get("monitoring") and int(network.get("captured_count") or 0) == 0:
         blockers.append("network_not_started")
     elif int(network.get("signed_count") or 0) == 0:
         blockers.append("signed_request_not_identified")
-        next_action = "agent-browser-cli network list --signed-only --compact"
+        next_action = "agent-browser-cli network list --signed-only "
     elif not hooks.get("active") or int(hooks.get("event_count") or 0) == 0:
         blockers.append("runtime_hook_missing")
-        next_action = "jsh crypto-hook inject <url-or-current> --compact"
+        next_action = "jsh crypto-hook inject <url-or-current> "
     elif not (correlations.get("verified") or []):
         blockers.append("signature_runtime_correlation_missing")
-        next_action = "agent-browser-cli correlate --compact"
+        next_action = "agent-browser-cli correlate "
     else:
-        next_action = "jsh cdp replay build <capture-dir> --compact"
+        next_action = "jsh cdp replay build <capture-dir> "
     return {
         "phase": compute_phase(ctx),
         "next_action": next_action,

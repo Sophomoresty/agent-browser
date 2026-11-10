@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 from pathlib import Path
@@ -9,7 +10,15 @@ from pathlib import Path
 from agent_browser import bridge, cdp
 from agent_browser import live as live_bridge
 from agent_browser.commands.page import extract_from_snapshot, page_snapshot, select_tab, wait_ready
-from agent_browser.config import BRIDGE_PORT, CHROME_PORT, LIVE_PORT, PACKAGE_EXTENSION_DIR, WINDOWS_HOME
+from agent_browser.config import (
+    BRIDGE_PORT,
+    CHROME_PORT,
+    HOME,
+    IS_DARWIN,
+    LIVE_PORT,
+    PACKAGE_EXTENSION_DIR,
+    WINDOWS_HOME,
+)
 from agent_browser.cookies import live_cookie_rows, read_user_cookie_rows, rows_to_cdp_cookies, write_cdp_cookies
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, make
@@ -88,11 +97,11 @@ def _missing_cookie_failure(
     sqlite_locked = _cookie_source_locked(rows)
     if int(rows.get("count") or 0) > 0:
         recovery: dict[str, object] = {
-            "command": f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source live --dry-run --compact"
+            "command": f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source live --dry-run "
         }
         if sqlite_locked:
             recovery["sqlite_fallback"] = (
-                f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source sqlite --execute --compact"
+                f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source sqlite --execute "
             )
             recovery["sqlite_fallback_requires"] = [
                 "fully exit user Chrome only if live extension cannot see the target site's auth cookies"
@@ -107,11 +116,11 @@ def _missing_cookie_failure(
             "error_class": "cookie_source_locked",
             "symptoms": ["sqlite cookie database is locked and live extension found no cookies for requested domain"],
             "recovery": {
-                "command": f"agent-browser-cli cookie-sync --domain {safe_domain} --source live --dry-run --compact",
+                "command": f"agent-browser-cli cookie-sync --domain {safe_domain} --source live --dry-run ",
                 "requires": [
                     "keep the target site open in user Chrome with Agent Browser Bridge extension enabled; do not close Chrome by default"
                 ],
-                "fallback_command": f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source sqlite --execute --compact",
+                "fallback_command": f"agent-browser-cli cookie-sync --domain {safe_domain}{all_flag} --source sqlite --execute ",
                 "fallback_requires": [
                     "fully exit user Chrome only if live extension cannot see the target site's auth cookies"
                 ],
@@ -121,11 +130,25 @@ def _missing_cookie_failure(
         "error_class": "auth_state_missing",
         "symptoms": ["live extension found no cookies for requested domain; this is not a sqlite lock"],
         "recovery": {
-            "command": f"agent-browser-cli live cookies --domain {safe_domain} --compact",
+            "command": f"agent-browser-cli live cookies --domain {safe_domain} ",
             "requires": [
                 "target account must finish login in user Chrome; if the site uses bearer tokens instead of cookies, capture API traffic with jsh"
             ],
-            "fallback_command": f"agent-browser-cli go {safe_url} --compact",
+            "fallback_command": f"agent-browser-cli go {safe_url} ",
+        },
+    }
+
+
+def _darwin_cookie_sync_sqlite_disabled() -> dict:
+    return {
+        "error_class": "cookie_sync_darwin_live_required",
+        "symptoms": [
+            "Darwin cannot decrypt the user's Chrome sqlite cookies",
+            "cookie-setup into main Chrome is disabled unless AGENT_BROWSER_COOKIE_SETUP_MAIN=1"],
+        "recovery": {
+            "command": "agent-browser-cli look --label son ",
+            "requires": [
+                "son/union live-bridge only if the user already loaded the bridge extension; do not run cookie-setup by default"],
         },
     }
 
@@ -134,6 +157,19 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
     # Ensure the live bridge is running so the extension-based cookie path works.
     # Idempotent; returns immediately if already listening.
     live_bridge.start_live_bridge(args.live_port)
+
+    if IS_DARWIN and args.source == "sqlite":
+        failure = _darwin_cookie_sync_sqlite_disabled()
+        return emit(
+            make(
+                False,
+                "cookie-sync",
+                "Darwin cookie-sync sqlite path is unavailable",
+                data={"sourceMode": "sqlite", "error_class": failure["error_class"]},
+                failure=failure,
+            ),
+            compact=args.compact,
+        )
 
     source = "sqlite"
     attempts: list[dict[str, object]] = []
@@ -157,6 +193,22 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
         if live_rows.get("ok") and live_sync_count:
             rows = live_rows
             source = "live"
+        elif IS_DARWIN:
+            failure = _darwin_cookie_sync_sqlite_disabled()
+            return emit(
+                make(
+                    False,
+                    "cookie-sync",
+                    "Darwin cookie-sync needs live-bridge cookies; sqlite decrypt is unavailable",
+                    data={
+                        "sourceMode": "live",
+                        "sourceAttempts": attempts,
+                        "error_class": failure["error_class"],
+                    },
+                    failure=failure,
+                ),
+                compact=args.compact,
+            )
         else:
             sqlite_rows = read_user_cookie_rows(
                 args.domain,
@@ -236,7 +288,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
         summary["note"] = "dry-run only; run --execute to write syncable cookies via CDP"
         all_flag = " --all" if getattr(args, "all_profiles", False) else ""
         next_command = (
-            f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'}{all_flag} --execute --compact"
+            f"agent-browser-cli cookie-sync --domain {args.domain or '<domain>'}{all_flag} --execute "
             if summary["ready"]
             else None
         )
@@ -268,7 +320,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
                     "error_class": error_class,
                     "symptoms": ["no cookies found"],
                     "recovery": {
-                        "command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run --compact"
+                        "command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run "
                     },
                 },
             ),
@@ -286,7 +338,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "bridge_not_ready",
                     "symptoms": ["CDP bridge is not reachable"],
-                    "recovery": {"command": "agent-browser-cli bridge-up --compact"},
+                    "recovery": {"command": "agent-browser-cli bridge-up "},
                 },
             ),
             compact=args.compact,
@@ -306,7 +358,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
                         "Chrome cookie values are unavailable, likely app-bound encrypted or locked source profile"
                     ],
                     "recovery": {
-                        "command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run --compact"
+                        "command": "agent-browser-cli cookie-sync --domain <domain> --all --dry-run "
                     },
                 },
             ),
@@ -346,7 +398,7 @@ def cmd_cookie_sync(args: argparse.Namespace) -> int:
                 "error_class": "cookie_verify_failed" if write.get("ok") else "cookie_write_failed",
                 "symptoms": [write.get("error", "") or "written cookies did not match Storage.getCookies verification"],
                 "recovery": {
-                    "command": "agent-browser-cli cookie-sync --domain <domain> --source sqlite --execute --compact"
+                    "command": "agent-browser-cli cookie-sync --domain <domain> --source sqlite --execute "
                 },
             },
         ),
@@ -405,7 +457,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "tab_no_match",
                         "symptoms": [selected.get("error", "")],
-                        "recovery": {"command": "agent-browser-cli go <url> --compact"},
+                        "recovery": {"command": "agent-browser-cli go <url> "},
                     },
                 ),
                 compact=args.compact,
@@ -437,7 +489,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                 else {
                     "error_class": result.get("error") or "upload_failed",
                     "symptoms": [str(result.get("error") or "upload failed")],
-                    "recovery": {"command": "agent-browser-cli look --compact"},
+                    "recovery": {"command": "agent-browser-cli look "},
                 },
             ),
             compact=args.compact,
@@ -460,7 +512,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "tab_no_match",
                         "symptoms": [selected.get("error", "")],
-                        "recovery": {"command": "agent-browser-cli go <url> --compact"},
+                        "recovery": {"command": "agent-browser-cli go <url> "},
                     },
                 ),
                 compact=args.compact,
@@ -483,7 +535,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                         failure={
                             "error_class": "page_not_ready",
                             "symptoms": [str(ready.get("state") or ready.get("error") or "expected url not ready")],
-                            "recovery": {"command": "agent-browser-cli go <url> --compact"},
+                            "recovery": {"command": "agent-browser-cli go <url> "},
                         },
                     ),
                     compact=args.compact,
@@ -502,7 +554,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "snapshot_failed",
                         "symptoms": [snap.get("error", "")],
-                        "recovery": {"command": "agent-browser-cli look --compact"},
+                        "recovery": {"command": "agent-browser-cli look "},
                     },
                 ),
                 compact=args.compact,
@@ -530,19 +582,42 @@ def cmd_task(args: argparse.Namespace) -> int:
 
 
 def _user_extension_dir() -> Path:
-    """Stable Windows path for the cookie-bridge extension that the user
-    loads into their main Chrome. Lives outside the package so ab upgrades
-    do not invalidate Chrome's extension id / pinned state."""
+    """Stable path for the cookie-bridge extension that the user loads into
+    their main Chrome. Lives outside the package so ab upgrades do not
+    invalidate Chrome's extension id / pinned state."""
+    if IS_DARWIN:
+        return HOME / "Library/Application Support/agent-browser-cli/main-chrome-ext"
     return WINDOWS_HOME / "AppData" / "Local" / "agent-browser-cli" / "main-chrome-ext"
 
 
+def _cookie_setup_main_allowed() -> bool:
+    return os.environ.get("AGENT_BROWSER_COOKIE_SETUP_MAIN") == "1"
+
+
 def cmd_cookie_setup(args: argparse.Namespace) -> int:
-    """Deploy the cookie-bridge extension to a stable Windows path and ensure
-    the live bridge (28765) is up. Prints exact "Load unpacked" steps so the
-    user can install it into their MAIN Chrome (NOT the managed Chrome). Once
-    loaded, the extension auto-connects to the live bridge and `cookie-sync`
-    reads decrypted cookies from the running browser -- no SQLite lock, no
-    DPAPI, no v20 App-Bound encryption to crack."""
+    """Deploy the cookie-bridge extension for the user's main Chrome.
+
+    Darwin refuses this by default: installing into the user's Chrome is
+    forbidden unless AGENT_BROWSER_COOKIE_SETUP_MAIN=1 is set explicitly.
+    """
+    if IS_DARWIN and not _cookie_setup_main_allowed():
+        return emit(
+            make(
+                False,
+                "cookie-setup",
+                "cookie-setup into main Chrome is disabled on Darwin",
+                data={
+                    "error_class": "cookie_setup_main_chrome_disabled",
+                    "override": "AGENT_BROWSER_COOKIE_SETUP_MAIN=1",
+                },
+                failure={
+                    "error_class": "cookie_setup_main_chrome_disabled",
+                    "symptoms": ["Darwin will not install the live-bridge extension into the user's main Chrome"],
+                    "recovery": {"command": "AGENT_BROWSER_COOKIE_SETUP_MAIN=1 agent-browser-cli cookie-setup "},
+                },
+            ),
+            compact=args.compact,
+        )
 
     src = PACKAGE_EXTENSION_DIR
     if not src.is_dir():
@@ -563,6 +638,18 @@ def cmd_cookie_setup(args: argparse.Namespace) -> int:
             if f.is_file():
                 shutil.copy2(f, dest / f.name)
                 deployed.append(f.name)
+        label = getattr(args, "label", None)
+        if label:
+            (dest / "bridge_config.js").write_text(
+                "self.AGENT_BROWSER_BRIDGE_CONFIG = {\n"
+                f' "label": {json.dumps(label)},\n'
+                ' "ws_url": "ws://127.0.0.1:28765",\n'
+                ' "probe_url": "http://127.0.0.1:28765"\n'
+                "};\n",
+                encoding="utf-8",
+            )
+            if "bridge_config.js" not in deployed:
+                deployed.append("bridge_config.js")
     except OSError as exc:
         return emit(
             make(False, "cookie-setup", "extension deploy failed",
@@ -574,7 +661,9 @@ def cmd_cookie_setup(args: argparse.Namespace) -> int:
 
     bridge_status = live_bridge.start_live_bridge(LIVE_PORT)
 
-    dest_windows = bridge._wsl_to_windows_path(dest) if hasattr(bridge, "_wsl_to_windows_path") else str(dest)
+    dest_display = str(dest)
+    if not IS_DARWIN and hasattr(bridge, "_wsl_to_windows_path"):
+        dest_display = bridge._wsl_to_windows_path(dest) or dest_display
 
     sessions = live_bridge.live_sessions(LIVE_PORT)
     session_count = len(sessions.get("sessions", [])) if sessions.get("ok") else 0
@@ -583,10 +672,9 @@ def cmd_cookie_setup(args: argparse.Namespace) -> int:
         "1) Open chrome://extensions/ in your MAIN Chrome (not the managed one).",
         "2) Toggle 'Developer mode' on (top-right).",
         "3) Click 'Load unpacked' and choose:",
-        f"   {dest_windows}",
+        f" {dest_display}",
         "4) Confirm 'Agent Browser Bridge' shows up enabled.",
-        "5) Run: agent-browser-cli cookie-setup --status   to verify the bridge sees your tabs.",
-    ]
+        "5) Run: agent-browser-cli cookie-setup --status to verify the bridge sees your tabs."]
     return emit(
         make(
             True,
@@ -594,21 +682,44 @@ def cmd_cookie_setup(args: argparse.Namespace) -> int:
             "extension deployed; load it into your main Chrome",
             data={
                 "extensionDir": str(dest),
-                "extensionDirWindows": dest_windows,
+                "extensionDirWindows": dest_display,
                 "deployed": deployed,
+                "label": getattr(args, "label", None),
                 "liveBridge": bridge_status,
                 "sessionCount": session_count,
                 "instructions": instructions,
             },
-            next_command="agent-browser-cli cookie-setup --status --compact",
+            next_command="agent-browser-cli cookie-setup --status ",
         ),
         compact=args.compact,
     )
 
 
 def cmd_cookie_setup_status(args: argparse.Namespace) -> int:
-    """Quick health: extension deployed?  live bridge listening?  any
+    """Quick health: extension deployed? live bridge listening? any
     extension sessions connected (i.e. user finished loading the extension)?"""
+    if IS_DARWIN and not _cookie_setup_main_allowed():
+        dest = _user_extension_dir()
+        deployed = dest.is_dir() and (dest / "manifest.json").is_file()
+        return emit(
+            make(
+                False,
+                "cookie-setup-status",
+                "cookie-setup into main Chrome is disabled on Darwin",
+                data={
+                    "error_class": "cookie_setup_main_chrome_disabled",
+                    "extensionDeployed": deployed,
+                    "extensionDir": str(dest),
+                    "override": "AGENT_BROWSER_COOKIE_SETUP_MAIN=1",
+                },
+                failure={
+                    "error_class": "cookie_setup_main_chrome_disabled",
+                    "symptoms": ["Darwin will not install the live-bridge extension into the user's main Chrome"],
+                    "recovery": {"command": "AGENT_BROWSER_COOKIE_SETUP_MAIN=1 agent-browser-cli cookie-setup "},
+                },
+            ),
+            compact=args.compact,
+        )
     dest = _user_extension_dir()
     deployed = dest.is_dir() and (dest / "manifest.json").is_file()
     live_status = live_bridge.live_status(LIVE_PORT)
@@ -620,9 +731,9 @@ def cmd_cookie_setup_status(args: argparse.Namespace) -> int:
     ) and len(session_list) > 0
     next_step = None
     if not deployed:
-        next_step = "agent-browser-cli cookie-setup --compact"
+        next_step = "agent-browser-cli cookie-setup "
     elif not main_chrome_connected:
-        next_step = "agent-browser-cli cookie-setup --compact  # then load extension"
+        next_step = "agent-browser-cli cookie-setup # then load extension"
     return emit(
         make(
             bool(deployed and live_status.get("ok") and main_chrome_connected),

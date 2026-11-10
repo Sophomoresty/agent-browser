@@ -118,7 +118,7 @@ def test_snapshot_returns_refs_and_optimized_html(monkeypatch):
     assert snap["refs"][0]["ref"] == "@e1"
     assert snap["refs"][0]["cssSelector"] == "#submit"
     assert "occluded" in snap["refs"][0] and "currentValue" in snap["refs"][0]
-    assert "onclick" not in snap["html"]  # post-processed
+    assert "onclick" not in snap["html"] # post-processed
     assert snap["counts"]["refs"] == 1
 
 
@@ -176,4 +176,4 @@ def test_inject_js_present_and_self_contained():
     js = simphtml._load_inject_js()
     assert "window.__ab_simphtml" in js
     assert "collectRefs" in js and "cssSelector" in js and "occluded" in js
-    assert "no_body" in js  # body guard
+    assert "no_body" in js # body guard

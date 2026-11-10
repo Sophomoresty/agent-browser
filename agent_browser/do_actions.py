@@ -147,17 +147,74 @@ _FRAME_ACTION_BODY = {
 }
 
 
+def _eval_value(resp: dict[str, Any] | None) -> Any:
+    if not resp or not resp.get("ok"):
+        return None
+    result = ((resp.get("response") or {}).get("result") or {}).get("result") or {}
+    if isinstance(result, dict):
+        return result.get("value")
+    return None
+
+
+def _oopif_tab(port: int, parent_tid: str, frame_selector: str) -> dict[str, Any] | None:
+    """Match a cross-origin iframe CDP target (Stripe/hCaptcha OOPIF).
+
+    Same-origin frames stay on the isolated-world path. OOPIF has no
+    createIsolatedWorld on the parent session (No frame for given id found)."""
+    js = (
+        "(() => { const e = document.querySelector("
+        + json.dumps(frame_selector)
+        + "); if (!e) return null; return {src: e.src||'', title: e.title||'', name: e.name||''}; })()"
+    )
+    info = _eval_value(cdp.eval_tab(port, parent_tid, js))
+    if not isinstance(info, dict):
+        return None
+    src = str(info.get("src") or "").split("#")[0]
+    title = str(info.get("title") or "")
+    name = str(info.get("name") or "")
+    fallback = None
+    for tab in cdp.tabs(port):
+        if tab.get("type") not in ("iframe", "page") or tab.get("id") == parent_tid:
+            continue
+        url = str(tab.get("url") or "")
+        tab_title = str(tab.get("title") or "")
+        url_base = url.split("#")[0]
+        if src and (url.startswith(src) or src.startswith(url_base) or src in url or url_base in src):
+            return tab
+        if title and (title == tab_title or title in tab_title or title in url):
+            fallback = fallback or tab
+        if name and name in url:
+            fallback = fallback or tab
+    return fallback
+
+
 def do_in_frame(
     port: int, target_id: str, frame_selector: str, css: str, action: str, value: str | None, *, timeout: float = 12.0
 ) -> dict[str, Any]:
     """Run an action inside the iframe matched by `frame_selector` on the page.
 
-    Uses one node CDP session: locate the frame element, resolve its contentFrame
-    via DOM.describeNode, create an isolated world in that frame, and evaluate the
-    action there. Falls back to an honest error if the frame can't be resolved."""
+    Cross-origin OOPIF (Stripe Payment Element): attach the iframe CDP target
+    from /json/list and evaluate there. Same-origin: isolated-world on the parent
+    session via DOM.describeNode + Page.createIsolatedWorld."""
     body = _FRAME_ACTION_BODY.get(action)
     if not body:
         return {"ok": False, "error": f"unsupported frame action: {action}", "supported": list(_FRAME_ACTION_BODY)}
+    oopif = _oopif_tab(port, target_id, frame_selector)
+    if oopif and oopif.get("id"):
+        expr = (
+            "(()=>{const e=document.querySelector("
+            + json.dumps(css)
+            + ");if(!e)return {ok:false,error:'element_gone_in_frame'};const value="
+            + json.dumps(value)
+            + ";e.scrollIntoView({block:'center'});"
+            + body
+            + "})()"
+        )
+        resp = cdp.eval_tab(port, str(oopif["id"]), expr, timeout=timeout)
+        val = _eval_value(resp)
+        if isinstance(val, dict):
+            return {**val, "frameTargetId": oopif.get("id"), "via": "oopif"}
+        return {"ok": False, "error": "oopif_eval_failed", "detail": resp, "frameTargetId": oopif.get("id")}
     tab = next((t for t in cdp.tabs(port) if t.get("id") == target_id), None)
     if not tab or not tab.get("webSocketDebuggerUrl"):
         return {"ok": False, "error": "tab_not_found", "targetId": target_id}
@@ -168,8 +225,7 @@ def do_in_frame(
         "actionBody": body,
         "timeoutMs": int(timeout * 1000),
     }
-    # Frame work needs a multi-step CDP session (getFrameTree -> createIsolatedWorld
-    # -> evaluate), which the single-shot node_cdp_call can't do; use the runner.
+    # Same-origin frames: multi-step CDP (getFrameTree -> createIsolatedWorld).
     return _run_frame_node(tab["webSocketDebuggerUrl"], spec, timeout=timeout)
 
 
@@ -215,11 +271,14 @@ ws.on('open', async () => {
 setTimeout(() => out({ok:false, error:'frame_timeout'}, 1), spec.timeoutMs + 3000);
 """
     try:
+        from agent_browser.node_runtime import node_env
+
         proc = subprocess.run(
             ["node", "-e", script, ws_url, json.dumps(spec)],
             capture_output=True,
             text=True,
             timeout=timeout + 6,
+            env=node_env(),
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "frame_node_timeout"}

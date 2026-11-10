@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_AGENT_PROCESS_NAMES = re.compile(r"(?:codex(?:-cli)?|claude(?:-code)?|cc)", re.IGNORECASE)
+_AGENT_PROCESS_NAMES = re.compile(r"(?:codex(?:-cli)?|claude(?:-code)?|cc|grok)$", re.IGNORECASE)
+_WRAPPER_PROCESS_NAMES = re.compile(r"^(?:uv|python(?:\d+(?:\.\d+)*)?|agent-browser-cli)$", re.IGNORECASE)
 _AGENT_ENV_KEYS = (
     ("CODEX_AGENT_ID", "codex-agent"),
     ("CODEX_THREAD_ID", "codex-thread"),
@@ -48,7 +50,7 @@ def session_id_from_argv(argv: Sequence[str]) -> str | None:
     return found[0]
 
 
-def _read_proc_starttime(pid: int) -> int | None:
+def _read_linux_starttime(pid: int) -> int | None:
     try:
         data = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -61,18 +63,73 @@ def _read_proc_starttime(pid: int) -> int | None:
         return None
 
 
+def _ps_lstart(pid: int) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    line = (proc.stdout or "").strip()
+    return line or None
+
+
+def _read_proc_starttime(pid: int) -> int | None:
+    linux = _read_linux_starttime(pid)
+    if linux is not None:
+        return linux
+    lstart = _ps_lstart(pid)
+    if not lstart:
+        return None
+    digest = hashlib.sha256(lstart.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return int(digest, 16)
+
+
+def _ps_identity(pid: int) -> tuple[str, int] | None:
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "pid=", "-o", "ppid=", "-o", "comm="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    line = (proc.stdout or "").strip()
+    if not line:
+        return None
+    parts = line.split(None, 2)
+    if len(parts) < 3:
+        return None
+    try:
+        if int(parts[0]) != int(pid):
+            return None
+        return Path(parts[2].strip()).name, int(parts[1])
+    except ValueError:
+        return None
+
+
 def _read_proc_identity(pid: int) -> tuple[str, int] | None:
     try:
         comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return _ps_identity(pid)
     rparen = stat.rfind(")")
     fields = stat[rparen + 1 :].split() if rparen >= 0 else []
     try:
         return comm, int(fields[1])
     except (IndexError, ValueError):
-        return None
+        return _ps_identity(pid)
+
+
+def _comm_name(comm: str) -> str:
+    return Path(str(comm).split()[0]).name
 
 
 def _stable_env_id(prefix: str, value: str) -> str:
@@ -92,6 +149,7 @@ def derive_session_id() -> str:
 
     current = os.getppid()
     visited: set[int] = set()
+    first_non_wrapper: int | None = None
     try:
         while current > 1 and current not in visited:
             visited.add(current)
@@ -99,6 +157,9 @@ def derive_session_id() -> str:
             if identity is None:
                 break
             comm, parent = identity
+            comm = _comm_name(comm)
+            if first_non_wrapper is None and not _WRAPPER_PROCESS_NAMES.fullmatch(comm):
+                first_non_wrapper = current
             if _AGENT_PROCESS_NAMES.fullmatch(comm):
                 start = _read_proc_starttime(current) or 0
                 return _stable_env_id("proc", f"{comm}-{current}-{start}")
@@ -108,7 +169,7 @@ def derive_session_id() -> str:
     except (OSError, ValueError):
         pass
 
-    parent = os.getppid()
+    parent = first_non_wrapper or os.getppid()
     start = _read_proc_starttime(parent) or 0
     return f"proc-shell-{parent}-{start}"[:64]
 

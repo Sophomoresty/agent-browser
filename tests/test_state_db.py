@@ -45,12 +45,13 @@ def test_concurrent_event_sequences_are_unique(tmp_path):
     out = _run(
         """
         import json
-        from multiprocessing import Process
+        from multiprocessing import get_context
         from agent_browser.state import append_event, read_events
 
         def worker(index):
             append_event("parallel", {"index": index})
 
+        Process = get_context("fork").Process
         workers = [Process(target=worker, args=(i,)) for i in range(50)]
         for worker in workers: worker.start()
         for worker in workers: worker.join()
@@ -123,7 +124,7 @@ def test_concurrent_target_claim_has_exactly_one_owner(tmp_path):
     out = _run(
         """
         import json
-        from multiprocessing import Process, Queue
+        from multiprocessing import get_context
         from agent_browser import state_db
 
         def worker(index, results):
@@ -141,8 +142,9 @@ def test_concurrent_target_claim_has_exactly_one_owner(tmp_path):
             else:
                 results.put("claimed")
 
-        results = Queue()
-        workers = [Process(target=worker, args=(index, results)) for index in range(12)]
+        ctx = get_context("fork")
+        results = ctx.Queue()
+        workers = [ctx.Process(target=worker, args=(index, results)) for index in range(12)]
         for worker in workers: worker.start()
         for worker in workers: worker.join()
         outcomes = [results.get() for _ in workers]
@@ -161,7 +163,7 @@ def test_concurrent_session_claims_stop_at_per_session_cap(tmp_path):
     out = _run(
         """
         import json
-        from multiprocessing import Process, Queue
+        from multiprocessing import get_context
         from agent_browser import state_db
 
         def worker(index, results):
@@ -179,8 +181,9 @@ def test_concurrent_session_claims_stop_at_per_session_cap(tmp_path):
             else:
                 results.put("claimed")
 
-        results = Queue()
-        workers = [Process(target=worker, args=(index, results)) for index in range(12)]
+        ctx = get_context("fork")
+        results = ctx.Queue()
+        workers = [ctx.Process(target=worker, args=(index, results)) for index in range(12)]
         for worker in workers: worker.start()
         for worker in workers: worker.join()
         outcomes = [results.get() for _ in workers]
@@ -262,7 +265,7 @@ def test_concurrent_primary_claims_leave_exactly_one_primary(tmp_path):
     out = _run(
         """
         import json
-        from multiprocessing import Process
+        from multiprocessing import get_context
         from agent_browser import state_db
 
         def worker(index):
@@ -275,6 +278,7 @@ def test_concurrent_primary_claims_leave_exactly_one_primary(tmp_path):
                 "role": "primary",
             })
 
+        Process = get_context("fork").Process
         workers = [Process(target=worker, args=(index,)) for index in range(8)]
         for worker in workers: worker.start()
         for worker in workers: worker.join()

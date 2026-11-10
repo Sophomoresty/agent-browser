@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import cdp
+from .config import CHROME_PORT, IS_DARWIN
 
 
 def _browser_ws(port: int) -> str | None:
@@ -54,9 +55,26 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
     if window_id is None:
         return {"ok": False, "visible": None, "error": "windowId missing from getWindowForTarget", "transport": "cdp", "raw": win_resp}
 
+    instance_window = IS_DARWIN and port != CHROME_PORT
+
+    def _darwin_foreground(show: bool) -> dict[str, Any] | None:
+        if not IS_DARWIN or instance_window:
+            return None
+        from .bridge import chrome_launch_diagnostics
+        from .darwin_chrome import set_app_foreground
+
+        pid = chrome_launch_diagnostics(port).get("processId")
+        return set_app_foreground(show, pid=int(pid) if pid else None)
+
     if not visible:
+        darwin = _darwin_foreground(False)
         hide = _cdp(ws, "Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "minimized"}})
-        ok = bool(hide.get("ok"))
+        ok = bool((darwin or {}).get("ok") or hide.get("ok"))
+        # Keep focus emulation on so pages still run while the app is hidden.
+        for page in pages:
+            page_ws = page.get("webSocketDebuggerUrl")
+            if page_ws:
+                _cdp(str(page_ws), "Emulation.setFocusEmulationEnabled", {"enabled": True}, timeout=2.0)
         bounds_resp = _cdp(ws, "Browser.getWindowBounds", {"windowId": window_id})
         bounds = ((bounds_resp.get("response") or {}).get("result") or {}).get("bounds") if bounds_resp.get("ok") else None
         return {
@@ -64,9 +82,10 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
             "visible": False,
             "windowId": window_id,
             "bounds": bounds,
-            "verified": bool(bounds and bounds.get("windowState") == "minimized"),
-            "transport": "cdp",
-            "error": None if ok else f"minimize failed: {hide.get('error') or hide}",
+            "verified": bool((darwin or {}).get("hidden") or (bounds and bounds.get("windowState") == "minimized")),
+            "transport": (darwin or {}).get("transport") or "cdp",
+            "darwin": darwin,
+            "error": None if ok else f"hide failed: {(darwin or {}).get('error') or hide.get('error') or hide}",
         }
 
     step1 = _cdp(ws, "Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "normal"}})
@@ -74,6 +93,20 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
         return {"ok": False, "visible": None, "error": f"restore failed: {step1.get('error') or step1}", "transport": "cdp", "windowId": window_id}
     step2 = _cdp(ws, "Browser.setWindowBounds", {"windowId": window_id, "bounds": {"left": 200, "top": 100, "width": 1400, "height": 900}})
     ok = bool(step2.get("ok"))
+    darwin = _darwin_foreground(True)
+    if darwin:
+        ok = bool(ok or darwin.get("ok"))
+
+    # Fix visibility: Chrome launched offscreen (-32000) never transitions to
+    # visible even after setWindowBounds moves it on-screen. Enable focus
+    # emulation on all page targets so document.visibilityState reports "visible".
+    # Without this, sites with visibility-dependent auth (e.g. Supabase) may
+    # enter infinite refresh loops that freeze the tab.
+    for page in pages:
+        page_ws = page.get("webSocketDebuggerUrl")
+        if page_ws:
+            _cdp(str(page_ws), "Emulation.setFocusEmulationEnabled", {"enabled": True}, timeout=2.0)
+
     bounds_resp = _cdp(ws, "Browser.getWindowBounds", {"windowId": window_id})
     bounds = ((bounds_resp.get("response") or {}).get("result") or {}).get("bounds") if bounds_resp.get("ok") else None
     return {
@@ -82,6 +115,7 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
         "windowId": window_id,
         "bounds": bounds,
         "verified": bool(bounds and bounds.get("windowState") == "normal"),
-        "transport": "cdp",
+        "transport": (darwin or {}).get("transport") or "cdp",
+        "darwin": darwin,
         "error": None if ok else f"setWindowBounds failed: {step2.get('error') or step2}",
     }

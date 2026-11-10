@@ -14,22 +14,20 @@ from .retired import RETIRED_COMMANDS
 
 class AgentJsonArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
-        compact = "--compact" in sys.argv
         fail(
             "args",
             str(message),
             error_class="invalid_args",
-            recovery=f"{TOOL_NAME} schema --compact",
+            recovery=f"{TOOL_NAME} schema",
             data={"usage": self.format_usage().strip()[:500]},
-            compact=compact,
             exit_code=2,
         )
         raise SystemExit(2)
 
 
-def _retired_command(args: list[str], *, compact: bool) -> int:
+def _retired_command(args: list[str], *, compact: bool = True) -> int:
     command = next((a for a in args if not a.startswith("-")), "")
-    recovery = RETIRED_COMMANDS.get(command, f"{TOOL_NAME} schema --compact")
+    recovery = RETIRED_COMMANDS.get(command, f"{TOOL_NAME} schema")
     return fail(
         "args",
         f"legacy command removed: {command}",
@@ -40,7 +38,6 @@ def _retired_command(args: list[str], *, compact: bool) -> int:
             "policy": "AB only runs native high-level commands; use jsh for reverse tasks.",
             "replacement": recovery,
         },
-        compact=compact,
         exit_code=2,
     )
 
@@ -77,12 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
     parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
     parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
-    # Agent mode is the default. --human opts out for terminal-friendly output.
     parser.add_argument("--human", action="store_true",
-                        help="Emit human-readable output (agent mode is the default)")
-    # Backward-compatible no-op: legacy callers (and skill docs) pass --agent.
-    # Now redundant since agent mode is default; accept-and-ignore so we don't
-    # break existing call sites while they migrate.
+                        help="Emit human-readable text instead of JSON")
     parser.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--max-output",
@@ -94,21 +87,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
 
-    # Shared subcommand parent so --human/--agent accept on both top-level
-    # AND subcommand position. Lets users keep typing `ab doctor --human`.
+    # Shared subcommand parent so --human accepts on both top-level and subcommand.
     common = AgentJsonArgumentParser(add_help=False)
     common.add_argument("--human", action="store_true", default=argparse.SUPPRESS,
-                        help="Emit human-readable output")
+                        help="Emit human-readable text instead of JSON")
     common.add_argument("--agent", action="store_true", default=argparse.SUPPRESS,
                         help=argparse.SUPPRESS)
     common.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
-    common.add_argument("--label", default=None, help="Route to a specific Chrome instance by extension label (e.g. son, union)")
+    common.add_argument(
+        "--label",
+        default=None,
+        help="Route: omit = AB Test Chrome CDP; instance name = that instance CDP; son/union = main Chrome live-bridge",
+    )
+    common.add_argument(
+        "--tab",
+        default=None,
+        help="Pin the tab/target id for this command. With a live label this overrides active-tab guessing; with CDP it overrides lease routing.",
+    )
 
     sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True,
                                 parser_class_kwargs=None) if False else parser.add_subparsers(
         parser_class=AgentJsonArgumentParser, dest="command", required=True)
     # Patch sub.add_parser to default-attach `common` so every sub inherits
-    # --human/--agent/--compact without touching every call site.
+    # --human without touching every call site.
     _orig_add = sub.add_parser
 
     def _add_with_common(name, *a, **kw):
@@ -117,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
             existing_parents.append(common)
         return _orig_add(name, *a, parents=existing_parents, **kw)
 
-    sub.add_parser = _add_with_common  # type: ignore[assignment]
+    sub.add_parser = _add_with_common # type: ignore[assignment]
 
     p = sub.add_parser("help")
     p.set_defaults(func=core.cmd_schema)
@@ -142,8 +143,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--chrome-port", type=int, default=CHROME_PORT)
     p.add_argument("--live-port", type=int, default=LIVE_PORT)
     p.add_argument("--force-restart", action="store_true")
-    p.add_argument("--visible", action="store_true", help="Launch visible (default)")
-    p.add_argument("--hidden", action="store_true", help="Launch off-screen; default is visible")
+    p.add_argument("--visible", action="store_true", help="Bring AB Test Chrome to the front (opt-in)")
+    p.add_argument("--hidden", action="store_true", help="Keep AB Test Chrome in the background (Darwin default)")
     p.add_argument("--stealth", action="store_true")
     p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health")
@@ -164,11 +165,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--windows", action="store_true")
     p.set_defaults(func=core.cmd_extension_path)
 
-    from agent_browser.commands.instance_cmds import cmd_instance_up, cmd_instance_down, cmd_instance_list
+    from agent_browser.commands.instance_cmds import cmd_instance_up, cmd_instance_down, cmd_instance_list, cmd_instance_gc
     p = sub.add_parser("instance-up")
     p.add_argument("--name", required=True, help="Instance name (becomes the --label for routing)")
-    p.add_argument("--proxy", default=None, help="Proxy URL (socks5://... or http://...)")
-    p.add_argument("--hidden", action="store_true", help="Launch hidden off-screen (default: visible)")
+    p.add_argument("--proxy", default=None, help="Proxy URL (socks5://... or http://...). Each instance can use a different exit.")
+    p.add_argument("--visible", action="store_true", help="Bring this instance to the front")
+    p.add_argument("--hidden", action="store_true", help="Launch in the background without stealing focus")
     p.add_argument("--stealth", action="store_true")
     p.set_defaults(func=cmd_instance_up)
     p = sub.add_parser("instance-down")
@@ -176,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_instance_down)
     p = sub.add_parser("instance-list")
     p.set_defaults(func=cmd_instance_list)
+    p = sub.add_parser("instance-gc")
+    p.add_argument("--idle-min", type=float, default=120.0, help="Stop instances with no lease activity for this many minutes")
+    p.add_argument("--dry-run", action="store_true", help="Report what would stop without stopping")
+    p.add_argument("--exclude", default="", help="Comma-separated instance names to keep")
+    p.set_defaults(func=cmd_instance_gc)
 
     p = sub.add_parser("engine")
     engine_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="engine_command", required=True)

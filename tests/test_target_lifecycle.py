@@ -31,8 +31,7 @@ def test_current_session_lease_prefers_most_recent_secondary(monkeypatch):
                     "port": 1,
                     "role": "secondary",
                     "updatedAt": 20,
-                },
-            ]
+                }]
         },
     )
 
@@ -49,8 +48,7 @@ def test_gc_owner_scope_does_not_close_foreign_expired_tab(monkeypatch):
         lambda: {
             "leases": [
                 {"leaseId": "O", "targetId": "OWN", "owner": "session-a", "port": 1, "updatedAt": 100, "ttlSec": 100},
-                {"leaseId": "F", "targetId": "FOREIGN", "owner": "session-b", "port": 1, "updatedAt": 1, "ttlSec": 1},
-            ]
+                {"leaseId": "F", "targetId": "FOREIGN", "owner": "session-b", "port": 1, "updatedAt": 1, "ttlSec": 1}]
         },
     )
     monkeypatch.setattr(tl, "now_ts", lambda: 200)
@@ -94,8 +92,7 @@ def test_gc_orphan_leases_drops_dead_tab_leases(monkeypatch):
         lambda: {
             "leases": [
                 {"leaseId": "A", "targetId": "LIVE-A", "owner": "session-alpha", "port": 1, "sessionDir": "/tmp/exists", "protected": True, "updatedAt": 1},
-                {"leaseId": "B", "targetId": "DEAD", "owner": "session-alpha", "port": 1, "sessionDir": "/tmp/exists", "protected": False, "updatedAt": 1},
-            ]
+                {"leaseId": "B", "targetId": "DEAD", "owner": "session-alpha", "port": 1, "sessionDir": "/tmp/exists", "protected": False, "updatedAt": 1}]
         },
     )
     monkeypatch.setattr(tl, "remove_lease", lambda **kw: removed.append(kw) or [])
@@ -123,8 +120,7 @@ def test_gc_orphan_leases_closes_tab_when_session_dir_missing(monkeypatch, tmp_p
         "read_leases",
         lambda: {
             "leases": [
-                {"leaseId": "X", "targetId": "ORPHAN-TAB", "owner": "session-dead", "port": 1, "sessionDir": missing_dir, "protected": False, "updatedAt": 1},
-            ]
+                {"leaseId": "X", "targetId": "ORPHAN-TAB", "owner": "session-dead", "port": 1, "sessionDir": missing_dir, "protected": False, "updatedAt": 1}]
         },
     )
     monkeypatch.setattr(tl.cdp, "close_tab", lambda port, tid: closed.append(tid) or True)
@@ -153,8 +149,7 @@ def test_gc_orphan_leases_keeps_protected_tabs_even_without_session_dir(monkeypa
         "read_leases",
         lambda: {
             "leases": [
-                {"leaseId": "P", "targetId": "PROTECTED-TAB", "owner": "session-old", "port": 1, "sessionDir": missing_dir, "protected": True, "updatedAt": 1},
-            ]
+                {"leaseId": "P", "targetId": "PROTECTED-TAB", "owner": "session-old", "port": 1, "sessionDir": missing_dir, "protected": True, "updatedAt": 1}]
         },
     )
     monkeypatch.setattr(tl.cdp, "close_tab", lambda port, tid: closed.append(tid) or True)
@@ -176,8 +171,7 @@ def test_matching_tab_owner_filters_to_owned_live_tabs(monkeypatch):
         "page_tabs",
         lambda port: [
             {"id": "A", "type": "page", "url": "https://x.example/"},
-            {"id": "B", "type": "page", "url": "https://x.example/"},
-        ],
+            {"id": "B", "type": "page", "url": "https://x.example/"}],
     )
     monkeypatch.setattr(tl, "live_tab_ids", lambda port: {"A", "B"})
     monkeypatch.setattr(
@@ -205,8 +199,7 @@ def test_current_session_lease_picks_matching_session(monkeypatch):
         lambda: {
             "leases": [
                 {"leaseId": "L1", "targetId": "A", "owner": "session-default", "port": 1, "updatedAt": 2},
-                {"leaseId": "L2", "targetId": "B", "owner": owner, "port": 1, "updatedAt": 1},
-            ]
+                {"leaseId": "L2", "targetId": "B", "owner": owner, "port": 1, "updatedAt": 1}]
         },
     )
     assert tl.current_session_lease(1)["targetId"] == "B"
@@ -222,8 +215,7 @@ def test_eviction_preserves_one_tab_per_session(monkeypatch):
             "leases": [
                 {"leaseId": "L1", "targetId": "A1", "owner": "session-alpha", "updatedAt": 1, "protected": False},
                 {"leaseId": "L2", "targetId": "A2", "owner": "session-alpha", "updatedAt": 5, "protected": False},
-                {"leaseId": "L3", "targetId": "B1", "owner": "session-beta", "updatedAt": 2, "protected": False},
-            ]
+                {"leaseId": "L3", "targetId": "B1", "owner": "session-beta", "updatedAt": 2, "protected": False}]
         },
     )
     candidates = tl._pick_eviction_candidates(["A1", "A2", "B1"], set(), 2)
@@ -243,8 +235,7 @@ def test_eviction_emits_cap_pressure_when_only_one_per_session(monkeypatch):
             "leases": [
                 {"leaseId": "L1", "targetId": "A1", "owner": "session-a", "role": "primary", "updatedAt": 1, "protected": False},
                 {"leaseId": "L2", "targetId": "B1", "owner": "session-b", "role": "primary", "updatedAt": 2, "protected": False},
-                {"leaseId": "L3", "targetId": "C1", "owner": "session-c", "role": "primary", "updatedAt": 3, "protected": False},
-            ]
+                {"leaseId": "L3", "targetId": "C1", "owner": "session-c", "role": "primary", "updatedAt": 3, "protected": False}]
         },
     )
     monkeypatch.setattr(tl, "append_event", lambda kind, payload=None: events.append(kind))

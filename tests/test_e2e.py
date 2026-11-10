@@ -19,7 +19,7 @@ TIMEOUT = 30
 
 def ab(*args: str, timeout: int = TIMEOUT) -> dict:
     """Run ab command and return parsed JSON output."""
-    cmd = [AB, *args, "--compact"]
+    cmd = [AB, *args, ""]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     stdout = result.stdout.strip()
     # Handle multi-line output (take last JSON line)
@@ -72,7 +72,7 @@ class TestCliBasics:
         assert "ok" in result
 
     def test_unknown_command_exit_code(self):
-        r = subprocess.run([AB, "nonexistent", "--compact"], capture_output=True, text=True)
+        r = subprocess.run([AB, "nonexistent", ""], capture_output=True, text=True)
         assert r.returncode != 0
 
     def test_jq_filter(self):
@@ -113,8 +113,7 @@ class TestBatch:
         commands = json.dumps(
             [
                 {"cmd": "schema"},
-                {"cmd": "schema"},
-            ]
+                {"cmd": "schema"}]
         )
         result = ab("batch", "--commands", commands)
         assert result.get("ok") is True
@@ -124,8 +123,7 @@ class TestBatch:
         commands = json.dumps(
             [
                 {"cmd": "schema"},
-                {"cmd": "schema", "if_prev_ok": True},
-            ]
+                {"cmd": "schema", "if_prev_ok": True}]
         )
         result = ab("batch", "--commands", commands)
         assert result.get("ok") is True
@@ -134,8 +132,7 @@ class TestBatch:
     def test_batch_variable_store(self):
         commands = json.dumps(
             [
-                {"cmd": "schema", "store_as": "schema_result"},
-            ]
+                {"cmd": "schema", "store_as": "schema_result"}]
         )
         result = ab("batch", "--commands", commands)
         assert result.get("ok") is True
@@ -160,11 +157,11 @@ class TestVault:
 
 class TestExitCodes:
     def test_success_exit_0(self):
-        r = subprocess.run([AB, "schema", "--compact"], capture_output=True, text=True)
+        r = subprocess.run([AB, "schema", ""], capture_output=True, text=True)
         assert r.returncode == 0
 
     def test_invalid_args_exit_2(self):
-        r = subprocess.run([AB, "--compact"], capture_output=True, text=True)
+        r = subprocess.run([AB, ""], capture_output=True, text=True)
         assert r.returncode == 2
 
 

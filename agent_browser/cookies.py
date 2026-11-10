@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import cdp, live
-from .config import LIVE_PORT, USER_CHROME_COOKIES, USER_CHROME_PROFILE, WINDOWS_HOME
+from .config import HOME, IS_DARWIN, LIVE_PORT, USER_CHROME_COOKIES, USER_CHROME_PROFILE, WINDOWS_HOME
 from .windows_ps import run_pwsh
 
 CHROME_EPOCH_DELTA = 11644473600
@@ -24,14 +24,24 @@ def _domain_clause(domain: str | None) -> tuple[str, tuple[Any, ...]]:
     return " WHERE host_key LIKE ?", (f"%{domain.lstrip('.')}%",)
 
 
+def _chrome_user_data_dir() -> Path:
+    if IS_DARWIN:
+        return HOME / "Library/Application Support/Google/Chrome"
+    return WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data"
+
+
 def _fallback_cookie_paths(primary: Path, *, all_profiles: bool = False) -> list[Path]:
     paths = [primary]
     if not all_profiles:
         return paths
-    user_data = WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data"
-    profiles = [p.name for p in sorted(user_data.iterdir()) if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile "))]
+    user_data = _chrome_user_data_dir()
+    try:
+        entries = sorted(user_data.iterdir()) if user_data.is_dir() else []
+    except OSError:
+        return paths
+    profiles = [p.name for p in entries if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile "))]
     for profile in profiles:
-        p = user_data / profile / "Network/Cookies"
+        p = user_data / profile / ("Cookies" if IS_DARWIN else "Network/Cookies")
         if p not in paths:
             paths.append(p)
     return paths

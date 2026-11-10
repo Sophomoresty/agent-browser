@@ -67,12 +67,15 @@ function requestIdFromParams(params) {
   return String(params.requestId || params.loaderId || '');
 }
 function shouldKeep(sess, method, params) {
-  const filter = String(sess.filter || '');
+  const filter = String(sess.filter || '').trim();
   if (!filter) return true;
   const url = urlFromParams(method, params);
   const requestId = requestIdFromParams(params);
+  // Support simple OR tokens: "aipaycards|wallet|/api/" (substring each).
+  // Previously treated the whole string as one literal includes(), so pipe filters matched nothing.
+  const tokens = filter.split('|').map((t) => t.trim()).filter(Boolean);
   if (url) {
-    const matched = url.includes(filter);
+    const matched = tokens.length === 0 ? true : tokens.some((t) => url.includes(t));
     if (matched && requestId) sess.matchedRequestIds.add(requestId);
     return matched;
   }

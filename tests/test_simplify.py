@@ -76,8 +76,7 @@ class TestSimplifyRefs:
             {"tag": "div"},
             {"tag": "button"},
             {"tag": "span"},
-            {"tag": "input"},
-        ]
+            {"tag": "input"}]
         result = simplify_refs(refs)
         assert len(result) == 3
 

@@ -19,8 +19,8 @@ def test_usage_audit_strict_blocks_repeated_look_without_high_level(capsys, tmp_
         capsys,
         tmp_path,
         """
-        agent-browser-cli look --compact
-        agent-browser-cli fetch /api/me --compact
+        agent-browser-cli look
+        agent-browser-cli fetch /api/me
         """,
         strict=True,
     )
@@ -36,9 +36,9 @@ def test_usage_audit_accepts_high_level_extract_and_jsh_handoff(capsys, tmp_path
         capsys,
         tmp_path,
         """
-        agent-browser-cli task extract https://target.example --mode links --compact
-        agent-browser-cli fetch /api/me --compact
-        jsh cdp capture-current --filter api --compact
+        agent-browser-cli task extract https://target.example --mode links
+        agent-browser-cli fetch /api/me
+        jsh cdp capture-current --filter api
         """,
         strict=True,
     )
@@ -53,7 +53,7 @@ def test_usage_audit_non_strict_reports_but_does_not_fail(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli look --compact\nagent-browser-cli fetch /x --compact\n",
+        "agent-browser-cli look \nagent-browser-cli fetch /x \n",
         strict=False,
     )
 
@@ -66,7 +66,7 @@ def test_usage_audit_does_not_treat_artifact_path_as_download_task(capsys, tmp_p
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli task extract https://target.example --mode links --out-dir /tmp/codex-cli-artifacts/agent-browser/x --compact\n",
+        "agent-browser-cli task extract https://target.example --mode links --out-dir /tmp/codex-cli-artifacts/agent-browser/x \n",
         strict=True,
     )
 
@@ -99,7 +99,7 @@ def test_usage_audit_accepts_top_level_download_alias(capsys, tmp_path):
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli download https://target.example/a.pdf -o /tmp/a.pdf --compact\n",
+        "agent-browser-cli download https://target.example/a.pdf -o /tmp/a.pdf \n",
         strict=True,
     )
 
@@ -113,8 +113,8 @@ def test_usage_audit_accepts_jshook_handoff_word(capsys, tmp_path):
         capsys,
         tmp_path,
         """
-        agent-browser-cli fetch /api/a --compact
-        agent-browser-cli fetch /api/b --compact
+        agent-browser-cli fetch /api/a
+        agent-browser-cli fetch /api/b
         switch to jshook for replay
         """,
         strict=True,
@@ -129,7 +129,7 @@ def test_usage_audit_blocks_download_intent_without_task_download(capsys, tmp_pa
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "need download browser-backed file\nagent-browser-cli look --compact\n",
+        "need download browser-backed file\nagent-browser-cli look \n",
         strict=True,
     )
 
@@ -141,7 +141,7 @@ def test_usage_audit_reports_cookie_sync_dry_run_without_execute_as_p4(capsys, t
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli cookie-sync --domain example.com --dry-run --compact\n",
+        "agent-browser-cli cookie-sync --domain example.com --dry-run \n",
         strict=True,
     )
 
@@ -157,9 +157,9 @@ def test_usage_audit_blocks_reverse_fetch_without_jsh(capsys, tmp_path):
         tmp_path,
         """
         token replay required
-        agent-browser-cli task extract https://target.example --mode links --compact
-        agent-browser-cli fetch /api/a --compact
-        agent-browser-cli fetch /api/b --compact
+        agent-browser-cli task extract https://target.example --mode links
+        agent-browser-cli fetch /api/a
+        agent-browser-cli fetch /api/b
         """,
         strict=True,
     )
@@ -173,7 +173,7 @@ def test_usage_audit_blocks_repeated_look_only_without_high_level(capsys, tmp_pa
     code, payload = run_usage_audit(
         capsys,
         tmp_path,
-        "agent-browser-cli look --compact\nagent-browser-cli scan-page --mode all --compact\n",
+        "agent-browser-cli look \nagent-browser-cli scan-page --mode all \n",
         strict=True,
     )
 
@@ -184,7 +184,7 @@ def test_usage_audit_blocks_repeated_look_only_without_high_level(capsys, tmp_pa
 def test_audit_fails_when_usage_session_has_p3(monkeypatch, capsys, tmp_path):
     session = tmp_path / "bad.jsonl"
     session.write_text(
-        "agent-browser-cli look --compact\nagent-browser-cli fetch /x --compact\n", encoding="utf-8"
+        "agent-browser-cli look \nagent-browser-cli fetch /x \n", encoding="utf-8"
     )
 
     monkeypatch.setattr(schema.bridge, "_windows_extension_dir", lambda: {"ok": True})

@@ -14,7 +14,7 @@ from agent_browser.transport import ws_cdp_call
 _BODY_CACHE_DIR = Path(
     os.environ.get("AB_NETWORK_BODY_DIR", os.path.expanduser("~/.local/share/agent-browser/network_bodies"))
 )
-_MAX_BODY_MEMORY = 1024 * 1024  # 1MB — larger bodies go to disk
+_MAX_BODY_MEMORY = 1024 * 1024 # 1MB — larger bodies go to disk
 
 
 class NetworkBodyCapture:

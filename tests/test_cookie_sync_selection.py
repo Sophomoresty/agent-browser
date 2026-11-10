@@ -33,8 +33,7 @@ def test_auto_cookie_sync_dry_run_uses_live_when_live_has_only_third_party_cooki
             "count": 2,
             "cookies": [
                 {"host_key": ".try-chatapi.com", "name": "__stripe_mid", "path": "/", "value": "m"},
-                {"host_key": ".try-chatapi.com", "name": "__stripe_sid", "path": "/", "value": "s"},
-            ],
+                {"host_key": ".try-chatapi.com", "name": "__stripe_sid", "path": "/", "value": "s"}],
         }
 
     def fake_sqlite(domain, *, limit, include_values, all_profiles):
@@ -90,8 +89,7 @@ def test_cookie_sync_execute_syncs_third_party_cookies_when_no_auth_candidates(m
             "cookies": [
                 {"host_key": ".linux.do", "name": "cf_clearance", "path": "/", "value": "clear"},
                 {"host_key": ".linux.do", "name": "_cfuvid", "path": "/", "value": "vid"},
-                {"host_key": ".linux.do", "name": "g_state", "path": "/", "value": "g"},
-            ],
+                {"host_key": ".linux.do", "name": "g_state", "path": "/", "value": "g"}],
         }
 
     def fake_bridge(*args, **kwargs):
@@ -115,8 +113,7 @@ def test_cookie_sync_execute_syncs_third_party_cookies_when_no_auth_candidates(m
                     "cookies": [
                         {"domain": ".linux.do", "name": "cf_clearance", "path": "/", "value": "clear"},
                         {"domain": ".linux.do", "name": "_cfuvid", "path": "/", "value": "vid"},
-                        {"domain": ".linux.do", "name": "g_state", "path": "/", "value": "g"},
-                    ]
+                        {"domain": ".linux.do", "name": "g_state", "path": "/", "value": "g"}]
                 }
             },
         }
@@ -159,8 +156,7 @@ def test_cookie_sync_execute_writes_all_available_cookies_even_when_sqlite_locke
             "cookies": [],
             "checked": [
                 {"path": "Default/Network/Cookies", "exists": True, "ok": False, "error": "Permission denied"},
-                {"path": "Profile 1/Network/Cookies", "exists": True, "ok": True, "error": None},
-            ],
+                {"path": "Profile 1/Network/Cookies", "exists": True, "ok": True, "error": None}],
         }
 
     bridge_calls = {}
@@ -205,6 +201,8 @@ def test_cookie_sync_execute_writes_all_available_cookies_even_when_sqlite_locke
 
 
 def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkeypatch, capsys):
+    monkeypatch.setattr(tasks, "IS_DARWIN", False)
+
     def fake_live(domain, *, port, limit, include_values=True, **kwargs):
         return {
             "ok": True,
@@ -223,8 +221,7 @@ def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkey
             "count": 0,
             "cookies": [],
             "checked": [
-                {"path": "Default/Network/Cookies", "exists": True, "ok": False, "error": "Permission denied"},
-            ],
+                {"path": "Default/Network/Cookies", "exists": True, "ok": False, "error": "Permission denied"}],
         }
 
     monkeypatch.setattr(tasks, "live_cookie_rows", fake_live)
@@ -238,7 +235,7 @@ def test_auto_cookie_sync_dry_run_reports_live_primary_when_sqlite_locked(monkey
     assert payload["failure"]["error_class"] == "cookie_source_locked"
     assert (
         payload["failure"]["recovery"]["command"]
-        == "agent-browser-cli cookie-sync --domain linux.do --source live --dry-run --compact"
+        == "agent-browser-cli cookie-sync --domain linux.do --source live --dry-run "
     )
     assert "fully exit user Chrome" not in payload["failure"]["recovery"]["requires"][0]
     assert "fallback_command" in payload["failure"]["recovery"]
@@ -250,15 +247,13 @@ def test_candidate_cookie_urls_only_include_related_hosts():
         [
             {"url": "https://pixel.try-chatapi.com/path"},
             {"url": "https://nottry-chatapi.com/"},
-            {"url": "chrome://settings/"},
-        ],
+            {"url": "chrome://settings/"}],
     )
 
     assert urls == [
         "https://try-chatapi.com/",
         "http://try-chatapi.com/",
-        "https://pixel.try-chatapi.com/path",
-    ]
+        "https://pixel.try-chatapi.com/path"]
 
 
 def test_candidate_cookie_urls_use_immediate_parent_not_public_suffix():
@@ -269,7 +264,33 @@ def test_candidate_cookie_urls_use_immediate_parent_not_public_suffix():
     assert "https://co.uk/" not in urls
 
 
+def test_darwin_cookie_sync_skips_sqlite_when_live_empty(monkeypatch, capsys):
+    monkeypatch.setattr(tasks, "IS_DARWIN", True)
+    monkeypatch.setattr(
+        tasks,
+        "live_cookie_rows",
+        lambda *a, **k: {"ok": True, "count": 0, "cookies": []},
+    )
+
+    def fail_sqlite(*args, **kwargs):
+        raise AssertionError("Darwin must not read sqlite cookies")
+
+    monkeypatch.setattr(tasks, "read_user_cookie_rows", fail_sqlite)
+    monkeypatch.setattr(tasks.live_bridge, "start_live_bridge", lambda *a, **k: {"ok": True})
+    code, payload = run_cookie_sync(capsys)
+    assert code != 0
+    assert payload["failure"]["error_class"] == "cookie_sync_darwin_live_required"
+
+
+def test_fallback_cookie_paths_missing_user_data_does_not_raise(monkeypatch, tmp_path):
+    monkeypatch.setattr(cookie_mod, "IS_DARWIN", False)
+    monkeypatch.setattr(cookie_mod, "WINDOWS_HOME", tmp_path / "missing-user")
+    primary = tmp_path / "Cookies"
+    assert cookie_mod._fallback_cookie_paths(primary, all_profiles=True) == [primary]
+
+
 def test_fallback_cookie_paths_defaults_to_primary_profile_only(monkeypatch, tmp_path):
+    monkeypatch.setattr(cookie_mod, "IS_DARWIN", False)
     monkeypatch.setattr(cookie_mod, "WINDOWS_HOME", tmp_path)
     primary = tmp_path / "AppData/Local/Google/Chrome/User Data/Default/Network/Cookies"
     (tmp_path / "AppData/Local/Google/Chrome/User Data/Default/Network").mkdir(parents=True)
@@ -296,8 +317,7 @@ def test_live_cookie_rows_filters_unrelated_cookie_domains(monkeypatch):
             "result": {
                 "data": [
                     {"domain": ".try-chatapi.com", "name": "session", "path": "/", "value": "ok"},
-                    {"domain": ".nottry-chatapi.com", "name": "session", "path": "/", "value": "bad"},
-                ]
+                    {"domain": ".nottry-chatapi.com", "name": "session", "path": "/", "value": "bad"}]
             },
         }
 
@@ -355,7 +375,7 @@ def test_explicit_live_execute_no_cookies_reports_diagnostic_not_sqlite(monkeypa
     assert payload["summary"] == "no cookies available; execute skipped"
     assert payload["data"]["sourceMode"] == "live"
     assert payload["failure"]["error_class"] == "auth_state_missing"
-    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli live cookies --domain getoken.tech --compact"
+    assert payload["failure"]["recovery"]["command"] == "agent-browser-cli live cookies --domain getoken.tech "
     assert payload["failure"]["symptoms"] == [
         "live extension found no cookies for requested domain; this is not a sqlite lock"
     ]

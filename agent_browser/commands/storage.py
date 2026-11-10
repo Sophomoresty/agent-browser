@@ -77,7 +77,7 @@ def _live_storage(args: argparse.Namespace) -> tuple[dict[str, Any] | None, dict
                 failure={
                     "error_class": "tab_no_match",
                     "symptoms": [selected.get("error", "")],
-                    "recovery": {"command": "agent-browser-cli go <origin> --compact"},
+                    "recovery": {"command": "agent-browser-cli go <origin> "},
                 },
             ),
             compact=args.compact,
@@ -149,7 +149,7 @@ def cmd_storage_find(args: argparse.Namespace) -> int:
             else {
                 "error_class": "storage_key_missing",
                 "symptoms": [args.key],
-                "recovery": {"command": "agent-browser-cli look --compact"},
+                "recovery": {"command": "agent-browser-cli look "},
             },
         ),
         compact=args.compact,

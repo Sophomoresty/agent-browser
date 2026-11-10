@@ -198,7 +198,7 @@ def _execute_single(
         # error envelope straight to the real stdout and corrupts the batch JSON.
         with redirect_stdout(buf):
             parser = build_parser()
-            parsed = parser.parse_args(["--compact", *argv])
+            parsed = parser.parse_args(["", *argv])
             parsed.compact = True
             ret = int(parsed.func(parsed) or 0)
         output = buf.getvalue().strip()

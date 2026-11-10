@@ -12,6 +12,7 @@ from typing import Any
 
 from .cdp_session_node import CDP_SESSION_NODE
 from .config import BRIDGE_PORT, CDP_SESSION_PID_FILE, CDP_SESSION_PORT, CDP_SESSION_SCRIPT, STATE_DIR
+from .node_runtime import node_env
 
 
 def _http_json(
@@ -123,7 +124,12 @@ def ensure_session(
         }
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     CDP_SESSION_SCRIPT.write_text(CDP_SESSION_NODE, encoding="utf-8")
-    env = {**os.environ, "AGENT_BROWSER_CDP_SESSION_PORT": str(port), "AGENT_BROWSER_CDP_TARGET_PORT": str(target_port)}
+    env = node_env(
+        {
+            "AGENT_BROWSER_CDP_SESSION_PORT": str(port),
+            "AGENT_BROWSER_CDP_TARGET_PORT": str(target_port),
+        }
+    )
     proc = subprocess.Popen(
         ["node", str(CDP_SESSION_SCRIPT)],
         stdin=subprocess.DEVNULL,

@@ -26,7 +26,7 @@ def _resolve_target(port: int, target_id: str | None) -> dict[str, Any] | None:
     try:
         from agent_browser.state import read_refs
 
-        sticky_id = read_refs().get("targetId")
+        sticky_id = read_refs(port=port).get("targetId")
     except Exception:
         sticky_id = None
     if sticky_id:
@@ -143,7 +143,7 @@ def cmd_network(args: argparse.Namespace) -> int:
                 "network.start",
                 "target_not_found",
                 error_class="target_not_found",
-                recovery="agent-browser-cli open-new-tab about:blank --compact",
+                recovery="agent-browser-cli open-new-tab about:blank ",
                 compact=args.compact,
             )
         sess = cdp_session.attach(
@@ -181,7 +181,7 @@ def cmd_network(args: argparse.Namespace) -> int:
                 else {
                     "error_class": str(sess.get("error") or "cdp_session_attach_failed"),
                     "symptoms": [str(sess.get("error") or "attach failed")],
-                    "recovery": {"command": "agent-browser-cli bridge-up --compact"},
+                    "recovery": {"command": "agent-browser-cli bridge-up "},
                 },
             ),
             compact=args.compact,
@@ -230,7 +230,7 @@ def cmd_network(args: argparse.Namespace) -> int:
             else {
                 "error_class": "network_command_failed",
                 "symptoms": [str(raw.get("error") or "cdp_session_events_failed")],
-                "recovery": {"command": "agent-browser-cli network start --compact"},
+                "recovery": {"command": "agent-browser-cli network start "},
             }
         )
         return emit(
@@ -254,7 +254,7 @@ def cmd_network(args: argparse.Namespace) -> int:
                 "network.inspect",
                 "request_not_found",
                 error_class="request_not_found",
-                recovery="agent-browser-cli network list --compact",
+                recovery="agent-browser-cli network list ",
                 compact=args.compact,
             )
         body = None
@@ -264,7 +264,7 @@ def cmd_network(args: argparse.Namespace) -> int:
                 failure = {
                     "error_class": "target_id_required_for_body",
                     "symptoms": ["request has no targetId and --target-id was not provided"],
-                    "recovery": {"command": "agent-browser-cli network list --compact"},
+                    "recovery": {"command": "agent-browser-cli network list "},
                 }
                 return emit(
                     make(
@@ -294,7 +294,7 @@ def cmd_network(args: argparse.Namespace) -> int:
                 "network.diff",
                 "request_pair_not_found",
                 error_class="request_pair_not_found",
-                recovery="agent-browser-cli network list --compact",
+                recovery="agent-browser-cli network list ",
                 compact=args.compact,
             )
         data = {

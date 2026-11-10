@@ -12,11 +12,10 @@ from agent_browser.agent_output import (
     emit_agent_error,
     format_action_result,
     format_changes,
-    is_agent_mode,
+    is_human_mode,
 )
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import dom_signature, page_snapshot
-from agent_browser.config import FACADE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.state import append_event, read_refs
 
@@ -24,8 +23,17 @@ KNOWN_ACTIONS = ("click", "fill", "type", "press", "scroll", "get", "select", "h
 
 
 def cmd_do(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", None) or FACADE_PORT
+    from agent_browser.facade_common import emit_route_failure, resolve_command_port
+
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("do", route, args)
+    port, label = route["port"], route.get("live_label")
     if getattr(args, "batch", None):
+        if label:
+            if is_human_mode(args):
+                return emit_agent_error("--batch not supported with --label")
+            return emit(make(False, "do", "--batch not supported with --label"), compact=True)
         return _cmd_do_batch(args, port)
     ref = getattr(args, "ref", "") or ""
     action = getattr(args, "action", "") or "click"
@@ -36,20 +44,23 @@ def cmd_do(args: argparse.Namespace) -> int:
         positional_value=getattr(args, "positional_value", None),
     )
 
+    if label:
+        return _cmd_do_label(args, label, ref, action, value)
+
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("no page open. Use: ab go <url>")
         return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
 
     tab = tab_result["tab"]
-    refs_state = read_refs()
+    refs_state = read_refs(port=port)
     refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
     target_id = refs_state.get("targetId") or tab["id"]
     frame = getattr(args, "frame", None)
 
     if not ref:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("missing ref. Use: ab do @e1 click")
         return emit(make(False, "do", "ref required"), compact=True)
 
@@ -59,7 +70,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     if frame:
         result = _dispatch_action(port, target_id, {"cssSelector": ref, "ref": ref}, action, value, refs, frame=frame)
         append_event("do", {"ref": ref, "action": action, "frame": frame, "ok": result.get("ok")})
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent(format_action_result(result, ref=ref, action=action))
         return emit(
             make(
@@ -74,12 +85,12 @@ def cmd_do(args: argparse.Namespace) -> int:
     try:
         idx = int(str(ref).lstrip("@e")) - 1
     except ValueError:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error(f"invalid ref: {ref}. Format: @e1, @e2, ...")
         return emit(make(False, "do", f"invalid ref: {ref}"), compact=True)
 
     if idx < 0 or idx >= len(refs):
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error(f"ref {ref} not found ({len(refs)} available). Run: ab look")
         return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}), compact=True)
 
@@ -137,7 +148,7 @@ def cmd_do(args: argparse.Namespace) -> int:
 
     append_event("do", {"ref": ref, "action": action, "ok": result.get("ok")})
 
-    if is_agent_mode(args):
+    if is_human_mode(args):
         line = format_action_result(result, ref=ref, action=action)
         if wait_info is not None:
             line += f"\nwait {wait_info['target']}: {'satisfied' if wait_info['satisfied'] else 'TIMEOUT'}"
@@ -208,16 +219,16 @@ def _key_descriptor(key: str) -> dict[str, Any]:
     `dispatchEvent(KeyboardEvent)` shim never could do."""
     k = (key or "Enter").strip()
     table = {
-        "Enter":     {"key": "Enter",      "code": "Enter",     "vk": 13, "text": "\r"},
-        "Return":    {"key": "Enter",      "code": "Enter",     "vk": 13, "text": "\r"},
-        "Tab":       {"key": "Tab",        "code": "Tab",       "vk": 9,  "text": "\t"},
-        "Escape":    {"key": "Escape",     "code": "Escape",    "vk": 27, "text": ""},
-        "Esc":       {"key": "Escape",     "code": "Escape",    "vk": 27, "text": ""},
-        "Backspace": {"key": "Backspace",  "code": "Backspace", "vk": 8,  "text": ""},
-        "Space":     {"key": " ",          "code": "Space",     "vk": 32, "text": " "},
-        "ArrowDown": {"key": "ArrowDown",  "code": "ArrowDown", "vk": 40, "text": ""},
-        "ArrowUp":   {"key": "ArrowUp",    "code": "ArrowUp",   "vk": 38, "text": ""},
-        "ArrowLeft": {"key": "ArrowLeft",  "code": "ArrowLeft", "vk": 37, "text": ""},
+        "Enter": {"key": "Enter", "code": "Enter", "vk": 13, "text": "\r"},
+        "Return": {"key": "Enter", "code": "Enter", "vk": 13, "text": "\r"},
+        "Tab": {"key": "Tab", "code": "Tab", "vk": 9, "text": "\t"},
+        "Escape": {"key": "Escape", "code": "Escape", "vk": 27, "text": ""},
+        "Esc": {"key": "Escape", "code": "Escape", "vk": 27, "text": ""},
+        "Backspace": {"key": "Backspace", "code": "Backspace", "vk": 8, "text": ""},
+        "Space": {"key": " ", "code": "Space", "vk": 32, "text": " "},
+        "ArrowDown": {"key": "ArrowDown", "code": "ArrowDown", "vk": 40, "text": ""},
+        "ArrowUp": {"key": "ArrowUp", "code": "ArrowUp", "vk": 38, "text": ""},
+        "ArrowLeft": {"key": "ArrowLeft", "code": "ArrowLeft", "vk": 37, "text": ""},
         "ArrowRight":{"key": "ArrowRight", "code": "ArrowRight","vk": 39, "text": ""},
     }
     spec = table.get(k)
@@ -332,17 +343,17 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
     try:
         steps = json.loads(args.batch)
     except (json.JSONDecodeError, TypeError) as exc:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error(f"invalid --batch JSON: {exc}")
         return emit(make(False, "do", "invalid --batch JSON", data={"error": str(exc)}), compact=True)
     if not isinstance(steps, list) or not steps:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("--batch must be a non-empty JSON array of steps")
         return emit(make(False, "do", "--batch must be a non-empty array"), compact=True)
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("no page open. Use: ab go <url>")
         return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
 
@@ -352,7 +363,7 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
         ref = str(step.get("ref") or "")
         action = str(step.get("action") or "click")
         value = step.get("value")
-        refs_state = read_refs()
+        refs_state = read_refs(port=port)
         refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
         target_id = refs_state.get("targetId") or tab_result["tab"]["id"]
         try:
@@ -379,7 +390,7 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             if not step.get("continueOnError"):
                 break
 
-    if is_agent_mode(args):
+    if is_human_mode(args):
         lines = [
             f"step {r['step']} {r.get('action', '')} {r['ref']}: {'OK' if r['ok'] else 'FAIL ' + str(r.get('error') or (r.get('result') or {}).get('error', ''))}"
             for r in results
@@ -546,15 +557,18 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
 
     x = float(rect["x"])
     y = float(rect["y"])
-    front = cdp.tab_cdp_call(
-        port,
-        target_id,
-        "Page.bringToFront",
-        {},
-        timeout=8.0,
-    )
-    if not front.get("ok"):
-        return {"ok": False, "error": front.get("error", "bring_to_front_failed")}
+    from agent_browser.bridge import chrome_is_user_visible
+
+    if chrome_is_user_visible():
+        front = cdp.tab_cdp_call(
+            port,
+            target_id,
+            "Page.bringToFront",
+            {},
+            timeout=8.0,
+        )
+        if not front.get("ok"):
+            return {"ok": False, "error": front.get("error", "bring_to_front_failed")}
     moved = cdp.tab_cdp_call(
         port,
         target_id,
@@ -617,3 +631,59 @@ _DO_SCRIPT = """
   return {ok:false, error:'unsupported action: '+action};
 })(__PAYLOAD__)
 """
+
+
+def _cmd_do_label(args: argparse.Namespace, label: str, ref: str, action: str, value: Any) -> int:
+    from agent_browser.label_route import label_eval
+
+    _LABEL_ACTIONS = ("click", "fill", "type", "press", "get", "scroll")
+
+    if not ref:
+        if is_human_mode(args):
+            return emit_agent_error("missing selector. Use: ab do '#selector' click --label X")
+        return emit(make(False, "do", "ref required"), compact=True)
+
+    if ref.startswith("@e"):
+        if is_human_mode(args):
+            return emit_agent_error("@eN refs unavailable in --label mode. Use CSS selector instead.")
+        return emit(make(False, "do", "@eN refs not supported in label mode"), compact=True)
+
+    if action not in _LABEL_ACTIONS:
+        if is_human_mode(args):
+            return emit_agent_error(f"unsupported action for --label: {action}. Supported: {', '.join(_LABEL_ACTIONS)}")
+        return emit(make(False, "do", f"unsupported action: {action}"), compact=True)
+
+    js = _label_action_js(ref, action, value)
+    result = label_eval(label, js, timeout=15.0, prefer_tab=getattr(args, "tab", None))
+    if not result.get("ok"):
+        if is_human_mode(args):
+            return emit_agent_error(result.get("error", "label do failed"))
+        return emit(make(False, "do", "failed", data=result), compact=True)
+
+    try:
+        data = json.loads(result["result"]) if isinstance(result.get("result"), str) else result.get("result", {})
+    except Exception:
+        data = {"raw": result.get("result")}
+
+    ok = data.get("ok", False) if isinstance(data, dict) else True
+    if is_human_mode(args):
+        if not ok:
+            return emit_agent_error(data.get("error", "action failed") if isinstance(data, dict) else "failed")
+        return emit_agent(f"{action} on '{ref}' done")
+    return emit(make(ok, "do", "done" if ok else "failed", data=data), compact=True)
+
+
+def _label_action_js(selector: str, action: str, value: Any) -> str:
+    val_js = json.dumps(value or "")
+    sel_js = json.dumps(selector)
+    return (
+        f"(function(){{ var e=document.querySelector({sel_js});"
+        f"if(!e) return JSON.stringify({{ok:false,error:'not found: '+{sel_js}}});"
+        f"e.scrollIntoView({{block:'center'}});"
+        f"if('{action}'==='click'){{e.click();return JSON.stringify({{ok:true,action:'{action}',url:location.href}});}}"
+        f"if('{action}'==='fill'||'{action}'==='type'){{e.focus();e.value={val_js};e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return JSON.stringify({{ok:true,action:'{action}'}});}}"
+        f"if('{action}'==='press'){{e.focus();e.dispatchEvent(new KeyboardEvent('keydown',{{key:{val_js},bubbles:true}}));e.dispatchEvent(new KeyboardEvent('keyup',{{key:{val_js},bubbles:true}}));return JSON.stringify({{ok:true,action:'{action}'}});}}"
+        f"if('{action}'==='get')return JSON.stringify({{ok:true,text:(e.innerText||e.value||'').slice(0,500)}});"
+        f"if('{action}'==='scroll'){{e.scrollIntoView({{block:'center',behavior:'smooth'}});return JSON.stringify({{ok:true,action:'scroll'}});}}"
+        f"return JSON.stringify({{ok:false,error:'unsupported: {action}'}});}})()"
+    )

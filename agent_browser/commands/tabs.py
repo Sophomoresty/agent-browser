@@ -18,6 +18,7 @@ from agent_browser.state import (
     read_owned_tabs,
     read_refs,
     touch_lease,
+    write_refs,
 )
 from agent_browser.target_lifecycle import (
     current_session_lease,
@@ -47,7 +48,7 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "invalid_args",
                     "symptoms": ["--dry-run and --execute are mutually exclusive"],
-                    "recovery": {"command": "agent-browser-cli browser-hygiene --phase pre --compact"},
+                    "recovery": {"command": "agent-browser-cli browser-hygiene --phase pre "},
                 },
             ),
             compact=args.compact,
@@ -62,7 +63,7 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
     expired = set(view["expired"])
     protected = set(view["protected"])
     foreign_owned = set(view["foreignOwned"])
-    sticky_target_id = str(read_refs().get("targetId") or "")
+    sticky_target_id = str(read_refs(port=args.port).get("targetId") or "")
     active_id = (
         sticky_target_id
         if sticky_target_id and target_ownership(sticky_target_id, session_owner_str(), args.port).get("ok")
@@ -200,6 +201,34 @@ def cmd_tabs_cleanup(args: argparse.Namespace) -> int:
 
 
 def cmd_list_tabs(args: argparse.Namespace) -> int:
+    label = getattr(args, "label", None)
+    if label and label in ("son", "union"):
+        from agent_browser.label_route import label_tabs
+
+        result = label_tabs(label)
+        if not result.get("ok"):
+            return emit(make(False, "list-tabs", result.get("error", "label tabs failed"), data=result), compact=args.compact)
+        rows = result.get("result")
+        tabs = rows if isinstance(rows, list) else []
+        out = []
+        for tab in tabs:
+            if not isinstance(tab, dict):
+                continue
+            url = str(tab.get("url") or "")
+            if url.startswith(("chrome://", "chrome-extension://", "devtools://")):
+                continue
+            out.append({
+                "id": tab.get("id"),
+                "title": (tab.get("title") or "")[:120],
+                "url": url[:200],
+                "active": bool(tab.get("active")),
+            })
+        out.sort(key=lambda t: not t["active"])
+        return emit(
+            make(True, "list-tabs", f"{len(out)} tab(s) for label '{label}'",
+                 data={"count": len(out), "tabs": out}),
+            compact=args.compact,
+        )
     tabs = cdp.tabs(getattr(args, "port", BRIDGE_PORT))
     view = owned_view(getattr(args, "port", BRIDGE_PORT))
     owned = set(view["owned"])
@@ -254,7 +283,7 @@ def cmd_open_tab(args: argparse.Namespace) -> int:
             else {
                 "error_class": "tab_open_failed",
                 "symptoms": [str(result.get("error") or "")],
-                "recovery": {"command": "agent-browser-cli bridge-up --compact"},
+                "recovery": {"command": "agent-browser-cli bridge-up "},
             },
         ),
         compact=args.compact,
@@ -303,7 +332,7 @@ def cmd_close_tab(args: argparse.Namespace) -> int:
             else {
                 "error_class": "tab_no_match",
                 "symptoms": [target_id],
-                "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                "recovery": {"command": "agent-browser-cli list-tabs "},
             },
         ),
         compact=args.compact,
@@ -330,20 +359,20 @@ def cmd_target(args: argparse.Namespace) -> int:
                 "target.resolve",
                 "target resolved" if ok else "target resolve failed",
                 data=result,
-                next_command=None if ok else "agent-browser-cli open-new-tab <url> --compact",
+                next_command=None if ok else "agent-browser-cli open-new-tab <url> ",
                 failure=None
                 if ok
                 else {
                     "error_class": str(result.get("error") or "tab_no_match"),
                     "symptoms": [str(result.get("target") or "")],
-                    "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                    "recovery": {"command": "agent-browser-cli list-tabs "},
                 },
             ),
             compact=args.compact,
         )
     if action == "current":
         port = getattr(args, "port", BRIDGE_PORT)
-        sticky_target_id = str(read_refs().get("targetId") or "")
+        sticky_target_id = str(read_refs(port=port).get("targetId") or "")
         sticky = target_ownership(sticky_target_id, session_owner_str(), port) if sticky_target_id else {}
         lease = sticky.get("lease") if sticky.get("ok") else current_session_lease(port)
         if lease:
@@ -408,7 +437,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 else {
                     "error_class": error,
                     "symptoms": [target_id, lease_id],
-                    "recovery": {"command": "agent-browser-cli target current --compact"},
+                    "recovery": {"command": "agent-browser-cli target current "},
                 },
             ),
             compact=args.compact,
@@ -452,6 +481,16 @@ def cmd_target(args: argparse.Namespace) -> int:
                 else:
                     if legacy_target(target_id):
                         mark_legacy_target_adopted(target_id)
+                    write_refs(
+                        {
+                            "targetId": target_id,
+                            "url": tab.get("url"),
+                            "refs": [],
+                            "generated_at": time.time(),
+                            "source": "target-adopt",
+                        },
+                        port=port,
+                    )
                     result = {"ok": True, "target": _tab_summary(tab), "targetId": target_id, "lease": lease}
         return emit(
             make(
@@ -485,7 +524,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "symptoms": [
                         str(getattr(args, "lease_id", "") or getattr(args, "target_id", "") or "missing target")
                     ],
-                    "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                    "recovery": {"command": "agent-browser-cli list-tabs "},
                 },
             ),
             compact=args.compact,
@@ -505,7 +544,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                     failure={
                         "error_class": "tab_no_match",
                         "symptoms": [tid],
-                        "recovery": {"command": "agent-browser-cli list-tabs --compact"},
+                        "recovery": {"command": "agent-browser-cli list-tabs "},
                     },
                 ),
                 compact=args.compact,

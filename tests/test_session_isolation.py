@@ -312,15 +312,17 @@ def test_owned_tabs_concurrent_registration_no_lost_update(tmp_path):
     # every tab must survive the read-modify-write interleaving.
     out = _run(
         """
-        import json, os, sys
-        from multiprocessing import Process
+        import json, os
+        from multiprocessing import get_context
         os.environ.setdefault("AB_SESSION_ID", "default")
         from agent_browser.state import add_owned_tabs, read_owned_tabs
 
         def worker(i):
             add_owned_tabs(["TAB_%03d" % i])
 
-        procs = [Process(target=worker, args=(i,)) for i in range(40)]
+        # macOS spawn cannot pickle nested targets from `python -c`.
+        ctx = get_context("fork")
+        procs = [ctx.Process(target=worker, args=(i,)) for i in range(40)]
         for p in procs: p.start()
         for p in procs: p.join()
         owned = read_owned_tabs()
@@ -350,7 +352,7 @@ def test_daemon_rejects_foreign_session(tmp_path):
         d.start_daemon()
         time.sleep(0.5)
         try:
-            same = d.send_to_daemon(["schema"])           # session "alpha"
+            same = d.send_to_daemon(["schema"]) # session "alpha"
             # Simulate a different-session client by overriding the pinned id
             # only for the outgoing payload.
             d.SESSION_ID = "beta"

@@ -10,7 +10,7 @@ from typing import Any
 
 from . import cdp
 from .bridge import _wsl_to_windows_path, windows_to_wsl_path
-from .config import WINDOWS_HOME
+from .config import IS_DARWIN, WINDOWS_HOME
 
 
 def _sha256(path: Path) -> str:
@@ -50,6 +50,22 @@ def prepare_upload_files(raw_files: list[str]) -> dict[str, Any]:
     source_paths, errors = _source_paths(raw_files)
     if errors:
         return {"ok": False, "error": "upload_file_unavailable", "errors": errors, "files": []}
+    if IS_DARWIN:
+        prepared = []
+        for source in source_paths:
+            native = str(source.resolve())
+            prepared.append(
+                {
+                    "sourcePath": str(source),
+                    "stagedPath": None,
+                    "windowsPath": native,
+                    "name": source.name,
+                    "size": source.stat().st_size,
+                    "sha256": _sha256(source),
+                    "staged": False,
+                }
+            )
+        return {"ok": True, "files": prepared, "windowsPaths": [item["windowsPath"] for item in prepared]}
     stamp = time.strftime("%Y%m%d-%H%M%S")
     staging_root = WINDOWS_HOME / "AppData/Local/agent-browser-cli/uploads" / stamp
     prepared: list[dict[str, Any]] = []
@@ -156,11 +172,14 @@ ws.on('open', async () => {
 });
 setTimeout(() => out({ok:false, error:'upload_timeout'}, 1), timeoutMs + 5000);
 """
+    from .node_runtime import node_env
+
     proc = subprocess.run(
         ["node", "-e", script, ws_url, json.dumps(selector), json.dumps(files), str(int(timeout * 1000))],
         capture_output=True,
         text=True,
         timeout=timeout + 8,
+        env=node_env(),
     )
     raw = (proc.stdout or "").strip()
     try:

@@ -9,14 +9,43 @@ import urllib.request
 from typing import Any
 
 from .config import STATE_DIR
+from .node_runtime import node_env
 
 LIVE_SCRIPT = STATE_DIR / "live-bridge.cjs"
 
 NODE_LIVE_BRIDGE = r"""
 const http = require('http');
 const WebSocket = require('ws');
+const { execFileSync } = require('child_process');
 const listenPort = Number(process.env.AGENT_BROWSER_LIVE_PORT || 28765);
 const state = { sessions: {}, results: {}, acks: {}, latest: null };
+
+function peerCommand(port) {
+  if (!port) return '';
+  try {
+    const out = execFileSync('/usr/sbin/lsof', ['-nP', '-iTCP:' + port, '-sTCP:ESTABLISHED', '-Fp'], { encoding: 'utf8', timeout: 2000 });
+    const pids = [];
+    for (const line of out.split(/\n/)) {
+      if (line.startsWith('p')) pids.push(line.slice(1).trim());
+    }
+    for (const pid of pids) {
+      if (!pid || pid === String(process.pid)) continue;
+      const cmd = execFileSync('/bin/ps', ['-p', pid, '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+      if (cmd) return cmd;
+    }
+  } catch (_) {}
+  return '';
+}
+
+// Official Google Chrome.app is the user's main browser. AB Test Chrome.app
+// stays on the extension's own label (managed / instance name). An unpacked
+// copy of the managed extension inside main Chrome still announces "managed";
+// retag those sockets to son so --label son reaches the main browser.
+function hostLabel(cmd) {
+  if (!cmd || cmd.includes('AB Test Chrome.app')) return '';
+  if (cmd.includes('/Applications/Google Chrome.app')) return 'son';
+  return '';
+}
 
 function sendJson(res, payload) {
   res.writeHead(200, {'content-type':'application/json'});
@@ -53,13 +82,16 @@ const server = http.createServer((req, res) => {
 });
 
 const wss = new WebSocket.Server({server});
-wss.on('connection', ws => {
+wss.on('connection', (ws, req) => {
   ws._label = 'managed';
+  ws._hostLabel = hostLabel(peerCommand(req.socket && req.socket.remotePort));
+  if (ws._hostLabel) ws._label = ws._hostLabel;
   ws.on('message', raw => {
     let data;
     try { data = JSON.parse(String(raw)); } catch (_) { return; }
     if (data.type === 'ext_ready' || data.type === 'tabs_update') {
-      if (data.label) ws._label = data.label;
+      if (data.label && !ws._hostLabel) ws._label = data.label;
+      if (ws._hostLabel) ws._label = ws._hostLabel;
       for (const tab of (data.tabs || [])) registerTab(ws, tab);
     } else if (data.type === 'ack') {
       state.acks[data.id || ''] = true;
@@ -141,7 +173,7 @@ def start_live_bridge(port: int) -> dict[str, Any]:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, "AGENT_BROWSER_LIVE_PORT": str(port)},
+        env=node_env({"AGENT_BROWSER_LIVE_PORT": str(port)}),
         start_new_session=True,
     )
     for _ in range(20):
@@ -157,7 +189,7 @@ def live_sessions(port: int) -> dict[str, Any]:
 
 
 def _link_command(port: int, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
-    ports = [port + 1, port]
+    ports = [port]
     script = f"""
 const ports = {json.dumps(ports)};
 const payload = {json.dumps(payload, ensure_ascii=False)};
@@ -176,7 +208,13 @@ const payload = {json.dumps(payload, ensure_ascii=False)};
   process.exit(1);
 }})();
 """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=timeout + 3)
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 3,
+        env=node_env(),
+    )
     if proc.returncode != 0:
         return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
     data = json.loads(proc.stdout.strip())

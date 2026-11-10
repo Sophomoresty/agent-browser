@@ -88,8 +88,7 @@ def cmd_schema_list() -> list[str]:
         "wait",
         "hook",
         "capture",
-        "screenshot",
-    ]
+        "screenshot"]
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
@@ -121,8 +120,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
                 "network inspect",
                 "network diff",
                 "network command",
-                "correlate",
-            ],
+                "correlate"],
             "diagnostics": "next_action/blockers emitted in envelope.diagnostics",
         },
         "maxOwnedTabs": MAX_OWNED_TABS,
@@ -336,7 +334,7 @@ def cmd_extension_path(args: argparse.Namespace) -> int:
         else {
             "error_class": "extension_not_loadable",
             "symptoms": [ext.get("error", "")],
-            "recovery": {"command": "agent-browser-cli bridge-up --force-restart --compact"},
+            "recovery": {"command": "agent-browser-cli bridge-up --force-restart "},
         }
     )
     return emit(
@@ -371,7 +369,7 @@ def cmd_bridge_state(args: argparse.Namespace) -> int:
             "bridge-state",
             "bridge state live" if ok else "bridge state stale or missing",
             data=data,
-            next_command=None if ok else "agent-browser-cli bridge-up --compact",
+            next_command=None if ok else "agent-browser-cli bridge-up ",
         ),
         compact=args.compact,
     )
@@ -400,7 +398,7 @@ def cmd_chrome_state(args: argparse.Namespace) -> int:
         else {
             "error_class": "stale_launch_flags" if launch.get("ok") else "bridge_not_ready",
             "symptoms": launch.get("missingAgentFlags") or ["chrome state unavailable"],
-            "recovery": {"command": "agent-browser-cli bridge-up --force-restart --compact"},
+            "recovery": {"command": "agent-browser-cli bridge-up --force-restart "},
         }
     )
     return emit(
@@ -409,7 +407,7 @@ def cmd_chrome_state(args: argparse.Namespace) -> int:
             "chrome-state",
             "chrome state ready" if ok else "chrome state unavailable",
             data=data,
-            next_command=None if ok else "agent-browser-cli bridge-up --force-restart --compact",
+            next_command=None if ok else "agent-browser-cli bridge-up --force-restart ",
             failure=failure,
         ),
         compact=args.compact,
@@ -441,9 +439,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
     ok = devtools and bool(ext.get("ok")) and launch_ready and database.get("integrity") == "ok"
     recovery = (
-        "agent-browser-cli bridge-up --force-restart --compact"
+        "agent-browser-cli bridge-up --force-restart "
         if devtools and launch.get("ok") and not launch_ready
-        else "agent-browser-cli bridge-up --compact"
+        else "agent-browser-cli bridge-up "
     )
     error_class = (
         "stale_launch_flags"
@@ -504,8 +502,7 @@ def cmd_self_test(args: argparse.Namespace) -> int:
         {
             "name": "target_verify_registered",
             "ok": all(command in cmd_schema_list() for command in ("target current", "target verify", "target adopt")),
-        },
-    ]
+        }]
     ok = all(c["ok"] for c in checks)
     return emit(
         make(ok, "self-test", f"{sum(c['ok'] for c in checks)}/{len(checks)} checks passed", data={"checks": checks}),
@@ -519,8 +516,7 @@ def _scan_text_files(root: Path) -> list[Path]:
         *root.glob("*.py"),
         *root.glob("*.toml"),
         *root.glob("agent_browser/**/*.py"),
-        *root.glob("agent_browser/extension/*"),
-    ]:
+        *root.glob("agent_browser/extension/*")]:
         if path.is_file() and "__pycache__" not in path.parts:
             out.append(path)
     return out
@@ -542,8 +538,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "T" + "MWD",
         "ljq" + "_driver",
         "legacy" + "Runtime",
-        "external " + "runtime",
-    ]
+        "external " + "runtime"]
     residue_hits = []
     hardcoded_hits = []
     for path in text_files:
@@ -592,8 +587,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "network list",
         "network inspect",
         "network diff",
-        "correlate",
-    ]
+        "correlate"]
     usage_texts, usage_missing = _iter_session_text(getattr(args, "session", None), root, base=Path.cwd())
     usage_findings, usage_summary = _session_usage_findings(usage_texts)
     usage_summary["missingInputs"] = usage_missing
@@ -645,8 +639,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         },
         {"name": "readability_package_data", "ok": package_data_ok, "required": True},
         {"name": "retired_runtime_residue", "ok": not residue_hits, "hits": residue_hits[:20], "required": True},
-        {"name": "hardcoded_personal_paths", "ok": not hardcoded_hits, "hits": hardcoded_hits[:20], "required": True},
-    ]
+        {"name": "hardcoded_personal_paths", "ok": not hardcoded_hits, "hits": hardcoded_hits[:20], "required": True}]
     required = [c for c in checks if c.get("required", True)]
     ok = all(c["ok"] for c in required)
     score = round(10 * sum(c["ok"] for c in required) / max(len(required), 1), 2)
@@ -665,9 +658,9 @@ def cmd_audit(args: argparse.Namespace) -> int:
         None
         if ok
         else (
-            "agent-browser-cli bridge-up --force-restart --compact"
+            "agent-browser-cli bridge-up --force-restart "
             if bridge_info
-            else "agent-browser-cli bridge-up --compact"
+            else "agent-browser-cli bridge-up "
         )
     )
     return emit(

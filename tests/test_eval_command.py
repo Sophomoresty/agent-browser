@@ -113,7 +113,7 @@ def test_cdp_failure_surfaces(monkeypatch, capsys):
 
 
 def test_empty_expression_rejected(capsys):
-    facade.cmd_eval(_args("   "))
+    facade.cmd_eval(_args(" "))
     assert "empty expression" in capsys.readouterr().out
 
 
@@ -125,7 +125,7 @@ def test_expr_with_return_word_in_string_is_not_body():
     assert facade._looks_like_statements('"please return this"') is False
     assert facade._looks_like_statements('document.title.includes("return")') is False
     assert facade._looks_like_statements('qs(".throwaway").length') is False
-    assert facade._looks_like_statements("(()=>{return 1})()") is False  # return is nested, not top-level
+    assert facade._looks_like_statements("(()=>{return 1})()") is False # return is nested, not top-level
 
 
 def test_real_statement_bodies_detected():
@@ -137,9 +137,9 @@ def test_real_statement_bodies_detected():
 
 def test_top_level_semicolon_detection():
     assert facade._has_top_level_semicolon("a=1; b=2") is True
-    assert facade._has_top_level_semicolon('"a;b"') is False  # semicolon in string
-    assert facade._has_top_level_semicolon("f(a; b)") is False  # inside parens
-    assert facade._has_top_level_semicolon("x=1;") is False  # trailing only, nothing after
+    assert facade._has_top_level_semicolon('"a;b"') is False # semicolon in string
+    assert facade._has_top_level_semicolon("f(a; b)") is False # inside parens
+    assert facade._has_top_level_semicolon("x=1;") is False # trailing only, nothing after
 
 
 def test_iife_with_return_returns_value(monkeypatch, capsys):

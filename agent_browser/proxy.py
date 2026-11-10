@@ -11,7 +11,9 @@ _PROXY_FILE = Path(os.environ.get("AB_PROXY_FILE", os.path.expanduser("~/.local/
 _STATE_FILE = Path(
     os.environ.get("AB_PROXY_STATE", os.path.expanduser("~/.local/share/agent-browser/proxy_state.json"))
 )
-DEFAULT_PROXY = os.environ.get("AB_DEFAULT_PROXY", "http://127.0.0.1:7899").strip()
+DEFAULT_PROXY = os.environ.get(
+    "AB_DEFAULT_PROXY", os.environ.get("PROXY_LLM_HTTP", "http://127.0.0.1:7890")
+).strip()
 _FORBIDDEN_PROXY_MARKERS = ("18701",)
 
 
@@ -27,7 +29,7 @@ def set_proxy(proxy_url: str) -> dict[str, Any]:
             "error": "forbidden_proxy",
             "proxy": DEFAULT_PROXY,
             "rejected": proxy_url,
-            "note": "18701 is not the AB default. Use http://127.0.0.1:7899.",
+            "note": "18701 is not the AB default. Use http://127.0.0.1:7890.",
         }
     _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     state = _load_state()

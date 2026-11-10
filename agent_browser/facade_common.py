@@ -7,28 +7,101 @@ import json
 import time
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, format_wait_result, is_agent_mode
+from agent_browser.agent_output import emit_agent, emit_agent_error, format_wait_result, is_human_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.config import FACADE_PORT
+from agent_browser.config import CHROME_PORT, FACADE_PORT
 from agent_browser.envelope import emit, make
+
+LIVE_LABELS = frozenset({"son", "union"})
+
+
+def emit_route_failure(phase: str, route: dict, args: argparse.Namespace) -> int:
+    summary = str(route.get("summary") or "label route failed")
+    if is_human_mode(args):
+        return emit_agent_error(summary)
+    return emit(
+        make(
+            False,
+            phase,
+            summary,
+            data=route,
+            failure={
+                "error_class": route.get("error_class") or "unknown_label",
+                "symptoms": [summary],
+                "recovery": {"command": route.get("recovery")} if route.get("recovery") else None,
+            },
+        ),
+        compact=True,
+    )
+
+
+def resolve_command_port(args: argparse.Namespace) -> dict:
+    """Route a facade command to a CDP port or a live-bridge label.
+
+    Instance names never fall through to live-bridge. Only son/union do.
+    """
+    port = getattr(args, "port", None) or FACADE_PORT
+    label = getattr(args, "label", None)
+    if not label:
+        return {"ok": True, "port": int(port), "live_label": None}
+    if label == "managed":
+        return {"ok": True, "port": int(CHROME_PORT), "live_label": None}
+
+    from agent_browser.instances import load_instances, running_port_for_label
+
+    registered = load_instances()
+    if label in registered:
+        inst_port = running_port_for_label(label)
+        if inst_port:
+            return {"ok": True, "port": inst_port, "live_label": None}
+        return {
+            "ok": False,
+            "error_class": "instance_not_running",
+            "summary": f"instance '{label}' is not running",
+            "recovery": f"agent-browser-cli instance-up --name {label} ",
+            "label": label,
+        }
+    if label in LIVE_LABELS:
+        return {"ok": True, "port": int(port), "live_label": label}
+    available = sorted({*registered.keys(), "managed"})
+    return {
+        "ok": False,
+        "error_class": "unknown_label",
+        "summary": f"unknown label '{label}'",
+        "recovery": "agent-browser-cli instance-list ",
+        "label": label,
+        "available": available,
+    }
+
+
+def reject_live_label(phase: str, args: argparse.Namespace) -> int:
+    summary = f"{phase} is CDP-only; son/union live labels are unsupported"
+    if is_human_mode(args):
+        return emit_agent_error(summary)
+    return emit(make(False, phase, f"{phase} is CDP-only"), compact=True)
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", None) or FACADE_PORT
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("wait", route, args)
+    if route.get("live_label"):
+        return reject_live_label("wait", args)
+    port = route["port"]
     condition = getattr(args, "condition", "") or "load"
     value = getattr(args, "value", None)
     timeout = float(getattr(args, "timeout", 15.0) or 15.0)
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("no page open")
         return emit(make(False, "wait", "no tab available"), compact=True)
 
     tab = tab_result["tab"]
     satisfied = _execute_wait(port, tab["id"], f"{condition}:{value}" if value else condition, timeout=timeout)
 
-    if is_agent_mode(args):
+    if is_human_mode(args):
         return emit_agent(format_wait_result(satisfied, condition=condition, value=value or ""))
     return emit(
         make(

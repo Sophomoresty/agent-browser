@@ -39,7 +39,8 @@ audit: check
 health: check
 	agent-browser-cli bridge-health --compact
 
-# === Build ===
+# Darwin PATH is the uv-tool editable console script. This target overwrites
+# ~/.local/bin/agent-browser-cli with a python3 -m wrapper; do not use it here.
 install-local: check
 	mkdir -p $(PREFIX)/bin
 	rm -f $(BIN)

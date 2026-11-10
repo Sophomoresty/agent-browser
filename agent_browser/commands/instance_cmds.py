@@ -5,14 +5,20 @@ from __future__ import annotations
 import argparse
 
 from agent_browser import instances
+from agent_browser.config import IS_DARWIN
 from agent_browser.envelope import emit, make
 
 
 def cmd_instance_up(args: argparse.Namespace) -> int:
+    visible = False if IS_DARWIN else not bool(getattr(args, "hidden", False))
+    if bool(getattr(args, "hidden", False)):
+        visible = False
+    if bool(getattr(args, "visible", False)):
+        visible = True
     result = instances.instance_up(
         name=args.name,
         proxy=getattr(args, "proxy", None),
-        visible=not bool(getattr(args, "hidden", False)),
+        visible=visible,
         stealth=bool(getattr(args, "stealth", False)),
     )
     msg = f"instance '{args.name}' started (port {result.get('port')})" if result.get("ok") else result.get("error", "failed")
@@ -28,5 +34,19 @@ def cmd_instance_down(args: argparse.Namespace) -> int:
 def cmd_instance_list(args: argparse.Namespace) -> int:
     result = instances.instance_list()
     count = result.get("count", 0)
-    msg = f"{count} instance(s)" if result.get("ok") else "failed"
+    alive = sum(1 for e in result.get("instances", []) if e.get("alive"))
+    msg = f"{count} instance(s), {alive} alive" if result.get("ok") else "failed"
     return emit(make(result.get("ok", False), "instance-list", msg, data=result), compact=args.compact)
+
+
+def cmd_instance_gc(args: argparse.Namespace) -> int:
+    exclude = {x.strip() for x in (getattr(args, "exclude", "") or "").split(",") if x.strip()}
+    result = instances.instance_gc(
+        idle_minutes=float(getattr(args, "idle_min", 120.0)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+        exclude=exclude,
+    )
+    stopped = result.get("stopped", [])
+    verb = "would stop" if result.get("dryRun") else "stopped"
+    msg = f"gc: {verb} {len(stopped)}, kept {len(result.get('kept', []))}, errors {len(result.get('errors', []))}"
+    return emit(make(result.get("ok", False), "instance-gc", msg, data=result), compact=args.compact)

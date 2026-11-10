@@ -60,8 +60,7 @@ def test_network_command_list_diff_inspect_writes_context(tmp_path, monkeypatch,
                     "headers": {"X-A": "1"},
                 },
             },
-        },
-    ]
+        }]
     monkeypatch.setattr("agent_browser.commands.network.cdp_session.ensure_session", lambda **kwargs: {"ok": True})
     monkeypatch.setattr(
         "agent_browser.commands.network.cdp_session.events",

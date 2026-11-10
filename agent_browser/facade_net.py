@@ -7,34 +7,63 @@ import json
 import subprocess
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, format_fetch_result, is_agent_mode
+from agent_browser.agent_output import emit_agent, emit_agent_error, format_fetch_result, is_human_mode
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.config import FACADE_PORT, SESSION_ID
+from agent_browser.config import SESSION_ID
 from agent_browser.envelope import emit, make
+from agent_browser.facade_common import emit_route_failure, reject_live_label, resolve_command_port
 from agent_browser.process_fingerprint import session_owner_str
 from agent_browser.target_lifecycle import target_ownership
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", None) or FACADE_PORT
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("fetch", route, args)
     fetch_url = getattr(args, "url", "") or ""
     max_chars = int(getattr(args, "max_chars", 20000) or 20000)
+    expr = (
+        f"fetch({json.dumps(fetch_url)}, {{credentials:'include'}})"
+        f".then(async r => ({{ok:r.ok,status:r.status,url:r.url,"
+        f"headers:Object.fromEntries(r.headers.entries()),"
+        f"text:(await r.text()).slice(0,{max_chars})}}))"
+    )
+    if route.get("live_label"):
+        from agent_browser.label_route import label_eval
+
+        result = label_eval(route["live_label"], expr, timeout=20.0, prefer_tab=getattr(args, "tab", None))
+        value = result.get("result") if result.get("ok") else None
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                pass
+        if is_human_mode(args):
+            if not result.get("ok"):
+                return emit_agent_error(result.get("error", "label fetch failed"))
+            return emit_agent(format_fetch_result(value))
+        ok = isinstance(value, dict) and value.get("ok")
+        return emit(
+            make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}),
+            compact=True,
+        )
+
+    port = route["port"]
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
         scratch = ensure_tab(port, url="about:blank", reuse=False)
         if not scratch.get("ok"):
-            if is_agent_mode(args):
+            if is_human_mode(args):
                 return emit_agent_error("no page open for fetch context. Use: ab go <url>")
             return emit(make(False, "fetch", "no tab available", data=tab_result), compact=True)
         tab_result = scratch
 
     tab = tab_result["tab"]
-    expr = f"fetch({json.dumps(fetch_url)}, {{credentials:'include'}}).then(async r => ({{ok:r.ok,status:r.status,url:r.url,headers:Object.fromEntries(r.headers.entries()),text:(await r.text()).slice(0,{max_chars})}}))"
     result = cdp.eval_tab(port, tab["id"], expr, timeout=20)
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
 
-    if is_agent_mode(args):
+    if is_human_mode(args):
         return emit_agent(format_fetch_result(value))
     ok = isinstance(value, dict) and value.get("ok")
     return emit(
@@ -80,7 +109,7 @@ def _jsh_capture_args(tab: dict, port: int, filter_value: str) -> list[str] | No
         "jsh",
         "--session-id",
         SESSION_ID,
-        "--compact",
+        "",
         "cdp",
         "capture-current",
         "--target-id",
@@ -90,14 +119,18 @@ def _jsh_capture_args(tab: dict, port: int, filter_value: str) -> list[str] | No
         "--port",
         str(port),
         "--filter",
-        filter_value,
-    ]
+        filter_value]
 
 
 def cmd_hook(args: argparse.Namespace) -> int:
     """Route hook/intercept requests to jsh automatically."""
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("hook", route, args)
+    if route.get("live_label"):
+        return reject_live_label("hook", args)
     pattern = getattr(args, "pattern", "") or "*"
-    port = getattr(args, "port", None) or FACADE_PORT
+    port = route["port"]
 
     # Get current page URL for jsh intercept
     tab_result = ensure_tab(port)
@@ -108,18 +141,18 @@ def cmd_hook(args: argparse.Namespace) -> int:
         url = r.get("response", {}).get("result", {}).get("result", {}).get("value", "") if r.get("ok") else ""
 
     if not url:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("no page open. Use: ab go <url> first")
         return emit(make(False, "hook", "no page url available"), compact=True)
 
     jsh_args = _jsh_capture_args(tab, port, pattern)
     if not jsh_args:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("current target has no lease owned by this session")
         return emit(make(False, "hook", "target lease unavailable"), compact=True)
     try:
         result = subprocess.run(jsh_args, capture_output=True, text=True, timeout=20)
-        if is_agent_mode(args):
+        if is_human_mode(args):
             output = result.stdout.strip()
             try:
                 data = json.loads(output)
@@ -152,32 +185,37 @@ def cmd_hook(args: argparse.Namespace) -> int:
         print(result.stdout)
         return result.returncode
     except FileNotFoundError:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("jsh not found. Install jsh for hook/intercept capabilities.")
         return emit(make(False, "hook", "jsh not available"), compact=True)
     except subprocess.TimeoutExpired:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("jsh hook timed out")
         return emit(make(False, "hook", "timeout"), compact=True)
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
     """Route network capture to jsh cdp capture-current."""
+    route = resolve_command_port(args)
+    if not route.get("ok"):
+        return emit_route_failure("capture", route, args)
+    if route.get("live_label"):
+        return reject_live_label("capture", args)
     filter_str = getattr(args, "filter", "") or ""
-    port = getattr(args, "port", None) or FACADE_PORT
+    port = route["port"]
     tab_result = ensure_tab(port)
     if not tab_result.get("ok"):
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("no tab leased to this session. Use: ab go <url>")
         return emit(make(False, "capture", "target lease unavailable", data=tab_result), compact=True)
     jsh_args = _jsh_capture_args(tab_result["tab"], port, filter_str)
     if not jsh_args:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("current target has no lease owned by this session")
         return emit(make(False, "capture", "target lease unavailable"), compact=True)
     try:
         result = subprocess.run(jsh_args, capture_output=True, text=True, timeout=20)
-        if is_agent_mode(args):
+        if is_human_mode(args):
             output = result.stdout.strip()
             try:
                 data = json.loads(output)
@@ -208,10 +246,10 @@ def cmd_capture(args: argparse.Namespace) -> int:
         print(result.stdout)
         return result.returncode
     except FileNotFoundError:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("jsh not found. Install jsh for network capture capabilities.")
         return emit(make(False, "capture", "jsh not available"), compact=True)
     except subprocess.TimeoutExpired:
-        if is_agent_mode(args):
+        if is_human_mode(args):
             return emit_agent_error("capture timed out")
         return emit(make(False, "capture", "timeout"), compact=True)

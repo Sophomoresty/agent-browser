@@ -74,7 +74,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "invalid_args",
                     "symptoms": [action],
-                    "recovery": {"command": "agent-browser-cli engine doctor --compact"},
+                    "recovery": {"command": "agent-browser-cli engine doctor "},
                 },
             ),
             compact=args.compact,
@@ -82,8 +82,8 @@ def cmd_engine(args: argparse.Namespace) -> int:
         )
     port = getattr(args, "port", BRIDGE_PORT)
     devtools = cdp.version(port)
-    chrome_state = _run_json(["agent-browser-cli", "chrome-state", "--compact"], timeout=12)
-    audit = _run_json(["agent-browser-cli", "audit", "--compact"], timeout=12)
+    chrome_state = _run_json(["agent-browser-cli", "chrome-state", ""], timeout=12)
+    audit = _run_json(["agent-browser-cli", "audit", ""], timeout=12)
     readability = readability_asset_info()
     data = {
         "managedChrome": {
@@ -116,12 +116,12 @@ def cmd_engine(args: argparse.Namespace) -> int:
     data["score"] = round(max(0.0, min(10.0, score)), 2)
     ok = bool(devtools) and bool(readability.get("exists")) and bool(chrome_state.get("ok")) and bool(audit.get("ok"))
     symptoms = []
-    recovery = "agent-browser-cli bridge-up --compact"
+    recovery = "agent-browser-cli bridge-up "
     if not devtools:
         symptoms.append("managed Chrome bridge unavailable")
     if not chrome_state.get("ok"):
         symptoms.append("chrome-state failed; extension or launch flags may be stale")
-        recovery = "agent-browser-cli bridge-up --force-restart --compact"
+        recovery = "agent-browser-cli bridge-up --force-restart "
     if not audit.get("ok"):
         symptoms.append("agent-browser audit failed")
     if not readability.get("exists"):

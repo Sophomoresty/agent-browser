@@ -25,20 +25,56 @@ def _bypass_csp(port: int, target_id: str) -> None:
         pass
 
 
+def _is_instance_port(port: int) -> bool:
+    from agent_browser.instances import INSTANCE_PORT_BASE, load_instances
+
+    try:
+        port_i = int(port)
+    except (TypeError, ValueError):
+        return False
+    if port_i >= INSTANCE_PORT_BASE:
+        return True
+    return any(int(entry.get("port") or 0) == port_i for entry in load_instances().values())
+
+
 def ensure_bridge(port: int = BRIDGE_PORT) -> dict[str, Any]:
-    tabs = cdp.tabs(port)
-    if tabs:
-        return {"ok": True, "source": "existing"}
+    from agent_browser.bridge import (
+        _terminate_stale_chrome_posix,
+        extension_port_unhealthy,
+        set_extension_health,
+    )
+
+    if cdp.version(port):
+        if not extension_port_unhealthy(port):
+            return {"ok": True, "source": "existing"}
+        killed = _terminate_stale_chrome_posix(port)
+        if killed.get("port_alive"):
+            return {
+                "ok": False,
+                "error": "extension_load_failed",
+                "port": port,
+                "leftover": True,
+                "killed": killed,
+            }
+        set_extension_health(port, ok=True)
+    if _is_instance_port(port):
+        return {
+            "ok": False,
+            "error": "instance_not_running",
+            "port": port,
+            "recovery": "agent-browser-cli instance-up --name <n> ",
+        }
 
     from agent_browser.bridge import ensure_bridge as _bridge_up
 
     result = _bridge_up(port=port)
     if result.get("ok"):
         return {"ok": True, "source": "auto_started"}
+    if result.get("error") == "extension_load_failed":
+        return {"ok": False, "error": "extension_load_failed", "detail": result}
 
     time.sleep(2.0)
-    tabs = cdp.tabs(port)
-    if tabs:
+    if cdp.version(port):
         return {"ok": True, "source": "delayed_start"}
     return {"ok": False, "error": "bridge_start_failed", "detail": result}
 
@@ -118,7 +154,7 @@ def ensure_tab(
     # No URL: use only sticky/current state owned by this exact session.
     from agent_browser.state import read_refs, touch_lease
 
-    refs_state = read_refs()
+    refs_state = read_refs(port=port)
     sticky_id = refs_state.get("targetId")
     if sticky_id:
         ownership = target_ownership(str(sticky_id), session_owner_str(), port)

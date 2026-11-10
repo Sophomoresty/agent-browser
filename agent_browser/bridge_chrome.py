@@ -401,6 +401,9 @@ def posix_chrome_args(
         # Off-screen -32000 is ignored on macOS and later leaks on-screen.
         # Hidden Darwin windows are placed normally, then JXA-hidden by pid.
         args.append("--window-position=200,100")
+        # Each new profile re-asks for the shared "Chrome Safe Storage" keychain
+        # item; the mock keychain keeps Chrome off the system keychain entirely.
+        args.append("--use-mock-keychain")
     else:
         args.append("--window-position=100,100" if visible else "--window-position=-32000,-32000")
     if proxy:

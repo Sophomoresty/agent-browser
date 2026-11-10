@@ -42,6 +42,9 @@ def run_click(monkeypatch, url, text, trusted=False, dom_found=True):
     def fake_bridge(tool, args, timeout=90):
         if tool == "browser_tabs":
             return {"structuredContent": {"tabs": [{"id": 7, "url": url}]}}
+        if tool == "browser_snapshot":
+            return {"structuredContent": {"elements": [
+                {"tag": "button", "name": text, "ref": "r1"}]}}
         if tool == "browser_evaluate":
             # the real bridge returns the page's JSON string as `value`
             return {"structuredContent": {"value": json.dumps({"found": dom_found, "tag": "button"})}}

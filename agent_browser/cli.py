@@ -20,6 +20,7 @@ NEW_COMMANDS = {
     "session",
     "task",
     "proxy",
+    "web",
 }
 
 

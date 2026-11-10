@@ -320,6 +320,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=15.0)
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_wait)
+    from agent_browser.web_facade import cmd_web
+
+    p = sub.add_parser("web")
+    web_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="web_command", required=True)
+    wo = web_sub.add_parser("open")
+    wo.add_argument("url")
+    wo.set_defaults(func=cmd_web)
+    wr = web_sub.add_parser("read")
+    wr.add_argument("--chars", type=int, default=2000)
+    wr.set_defaults(func=cmd_web)
+    wev = web_sub.add_parser("eval")
+    wev.add_argument("expression")
+    wev.set_defaults(func=cmd_web)
+    wc = web_sub.add_parser("click")
+    wc.add_argument("text")
+    wc.add_argument("--tag", default=None)
+    wc.set_defaults(func=cmd_web)
+    wf = web_sub.add_parser("fill")
+    wf.add_argument("match")
+    wf.add_argument("value")
+    wf.set_defaults(func=cmd_web)
+    ws = web_sub.add_parser("shot")
+    ws.add_argument("--out", default=None)
+    ws.set_defaults(func=cmd_web)
+    wst = web_sub.add_parser("state")
+    wst.set_defaults(func=cmd_web)
+    wrel = web_sub.add_parser("release")
+    wrel.set_defaults(func=cmd_web)
+
     # Shared-Chrome session commands.
     def _cmd_session(args):
         from agent_browser.commands.tabs import cmd_session

@@ -26,6 +26,16 @@ STATE_FILE = STATE_DIR / "web.json"
 
 RETRYABLE = {"URL_CHANGED", "LEASE_REQUIRED", "INVALID_ARGUMENT", "STALE_REF"}
 
+# Binance risk control invalidates whole sessions when it sees debugger
+# automation on its pages. On these hosts default to the content-script path:
+# synthetic clicks first, trusted (debugger) clicks only with explicit --trusted.
+SENSITIVE_HOSTS = ("binance.com", "bnbstatic.com", "binance.cc")
+
+
+def _is_sensitive(url: str) -> bool:
+    u = (url or "").lower()
+    return any(h in u for h in SENSITIVE_HOSTS)
+
 
 def _state_load() -> dict:
     try:
@@ -181,13 +191,33 @@ def cmd_web(args) -> int:
         return emit(make(True, "web.eval", "ok", data={"value": _eval_value(d), "tabId": tab}))
 
     if sub == "click":
+        url = _tab_url(pid, tab) or ""
+        sensitive = _is_sensitive(url)
+        trusted = bool(getattr(args, "trusted", False))
+        if sensitive and not trusted:
+            # synthetic click via content script: no debugger attach, no infobar,
+            # no risk-control tripwire. Falls through to trusted only on demand.
+            expr = ("(function(){const els=[...document.querySelectorAll('button,a,[role=button]')];"
+                    f"const want={json.dumps(args.text.casefold())};"
+                    "const el=els.find(e=>((e.innerText||'')+' '+(e.getAttribute&&e.getAttribute('aria-label')||'')).trim().toLowerCase().includes(want));"
+                    "if(!el) return JSON.stringify({found:false});"
+                    "el.click();return JSON.stringify({found:true,tag:el.tagName.toLowerCase(),text:(el.innerText||'').slice(0,40)})})()")
+            d = _op(pid, tab, "browser_evaluate", {"expression": expr}, wait=1.2)
+            v = _eval_value(d)
+            if isinstance(v, dict) and v.get("found"):
+                return emit(make(True, "web.click", f"synthetic-clicked '{args.text}'",
+                                 data={"mode": "dom", "detail": v}))
+            if not (v is None):
+                return emit(make(False, "web.click",
+                                 f"'{args.text}' not found for DOM click; retry with --trusted if the page rejects synthetic events",
+                                 data={"failure": {"error_class": "element_not_found", "mode": "dom"}}))
         for attempt in range(3):
             e = _find(_elements(pid, tab), args.text, args.tag)
             if e:
                 d = _op(pid, tab, "browser_click", {"ref": e["ref"]}, wait=1.2)
                 if not d.get("isError"):
                     return emit(make(True, "web.click", f"clicked '{args.text}'",
-                                     data={"ref": e["ref"], "tag": e.get("tag")}))
+                                     data={"ref": e["ref"], "tag": e.get("tag"), "mode": "trusted"}))
             time.sleep(0.8)
         return emit(make(False, "web.click", f"element not clickable: '{args.text}'",
                          data={"failure": {"error_class": "element_not_found",

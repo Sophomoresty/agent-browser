@@ -336,6 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
     wc = web_sub.add_parser("click")
     wc.add_argument("text")
     wc.add_argument("--tag", default=None)
+    wc.add_argument("--trusted", action="store_true", help="Use the debugger click channel; on sensitive hosts only when explicitly asked")
     wc.set_defaults(func=cmd_web)
     wf = web_sub.add_parser("fill")
     wf.add_argument("match")

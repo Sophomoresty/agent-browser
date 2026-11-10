@@ -31,7 +31,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if route.get("live_label"):
         from agent_browser.label_route import label_eval
 
-        result = label_eval(route["live_label"], expr, timeout=20.0, prefer_tab=getattr(args, "tab", None))
+        result = label_eval(route["live_label"], expr, timeout=20.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
         value = result.get("result") if result.get("ok") else None
         if isinstance(value, str):
             try:

@@ -461,7 +461,20 @@ def _launch_chrome_posix(
     from .darwin_chrome import set_profile_display_name
 
     set_profile_display_name()
+    # Record focus before spawning so the new window never keeps it.
+    prev_front = None
+    if not visible:
+        from .darwin_chrome import frontmost_app
+
+        prev_front = frontmost_app()
     posix_spawn_chrome(chrome, args)
+    if prev_front is not None:
+        import time as _time
+
+        from .darwin_chrome import restore_frontmost
+
+        _time.sleep(0.6)  # let Chrome take focus first, then hand it back
+        restore_frontmost(prev_front)  # best-effort; failure must not fail launch
     info = cdp.wait_version(port, timeout=12)
     loaded = _load_unpacked_via_cdp(port, ext_paths) if info else []
     if info and ext_paths and not any(item.get("ok") for item in loaded):

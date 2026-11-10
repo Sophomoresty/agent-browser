@@ -37,7 +37,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if label:
         from agent_browser.label_route import label_eval
         prefer_tab = getattr(args, "tab", None)
-        result = label_eval(label, expression, timeout=timeout, prefer_tab=prefer_tab)
+        result = label_eval(label, expression, timeout=timeout, prefer_tab=prefer_tab, follow_active=bool(getattr(args, "active", False)))
         if is_human_mode(args):
             if not result.get("ok"):
                 return emit_agent_error(result.get("error", "label eval failed"))

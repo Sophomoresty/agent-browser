@@ -104,6 +104,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Pin the tab/target id for this command. With a live label this overrides active-tab guessing; with CDP it overrides lease routing.",
     )
+    common.add_argument(
+        "--active",
+        action="store_true",
+        default=False,
+        help="With a live label, follow the user's currently active tab instead of the CLI's own last-opened tab.",
+    )
 
     sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True,
                                 parser_class_kwargs=None) if False else parser.add_subparsers(

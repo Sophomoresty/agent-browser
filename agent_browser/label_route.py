@@ -10,13 +10,13 @@ from typing import Any
 from agent_browser.config import LIVE_PORT
 
 
-def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | int | None = None) -> dict[str, Any]:
+def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
     """Find a tab for a given label.
 
-    prefer_tab pins a specific session id (from list-label-tabs / sessions output):
-    when it matches, it is used directly and active-tab guessing is skipped.
-    Otherwise the most recently registered scriptable session wins, with the
-    Chrome active tab preferred.
+    Default is the most recently registered scriptable session (the tab this
+    CLI opened last), so agent work never rides the user's active tab. Set
+    follow_active=True to follow the user's current tab instead.
+    prefer_tab pins a specific session id and overrides both.
     """
     sessions = _get_sessions(port)
     if not sessions.get("ok"):
@@ -38,13 +38,14 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         ids = [str(s.get("id")) for s in pool]
         return {"ok": False, "error": f"pinned tab '{wanted}' not found for label '{label}'", "available_ids": ids}
     chosen = pool[-1]
-    active_id = _active_tab_id(port, str(matching[0]["id"]))
-    if active_id is not None:
-        for s in pool:
-            if str(s.get("id")) == str(active_id):
-                chosen = s
-                break
-    return {"ok": True, "pinned": False, "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
+    if follow_active:
+        active_id = _active_tab_id(port, str(matching[0]["id"]))
+        if active_id is not None:
+            for s in pool:
+                if str(s.get("id")) == str(active_id):
+                    chosen = s
+                    break
+    return {"ok": True, "pinned": False, "followedActive": bool(follow_active), "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
 
 
 def _active_tab_id(port: int, session_id: str) -> Any:
@@ -69,20 +70,20 @@ def list_label_tabs(label: str, *, port: int = LIVE_PORT) -> list[dict[str, Any]
     return [s for s in sessions.get("sessions", []) if s.get("label") == label]
 
 
-def label_eval(label: str, expression: str, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 20.0, prefer_tab: str | int | None = None) -> dict[str, Any]:
+def label_eval(label: str, expression: str, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 20.0, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
     """Evaluate JS on a tab belonging to the given label."""
     if not session_id:
-        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab)
+        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab, follow_active=follow_active)
         if not tab.get("ok"):
             return tab
         session_id = tab["tab"]["id"]
     return _send_command(port, session_id, expression, timeout=timeout)
 
 
-def label_cdp(label: str, method: str, params: dict | None = None, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 10.0, prefer_tab: str | int | None = None) -> dict[str, Any]:
+def label_cdp(label: str, method: str, params: dict | None = None, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 10.0, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
     """Send a CDP command to a tab belonging to the given label via extension's chrome.debugger."""
     if not session_id:
-        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab)
+        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab, follow_active=follow_active)
         if not tab.get("ok"):
             return tab
         session_id = tab["tab"]["id"]
@@ -90,10 +91,10 @@ def label_cdp(label: str, method: str, params: dict | None = None, *, session_id
     return _send_command(port, session_id, code, timeout=timeout)
 
 
-def label_navigate(label: str, url: str, *, session_id: str | None = None, port: int = LIVE_PORT, prefer_tab: str | int | None = None) -> dict[str, Any]:
+def label_navigate(label: str, url: str, *, session_id: str | None = None, port: int = LIVE_PORT, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
     """Navigate a tab to a URL via the extension."""
     if not session_id:
-        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab)
+        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab, follow_active=follow_active)
         if not tab.get("ok"):
             return tab
         session_id = tab["tab"]["id"]

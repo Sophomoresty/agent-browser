@@ -654,7 +654,7 @@ def _cmd_do_label(args: argparse.Namespace, label: str, ref: str, action: str, v
         return emit(make(False, "do", f"unsupported action: {action}"), compact=True)
 
     js = _label_action_js(ref, action, value)
-    result = label_eval(label, js, timeout=15.0, prefer_tab=getattr(args, "tab", None))
+    result = label_eval(label, js, timeout=15.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
     if not result.get("ok"):
         if is_human_mode(args):
             return emit_agent_error(result.get("error", "label do failed"))

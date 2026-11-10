@@ -26,7 +26,7 @@ def cmd_look(args: argparse.Namespace) -> int:
     if label:
         from agent_browser.label_route import label_eval
         js = "JSON.stringify({url:location.href,title:document.title,text:(document.body&&document.body.innerText||'').slice(0,3000)})"
-        result = label_eval(label, js, timeout=10.0, prefer_tab=getattr(args, "tab", None))
+        result = label_eval(label, js, timeout=10.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
         if is_human_mode(args):
             if not result.get("ok"):
                 return emit_agent_error(result.get("error", "label look failed"))

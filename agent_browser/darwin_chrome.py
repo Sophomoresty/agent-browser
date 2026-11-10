@@ -178,3 +178,72 @@ def set_profile_display_name(profile: Path | None = None, name: str = PROFILE_DI
         except Exception:
             pass
     return {"ok": True, "name": name, "localState": str(local_state)}
+
+
+def frontmost_app() -> dict[str, Any]:
+    """Bundle id + name of the currently frontmost app, for focus restore.
+
+    Failure is reported honestly; callers must treat a failed read as
+    "cannot restore" and keep going, never fabricate a focus state.
+    """
+    if not IS_DARWIN:
+        return {"ok": False, "error": "not darwin"}
+    script = """
+ObjC.import("AppKit");
+const fm = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+JSON.stringify({bundleId: fm.bundleIdentifier.js, pid: Number(fm.processIdentifier)});
+"""
+    proc = subprocess.run(
+        ["osascript", "-l", "JavaScript"],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        return {"ok": False, "error": (proc.stderr or "").strip() or "osascript failed"}
+    try:
+        data = json.loads(out)
+    except Exception:
+        return {"ok": False, "error": "unparseable frontmost result", "raw": out}
+    if not data.get("bundleId"):
+        return {"ok": False, "error": "frontmost bundle id empty"}
+    return {"ok": True, "bundleId": data["bundleId"], "pid": data.get("pid")}
+
+
+def restore_frontmost(prev: dict[str, Any] | None) -> dict[str, Any]:
+    """Re-activate the app that was frontmost before a Chrome launch.
+
+    Window stays visible; only keyboard focus is returned. AB Test Chrome
+    itself and loginwindow are not valid restore targets.
+    """
+    if not IS_DARWIN:
+        return {"ok": False, "error": "not darwin"}
+    if not prev or not prev.get("ok") or not prev.get("bundleId"):
+        return {"ok": False, "error": "no previous frontmost recorded"}
+    bundle = str(prev["bundleId"])
+    if bundle == BUNDLE_ID:
+        return {"ok": False, "error": "previous frontmost was AB Test Chrome itself"}
+    script = f"""
+ObjC.import("AppKit");
+const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier({json.dumps(bundle)});
+if (apps.count === 0) {{ "not_running" }} else {{
+  const app = apps.objectAtIndex(0);
+  app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
+  "activated";
+}}
+"""
+    proc = subprocess.run(
+        ["osascript", "-l", "JavaScript"],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    out = (proc.stdout or "").strip().strip('"')
+    if proc.returncode != 0:
+        return {"ok": False, "error": (proc.stderr or "").strip() or "osascript failed"}
+    if out != "activated":
+        return {"ok": False, "error": f"restore target {bundle}: {out}"}
+    return {"ok": True, "restored": bundle}

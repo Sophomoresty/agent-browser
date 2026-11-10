@@ -115,10 +115,15 @@ def _instance_up_darwin(
         stealth=stealth,
         start_url=f"data:text/html,{title_html}",
     )
+    # Record focus before spawning so the new window never keeps it.
+    from .darwin_chrome import frontmost_app, restore_frontmost
+
+    prev_front = frontmost_app() if not visible else None
     bridge.posix_spawn_chrome(chrome, args)
     if not visible:
-        from .darwin_chrome import set_app_foreground
-
+        # Wait for the CDP port, then hand focus back to whatever the user had
+        # in front. The instance window stays visible, only focus is returned.
+        restored = None
         for _ in range(40):
             time.sleep(0.05)
             pid = 0
@@ -138,8 +143,10 @@ def _instance_up_darwin(
             except Exception:
                 pid = 0
             if pid:
-                set_app_foreground(False, pid=pid)
+                time.sleep(0.4)  # let Chrome take focus first, then take it back
+                restored = restore_frontmost(prev_front)
                 break
+        _ = restored  # focus restore is best-effort; failure must not fail instance-up
     info = cdp.wait_version(port, timeout=12)
     if not info:
         killed = bridge._terminate_stale_chrome_posix(port)

@@ -16,6 +16,7 @@ _ACCEL_BYPASS_METHOD_PREFIXES = (
 _ACCEL_BYPASS_METHODS = {
     "Page.bringToFront",
 }
+# Methods above bypass the persistent connection pool to avoid focus/input races.
 
 
 def http_json(port: int, path: str, timeout: float = 3.0) -> Any:
@@ -83,46 +84,26 @@ def close_tab(port: int, target_id: str) -> bool:
 def tab_cdp_call(
     port: int, target_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0
 ) -> dict[str, Any]:
-    # Fast path: route through the ab-accel daemon's pooled, persistent CDP
-    # WebSocket (no per-call node spawn). Falls back to node subprocess when the
-    # daemon is unavailable or errors, preserving the legacy response shape.
-    # Skip accel when targeting a non-default port (e.g. external Chrome via tunnel).
+    # Fast path: use python websockets persistent connection pool (no per-call node spawn).
+    # Falls back to node subprocess on connection errors or non-default ports.
     from agent_browser.config import BRIDGE_PORT
+    from agent_browser.transport import ws_cdp_call
+
     if port == BRIDGE_PORT or port == BRIDGE_PORT - 1:
-        accel = _accel_cdp_call(target_id, method, params or {})
-        if accel is not None:
-            return accel
+        # Input.* methods need page focus, bringToFront can race with pool reconnect
+        bypass_pool = method in _ACCEL_BYPASS_METHODS or any(
+            method.startswith(prefix) for prefix in _ACCEL_BYPASS_METHOD_PREFIXES
+        )
+        if not bypass_pool:
+            result = ws_cdp_call(target_id, method, params, chrome_port=port, timeout=timeout)
+            if result.get("ok"):
+                return result
+            # transport error (target not found / connection closed) -> fallback
+
     tab = next((t for t in tabs(port) if t.get("id") == target_id), None)
     if not tab or not tab.get("webSocketDebuggerUrl"):
         return {"ok": False, "error": "tab_not_found", "targetId": target_id}
     return node_cdp_call(tab["webSocketDebuggerUrl"], method, params or {}, timeout=timeout)
-
-
-def _accel_cdp_call(target_id: str, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
-    """Try the ab-accel daemon. Returns a node-compatible {ok, response:{result}}
-    envelope on success, or None to signal the caller to fall back to node."""
-    if not target_id or os.environ.get("AB_DISABLE_ACCEL_CDP"):
-        return None
-    if method in _ACCEL_BYPASS_METHODS or any(method.startswith(prefix) for prefix in _ACCEL_BYPASS_METHOD_PREFIXES):
-        return None
-    try:
-        from agent_browser.accel_client import get_accel
-    except Exception:
-        return None
-    client = get_accel()
-    if not _SOCKET_PATH_EXISTS():
-        return None
-    res = client.cdp_command(target_id, method, params)
-    if not isinstance(res, dict) or not res.get("ok"):
-        # daemon down / target not in pool / CDP error -> fall back to node
-        return None
-    # Normalize daemon's {ok, result} to the legacy {ok, response: {result}} shape.
-    return {"ok": True, "response": {"result": res.get("result")}}
-
-
-def _SOCKET_PATH_EXISTS() -> bool:
-    sock = os.environ.get("AB_ACCEL_SOCKET") or os.path.expanduser("~/.local/share/agent-browser/ab-accel.sock")
-    return os.path.exists(sock)
 
 
 def eval_tab(

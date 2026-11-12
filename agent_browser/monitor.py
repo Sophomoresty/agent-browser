@@ -27,7 +27,7 @@ def _load_monitor_js() -> str:
 
 
 def _eval(port: int, target_id: str, expr: str, *, timeout: float) -> dict[str, Any]:
-    """Eval via the standard cdp.eval_tab fast path (accel pool when available).
+    """Eval via the standard cdp.eval_tab fast path (websocket pool when available).
 
     The monitor scripts are small and quick, so unlike simphtml they don't need a
     dedicated long-budget node call — using the pooled path keeps `do --monitor`

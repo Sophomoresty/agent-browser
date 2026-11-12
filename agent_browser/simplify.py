@@ -92,7 +92,7 @@ class _SimplifyParser(HTMLParser):
             return
 
         attr_dict = dict(attrs)
-        if attr_dict.get("aria-hidden") == "true" or attr_dict.get("hidden") is not None:
+        if attr_dict.get("aria-hidden") == "true" or "hidden" in attr_dict:
             self._skip_stack.append(tag_lower)
             return
         if "display:none" in attr_dict.get("style", "") or "visibility:hidden" in attr_dict.get("style", ""):

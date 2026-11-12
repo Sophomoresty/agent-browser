@@ -10,10 +10,10 @@ from typing import Any
 
 from .node_runtime import node_env
 
-_ACCEL_BYPASS_METHOD_PREFIXES = (
+_POOL_BYPASS_METHOD_PREFIXES = (
     "Input.",
 )
-_ACCEL_BYPASS_METHODS = {
+_POOL_BYPASS_METHODS = {
     "Page.bringToFront",
 }
 # Methods above bypass the persistent connection pool to avoid focus/input races.
@@ -91,8 +91,8 @@ def tab_cdp_call(
 
     if port == BRIDGE_PORT or port == BRIDGE_PORT - 1:
         # Input.* methods need page focus, bringToFront can race with pool reconnect
-        bypass_pool = method in _ACCEL_BYPASS_METHODS or any(
-            method.startswith(prefix) for prefix in _ACCEL_BYPASS_METHOD_PREFIXES
+        bypass_pool = method in _POOL_BYPASS_METHODS or any(
+            method.startswith(prefix) for prefix in _POOL_BYPASS_METHOD_PREFIXES
         )
         if not bypass_pool:
             result = ws_cdp_call(target_id, method, params, chrome_port=port, timeout=timeout)

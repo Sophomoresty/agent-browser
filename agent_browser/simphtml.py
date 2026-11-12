@@ -19,8 +19,8 @@ from agent_browser import cdp
 _INJECT_PATH = Path(__file__).with_name("simphtml_inject.js")
 _INJECT_JS: str | None = None
 
-# simphtml evals can be heavy on big DOMs; route them past the ab-accel daemon's
-# short socket timeout via a direct node CDP call with a generous budget.
+# simphtml evals can be heavy on big DOMs; use a direct node CDP call with a generous
+# budget instead of the pooled path's default timeout.
 SIMPHTML_TIMEOUT = 30.0
 
 # Attribute whitelist (GA optimize_html_for_tokens). Anything else is dropped,
@@ -52,7 +52,7 @@ def _eval_simphtml(port: int, target_id: str, opts: dict[str, Any], *, timeout: 
 
     Always re-sends the self-contained inject script first (idempotent guard in
     the JS makes re-injection cheap and keeps it navigation-safe). Bypasses the
-    accel daemon so the 30s budget is honored end to end."""
+    pooled websocket path so the 30s budget is honored end to end."""
     inject = _load_inject_js()
     expr = f"{inject}\n;(window.__ab_simphtml && window.__ab_simphtml({json.dumps(opts)})) || JSON.stringify({{ok:false,error:'inject_failed',refs:[]}})"
     tab = next((t for t in cdp.tabs(port) if t.get("id") == target_id), None)

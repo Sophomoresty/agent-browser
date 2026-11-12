@@ -87,12 +87,6 @@ class TestCliBasics:
         assert "true" in r.stdout.strip()
 
 
-# === Scenario 2: Adapter system (removed — adapters deleted) ===
-
-
-# === Scenario 3: DOM simplify (accel-dependent test removed) ===
-
-
 class TestExitCodes:
     def test_success_exit_0(self):
         r = subprocess.run([AB, "schema", ""], capture_output=True, text=True)
@@ -146,9 +140,6 @@ class TestNetwork:
     def test_network_start_stop(self):
         result = ab("network", "start")
         assert "ok" in result
-
-
-# === Scenario 13: ab-accel daemon ===
 
 
 # === Scenario A-C: Phase 4 end-to-end regression (simphtml + rich actions) ===

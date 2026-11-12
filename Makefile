@@ -3,7 +3,7 @@ BIN := $(PREFIX)/bin/agent-browser-cli
 PYTHON ?= python3
 UV ?= uv
 
-.PHONY: install-local check self-test audit health lint type test test-unit format build build-accel clean
+.PHONY: install-local check self-test audit health lint type test test-unit format build clean
 
 # === Quality gates ===
 lint:
@@ -50,9 +50,6 @@ install-local: check
 
 build:
 	python -m build
-
-build-accel:
-	cd ~/code/clis/ab-accel && cargo build --release && cp target/release/ab-accel ~/.local/bin/
 
 clean:
 	rm -rf dist/ build/ *.egg-info

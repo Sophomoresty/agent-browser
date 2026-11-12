@@ -29,7 +29,7 @@ REMOVED_COMMANDS = {
     "audit": "doctor", "usage-audit": "doctor",
     "bridge-state": "bridge-health", "chrome-state": "bridge-health",
     "extension-path": "doctor", "ext-path": "doctor",
-    "engine": "doctor", "browser-cdp-command": "eval",
+    "engine": "doctor",
     "network": "eval", "correlate": "eval",
     "open-and-scan": "go", "scan-page": "look", "scan": "look",
     "tabs-cleanup": "tabs", "browser-hygiene": "tabs",
@@ -164,6 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=core.cmd_chrome_visibility)
     p = sub.add_parser("chrome-hide")
     p.set_defaults(func=core.cmd_chrome_visibility)
+    p = sub.add_parser("browser-cdp-command")
+    p.add_argument("method", help="CDP method, e.g. Storage.getCookies or Emulation.setFocusEmulationEnabled")
+    p.add_argument("--params-json", default="{}", help="JSON object or a path to a JSON file")
+    p.add_argument("--port", type=int, default=FACADE_PORT)
+    p.add_argument("--timeout", type=float, default=10.0)
+    p.set_defaults(func=core.cmd_browser_cdp_command)
     from agent_browser.commands.instance_cmds import cmd_instance_up, cmd_instance_down, cmd_instance_list, cmd_instance_gc
     p = sub.add_parser("instance-up")
     p.add_argument("--name", required=True, help="Instance name (becomes the --label for routing)")

@@ -28,6 +28,11 @@ def cmd_chrome_visibility(args):
     return _impl(args)
 
 
+def cmd_browser_cdp_command(args):
+    from agent_browser.commands.cdp_cmds import cmd_browser_cdp_command as _impl
+    return _impl(args)
+
+
 def cmd_live(args):
     from agent_browser.commands.live_cmds import cmd_live as _impl
     return _impl(args)
@@ -42,6 +47,7 @@ __all__ = [
     "cmd_bridge_health",
     "cmd_bridge_up",
     "cmd_chrome_visibility",
+    "cmd_browser_cdp_command",
     "cmd_live",
     "cmd_task",
     "cmd_doctor",

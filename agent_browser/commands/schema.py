@@ -35,6 +35,7 @@ def cmd_schema_list() -> list[str]:
         "list-tabs",
         "open-new-tab",
         "close-tab",
+        "browser-cdp-command",
         "target current",
         "target adopt",
         "task download",

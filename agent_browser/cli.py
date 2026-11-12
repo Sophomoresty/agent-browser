@@ -13,6 +13,7 @@ NEW_COMMANDS = {
     "chrome-show", "chrome-hide",
     "instance-up", "instance-down", "instance-list", "instance-gc",
     "list-tabs", "tabs", "open-new-tab", "new-tab", "close-tab",
+    "browser-cdp-command",
     "target",
     "live",
     "screenshot",
@@ -24,7 +25,7 @@ NEW_COMMANDS = {
 }
 
 
-from .parser import REMOVED_COMMANDS, _removed_command, _retired_command, build_parser # noqa: E402
+from .parser import REMOVED_COMMANDS, _retired_command, build_parser # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

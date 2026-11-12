@@ -84,12 +84,12 @@ def emit(
 
     output_payload = deepcopy(payload)
     raw = json.dumps(
-        output_payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
+        output_payload, ensure_ascii=False, separators=(",", ":")
     )
     if effective_max > 0 and len(raw) > effective_max:
         output_payload = _bounded_payload(output_payload, effective_max)
         raw = json.dumps(
-            output_payload, ensure_ascii=False, separators=(",", ":") if compact else None, indent=None if compact else 2
+            output_payload, ensure_ascii=False, separators=(",", ":")
         )
         if len(raw) > effective_max:
             minimal = json.dumps(

@@ -103,7 +103,7 @@ class TestExitCodes:
 @skip_no_chrome
 class TestNavigation:
     def test_go_and_look(self):
-        result = ab("go", "https://example.com", "--agent")
+        result = ab("go", "https://example.com")
         assert "@e" in result.get("raw", result.get("data", {}).get("url", "")) or result.get("ok")
 
     def test_look_simplified(self):

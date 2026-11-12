@@ -89,7 +89,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "tab_not_found",
                     "symptoms": ["no matching/open page tab"],
-                    "recovery": {"command": "agent-browser-cli go <url> --agent"},
+                    "recovery": {"command": "agent-browser-cli go <url>"},
                 },
             ),
         )

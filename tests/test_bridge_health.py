@@ -29,7 +29,7 @@ def test_bridge_health_rejects_cdp_session_target_port_mismatch(monkeypatch, cap
         lambda *a, **kw: {"ok": True, "response": {"result": {"targetInfos": []}}},
     )
     monkeypatch.setattr("agent_browser.commands.bridge_cmds.owned_view", lambda port: {"owned": []})
-    rc = cmd_bridge_health(argparse.Namespace(port=19222, live_port=19225, compact=True))
+    rc = cmd_bridge_health(argparse.Namespace(port=19222, live_port=19225))
     out = json.loads(capsys.readouterr().out)
     assert rc == 1
     assert out["ok"] is False

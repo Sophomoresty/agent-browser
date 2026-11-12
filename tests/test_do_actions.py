@@ -306,7 +306,7 @@ def test_cmd_do_accepts_positional_value(monkeypatch):
     monkeypatch.setattr("agent_browser.monitor.start_monitor", lambda *a, **k: False)
     monkeypatch.setattr(facade_do, "page_snapshot", lambda *a, **k: {"snapshot": {"url": "u", "refs": [], "textLength": 0}})
 
-    args = argparse.Namespace(ref="@e1", action="press", positional_value="Enter", value=None, batch=None, agent=False, human=False, port=1, monitor=False, wait=None, frame=None)
+    args = argparse.Namespace(ref="@e1", action="press", positional_value="Enter", value=None, batch=None, port=1, monitor=False, wait=None, frame=None)
     code = facade_do.cmd_do(args)
     assert code == 0 and seen.get("called") is True
 

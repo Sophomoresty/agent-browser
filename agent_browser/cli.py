@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import sys
 
 from .config import TOOL_NAME
@@ -30,8 +29,7 @@ from .parser import REMOVED_COMMANDS, _retired_command, build_parser # noqa: E40
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    compact = "--compact" in argv or bool(os.environ.get("AGENT_BROWSER_COMPACT"))
-    cleaned = [a for a in argv if a != "--compact" and a != ""]
+    cleaned = [a for a in argv if a != ""]
 
     # Find command: skip flag values (args following --jq, --max-output, --allow-domains)
     flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id"}
@@ -77,7 +75,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     parser = build_parser()
     args = parser.parse_args(cleaned)
-    args.compact = compact or bool(getattr(args, "compact", False))
     args.max_output = int(getattr(args, "max_output", 0) or 0)
     args.content_boundaries = bool(getattr(args, "content_boundaries", False))
     args.allow_domains = str(getattr(args, "allow_domains", "") or "")

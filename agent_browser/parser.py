@@ -50,7 +50,7 @@ REMOVED_COMMANDS = {
     "task extract": "eval",
 }
 
-def _removed_command(args: list[str], *, compact: bool = True) -> int:
+def _removed_command(args: list[str]) -> int:
     command = next((a for a in args if not a.startswith("-")), "")
     replacement = REMOVED_COMMANDS.get(command, "schema")
     return fail(
@@ -63,7 +63,7 @@ def _removed_command(args: list[str], *, compact: bool = True) -> int:
     )
 
 
-def _retired_command(args: list[str], *, compact: bool = True) -> int:
+def _retired_command(args: list[str]) -> int:
     command = next((a for a in args if not a.startswith("-")), "")
     recovery = RETIRED_COMMANDS.get(command, f"{TOOL_NAME} schema")
     return fail(
@@ -82,12 +82,7 @@ def _retired_command(args: list[str], *, compact: bool = True) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
-    parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")
     parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
-    parser.add_argument("--compact", action="store_true", help="Emit compact JSON")
-    parser.add_argument("--human", action="store_true",
-                        help="Emit human-readable text instead of JSON")
-    parser.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--max-output",
         type=int,
@@ -98,12 +93,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
 
-    # Shared subcommand parent so --human accepts on both top-level and subcommand.
+    # Shared subcommand parent: --label/--tab/--active are accepted on every subcommand.
     common = AgentJsonArgumentParser(add_help=False)
-    common.add_argument("--human", action="store_true", default=argparse.SUPPRESS,
-                        help="Emit human-readable text instead of JSON")
-    common.add_argument("--agent", action="store_true", default=argparse.SUPPRESS,
-                        help=argparse.SUPPRESS)
     common.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument(
         "--label",
@@ -122,11 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="With a live label, follow the user's currently active tab instead of the CLI's own last-opened tab.",
     )
 
-    sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True,
-                                parser_class_kwargs=None) if False else parser.add_subparsers(
-        parser_class=AgentJsonArgumentParser, dest="command", required=True)
+    sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True)
     # Patch sub.add_parser to default-attach `common` so every sub inherits
-    # --human without touching every call site.
+    # these options without touching every call site.
     _orig_add = sub.add_parser
 
     def _add_with_common(name, *a, **kw):

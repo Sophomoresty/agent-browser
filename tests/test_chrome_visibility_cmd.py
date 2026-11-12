@@ -14,7 +14,7 @@ from agent_browser.parser import build_parser
 
 
 def _run(capsys, command, label=None):
-    args = argparse.Namespace(command=command, label=label, compact=True)
+    args = argparse.Namespace(command=command, label=label)
     code = core.cmd_chrome_visibility(args)
     return code, json.loads(capsys.readouterr().out)
 

@@ -78,8 +78,6 @@ def test_wait_unknown_label_fails(monkeypatch, capsys):
         condition="load",
         value=None,
         timeout=1,
-        agent=False,
-        compact=True,
     )
     code = cmd_wait(args)
     out = capsys.readouterr().out

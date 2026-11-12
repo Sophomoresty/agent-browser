@@ -29,7 +29,7 @@ class TestMakeEnvelope:
         assert len(env["summary"]) <= 220
 
     def test_next_command_dropped(self):
-        env = make(True, "go", "done", next_command="ab look --agent")
+        env = make(True, "go", "done", next_command="ab look")
         assert "next" not in env  # lean envelope: dropped
 
     def test_failure_and_artifacts_kept_when_set(self):
@@ -41,7 +41,7 @@ class TestMakeEnvelope:
 class TestEmit:
     def test_emit_prints_json(self, capsys):
         set_emit_globals(jq_filter="")
-        result = emit(make(True, "test", "ok"), compact=True)
+        result = emit(make(True, "test", "ok"))
         captured = capsys.readouterr()
         data = json.loads(captured.out)
         assert data["ok"] is True
@@ -49,19 +49,19 @@ class TestEmit:
 
     def test_emit_fail_returns_1(self, capsys):
         set_emit_globals(jq_filter="")
-        result = emit(make(False, "test", "fail"), compact=True)
+        result = emit(make(False, "test", "fail"))
         assert result == 1
 
     def test_emit_with_jq_filter(self, capsys):
         set_emit_globals(jq_filter=".ok")
-        emit(make(True, "test", "ok"), compact=True)
+        emit(make(True, "test", "ok"))
         captured = capsys.readouterr()
         assert captured.out.strip() == "true"
         set_emit_globals(jq_filter="")
 
     def test_emit_max_output(self, capsys):
         set_emit_globals(jq_filter="", max_output=50)
-        emit(make(True, "test", "ok", data={"big": "x" * 1000}), compact=True)
+        emit(make(True, "test", "ok", data={"big": "x" * 1000}))
         captured = capsys.readouterr()
         raw = captured.out.strip()
         assert len(raw) <= 50

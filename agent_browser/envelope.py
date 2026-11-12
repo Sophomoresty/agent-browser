@@ -27,13 +27,9 @@ def make(
     next_command: str | None = None,
     failure: dict[str, Any] | None = None,
     artifacts: list[Any] | None = None,
-    decision: str | None = None,
-    confidence: float = 1.0,
-    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # Lean envelope: ok/phase/summary/data always; failure and artifacts only
-    # when they carry content. decision/confidence/next/diagnostics are
-    # dropped from output (kept as accepted kwargs so callers do not break).
+    # when they carry content. next_command is accepted but never emitted.
     payload: dict[str, Any] = {
         "ok": bool(ok),
         "schema": "ab.envelope.v1",
@@ -52,7 +48,6 @@ def make(
 def emit(
     payload: dict[str, Any],
     *,
-    compact: bool = False,
     exit_code: int | None = None,
     max_output: int = 0,
     content_boundaries: bool = False,
@@ -147,7 +142,6 @@ def fail(
     error_class: str = "command_failed",
     recovery: str | None = None,
     data: dict[str, Any] | None = None,
-    compact: bool = False,
     exit_code: int = 1,
 ) -> int:
     failure = {

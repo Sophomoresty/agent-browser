@@ -17,7 +17,6 @@ atexit.register(shutil.rmtree, _ROOT, ignore_errors=True)
 _DIRS = {
     "AGENT_BROWSER_STATE_DIR": "state",
     "AGENT_BROWSER_ARTIFACT_DIR": "artifacts",
-    "AB_NETWORK_BODY_DIR": "network_bodies",
 }
 for _key, _sub in _DIRS.items():
     os.environ[_key] = os.path.join(_ROOT, _sub)

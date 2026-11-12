@@ -247,15 +247,6 @@ def active_protected_target_ids(
     return protected
 
 
-def expired_lease_target_ids(
-    owner: str | None = None, port: int = BRIDGE_PORT
-) -> set[str]:
-    expired, protected = lease_expiry_and_protection(
-        prune_expired=True, owner=owner or session_owner_str(), port=port
-    )
-    return expired
-
-
 def lease_expiry_and_protection(
     *, prune_expired: bool = True, owner: str | None = None, port: int | None = None
 ) -> tuple[set[str], set[str]]:
@@ -385,31 +376,6 @@ def prune_owned_tabs(
             remove_lease(target_id=tid, port=port)
             append_event("tab.close", {"targetId": tid, "reason": "owned_gc"})
     final_owned = [tid for tid in sync_owned_state(port) if tid not in closed]
-    return {
-        "ownedBefore": len(owned),
-        "ownedAfter": len(final_owned),
-        "closed": closed,
-        "protected": sorted(protected),
-        "maxOwnedTabs": max_owned,
-    }
-
-
-def enforce_owned_limit(
-    port: int = BRIDGE_PORT,
-    *,
-    max_owned: int = MAX_OWNED_TABS,
-    exclude: set[str] | None = None,
-) -> dict[str, Any]:
-    owned = sync_owned_state(port)
-    protected = active_protected_target_ids(port=port) | set(exclude or set())
-    candidates = _pick_eviction_candidates(owned, protected, max_owned, port)
-    closed: list[str] = []
-    for tid in candidates:
-        if cdp.close_tab(port, tid):
-            closed.append(tid)
-            remove_lease(target_id=tid, port=port)
-            append_event("tab.close", {"targetId": tid, "reason": "owned_gc"})
-    final_owned = [tid for tid in sync_owned_state(port) if tid not in set(closed)]
     return {
         "ownedBefore": len(owned),
         "ownedAfter": len(final_owned),

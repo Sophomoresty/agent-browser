@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 from typing import Any, TypeVar
 
 from agent_browser import cdp
@@ -238,20 +237,3 @@ def _adopt_owned_popups(port: int) -> list[str]:
             raise
         adopted.append(target_id)
     return adopted
-
-
-def with_retry(fn: Callable[[], T], *, max_retries: int = 2, delay: float = 1.0) -> T:
-    last_exc: Exception | None = None
-    for attempt in range(max_retries + 1):
-        try:
-            result = fn()
-            if isinstance(result, dict) and result.get("ok") is False:
-                if attempt < max_retries:
-                    time.sleep(delay)
-                    continue
-            return result
-        except Exception as exc:
-            last_exc = exc
-            if attempt < max_retries:
-                time.sleep(delay)
-    raise last_exc or RuntimeError("retry exhausted")

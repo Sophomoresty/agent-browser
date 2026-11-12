@@ -86,8 +86,3 @@ def _windows_loadable_pair(value: Path | str | None) -> tuple[str | None, Path |
     if win:
         return win, Path(s)
     return None, None
-
-
-def _chrome_arg_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-

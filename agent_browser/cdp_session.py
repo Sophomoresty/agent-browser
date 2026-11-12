@@ -7,7 +7,6 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
-from pathlib import Path
 from typing import Any
 
 from .cdp_session_node import CDP_SESSION_NODE
@@ -168,21 +167,6 @@ def ensure_session(
         last["processPid"] = proc.pid
     last.update({"ok": ok, "pid": int(last.get("pid") or proc.pid), "port": port})
     return last
-
-
-def stop_session(*, pid_file: Any = CDP_SESSION_PID_FILE) -> dict[str, Any]:
-    try:
-        path = Path(pid_file)
-        old = int(path.read_text().strip())
-        if pid_alive(old):
-            os.kill(old, signal.SIGTERM)
-            time.sleep(0.1)
-        path.unlink(missing_ok=True)
-        return {"ok": True, "pid": old}
-    except FileNotFoundError:
-        return {"ok": True, "skipped": True, "reason": "pid_file_missing"}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
 
 
 def attach(

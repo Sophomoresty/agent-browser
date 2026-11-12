@@ -69,7 +69,6 @@ CHROME_PORT = int(os.environ.get("AGENT_BROWSER_CHROME_PORT", "19221"))
 # otherwise fall back to BRIDGE_PORT (managed bridge proxy).
 FACADE_PORT = CHROME_PORT if os.environ.get("AGENT_BROWSER_CHROME_PORT") else BRIDGE_PORT
 WINDOWS_HOME = _infer_windows_home()
-WINDOWS_USER = WINDOWS_HOME.name
 if IS_DARWIN:
     _default_chrome_root = HOME / "Library/Application Support/agent-browser-cli/chrome-for-testing"
     _default_chrome_profile = HOME / "Library/Application Support/agent-browser-cli/CodexChrome"
@@ -84,9 +83,6 @@ BRIDGE_STATE_FILE = STATE_DIR / "bridge-state.json"
 OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 LEASES_FILE = STATE_DIR / "target-leases.json"
 # Per-session: agent's view of the page (sticky tab + element refs + events).
-BINDINGS_FILE = SESSION_DIR / "bindings.json"
-REFS_FILE = SESSION_DIR / "observe-refs.json"
-EVENTS_FILE = SESSION_DIR / "events.json"
 MAX_OWNED_TABS = int(os.environ.get("AGENT_BROWSER_MAX_OWNED_TABS", "8"))
 AB_PRIMARY_LEASE_TTL = float(os.environ.get("AB_PRIMARY_LEASE_TTL", "86400"))
 AB_SECONDARY_LEASE_TTL = float(os.environ.get("AB_SECONDARY_LEASE_TTL", "1800"))
@@ -106,4 +102,3 @@ else:
     _default_user_cookies = (
         WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data" / USER_CHROME_PROFILE / "Network/Cookies"
     )
-USER_CHROME_COOKIES = Path(os.environ.get("AGENT_BROWSER_USER_CHROME_COOKIES", str(_default_user_cookies)))

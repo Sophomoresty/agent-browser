@@ -1,43 +1,17 @@
 from __future__ import annotations
 
-import argparse
 import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from agent_browser import cdp
-from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT, MAX_OWNED_TABS
-from agent_browser.envelope import emit, make
+from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT
 from agent_browser.process_fingerprint import session_owner_str
-from agent_browser.state import append_event, events_since, write_refs
-from agent_browser.target_lifecycle import prune_owned_tabs, resolve_target, target_ownership
+from agent_browser.state import append_event, write_refs
+from agent_browser.target_lifecycle import resolve_target, target_ownership
 
 TEXT_INLINE_LIMIT = 6000
-
-
-def _prune_owned_tabs(port: int, *, max_owned: int = MAX_OWNED_TABS) -> dict[str, Any]:
-    return prune_owned_tabs(port, max_owned=max_owned)
-
-
-def _build_filter_opts(args: argparse.Namespace) -> dict | None:
-    """Build a page_snapshot filter from the shared scan/diff filter flags. Returns
-    None when no filter flag is set so page_snapshot uses its full default script."""
-    interactive_only = getattr(args, "interactive_only", False)
-    compact_ax = getattr(args, "compact_ax", False)
-    depth = int(getattr(args, "depth", 0) or 0)
-    selector = str(getattr(args, "selector", "") or "")
-    include_urls = getattr(args, "include_urls", False)
-    if not any([interactive_only, compact_ax, depth, selector, include_urls]):
-        return None
-    return {
-        "interactive_only": interactive_only,
-        "compact": compact_ax,
-        "max_depth": depth,
-        "selector": selector,
-        "include_urls": include_urls,
-    }
 
 
 def select_tab(
@@ -352,54 +326,6 @@ def _article(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def extract_from_snapshot(snapshot: dict[str, Any], mode: str) -> dict[str, Any]:
-    if mode == "text":
-        return {
-            "text": snapshot.get("text", ""),
-            "truncated": snapshot.get("truncated"),
-            "full_text_artifact": snapshot.get("full_text_artifact"),
-        }
-    if mode == "links":
-        return {"links": snapshot.get("links", [])}
-    if mode == "images":
-        return {"images": snapshot.get("images", [])}
-    if mode == "article":
-        if isinstance(snapshot.get("article"), dict):
-            return {"article": snapshot.get("article")}
-        return {"article": _article(snapshot)}
-    if mode == "json":
-        return {"page": snapshot}
-    if mode == "tables":
-        return {"tables": [], "note": "table extraction has no table-specific records in compact snapshot"}
-    if mode == "adapter":
-        return {
-            "records": [],
-            "diagnostic": {
-                "url": snapshot.get("url"),
-                "title": snapshot.get("title"),
-                "goal": "adapter promotion requires site-specific extractor",
-            },
-        }
-    return {"page": snapshot}
-
-
-def spa_degrade_hint(snapshot: dict[str, Any]) -> dict[str, Any] | None:
-    counts = snapshot.get("counts") if isinstance(snapshot.get("counts"), dict) else {}
-    if int(counts.get("textLength") or len(str(snapshot.get("text") or ""))) >= 500:
-        return None
-    if snapshot.get("hydrationKeys"):
-        return {"degraded": True, "data_source": "hydration", "keys": snapshot.get("hydrationKeys")}
-    endpoints = snapshot.get("endpointHints") or []
-    if endpoints:
-        return {
-            "degraded": True,
-            "data_source": "api",
-            "endpoint": endpoints[0],
-            "next_command": "agent-browser-cli fetch " + quote(str(endpoints[0]), safe=":/?&=%") + " ",
-        }
-    return None
-
-
 def dom_signature(snapshot: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(snapshot, dict):
         return {}
@@ -414,94 +340,3 @@ def dom_signature(snapshot: dict[str, Any] | None) -> dict[str, Any]:
             else len(str(snapshot.get("text") or ""))
         ),
     }
-
-
-def cmd_scan(args: argparse.Namespace) -> int:
-    """Low-level page snapshot for the `scan-page`/`scan` and `task open-observe`
-    debug paths. Selects (or opens) a tab, optionally waits for the expected URL,
-    then returns a page_snapshot envelope. Agents use the `look` facade instead."""
-    phase = getattr(args, "command", "scan-page")
-    port = getattr(args, "port", BRIDGE_PORT)
-    selected = select_tab(
-        port,
-        url=getattr(args, "url", None),
-        target_id=getattr(args, "target_id", None),
-        open_new=bool(getattr(args, "open_new", False)),
-    )
-    if not selected.get("ok"):
-        return emit(
-            make(
-                False,
-                phase,
-                "tab not found",
-                data=selected,
-                failure={
-                    "error_class": "tab_no_match",
-                    "symptoms": [selected.get("error", "")],
-                    "recovery": {"command": "agent-browser-cli go <url> "},
-                },
-            ),
-            compact=args.compact,
-        )
-    tab = selected["tab"]
-    if getattr(args, "url", None):
-        wait_ready(
-            port,
-            tab["id"],
-            timeout=min(float(getattr(args, "timeout", 10.0)), 20.0),
-            expected_url=getattr(args, "url", None),
-        )
-    since = int(getattr(args, "since", 0) or 0)
-    if since:
-        ev = events_since(since)
-        return emit(
-            make(
-                True,
-                phase,
-                "events listed since seq",
-                data={"since": since, "count": len(ev), "events": ev[: int(getattr(args, "limit", 30) or 30)]},
-            ),
-            compact=args.compact,
-        )
-    snapshot = page_snapshot(
-        port,
-        tab["id"],
-        mode=getattr(args, "mode", "all"),
-        limit=getattr(args, "limit", 30),
-        offset=getattr(args, "offset", 0),
-        filter_opts=_build_filter_opts(args),
-    )
-    ok = bool(snapshot.get("ok"))
-    snap = snapshot.get("snapshot") or {}
-    degrade = spa_degrade_hint(snap) if ok else None
-    data = {
-        "targetId": tab.get("id"),
-        "owned": selected.get("owned", False),
-        "matched": selected.get("matched"),
-        "snapshot": snap,
-        "degraded": bool(degrade),
-        "degrade": degrade,
-        "seq": snapshot.get("seq"),
-        "raw": None if ok else snapshot,
-    }
-    next_command = (degrade or {}).get("next_command") or (
-        "agent-browser-cli scan-page --mode refs " if ok and getattr(args, "mode", "all") != "refs" else None
-    )
-    return emit(
-        make(
-            ok,
-            phase,
-            "page observed" if ok else "scan failed",
-            data=data,
-            artifacts=snapshot.get("artifacts") or [],
-            next_command=next_command,
-            failure=None
-            if ok
-            else {
-                "error_class": "scan_failed",
-                "symptoms": [snapshot.get("error", "")],
-                "recovery": {"command": "agent-browser-cli bridge-up "},
-            },
-        ),
-        compact=args.compact,
-    )

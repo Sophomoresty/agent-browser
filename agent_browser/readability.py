@@ -90,13 +90,3 @@ def extract_readability_article(port: int, target_id: str, *, timeout: float = 1
     article["confidence"] = _article_confidence(article)
     article["contentBytes"] = len(str(article.get("content") or "").encode("utf-8"))
     return {"ok": True, "article": article}
-
-
-def readability_asset_info() -> dict[str, Any]:
-    return {
-        "path": str(READABILITY_JS),
-        "exists": READABILITY_JS.exists(),
-        "bytes": READABILITY_JS.stat().st_size if READABILITY_JS.exists() else 0,
-        "source": "@mozilla/readability",
-        "version": "0.6.0",
-    }

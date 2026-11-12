@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 
 from agent_browser import bridge, cdp, cdp_session, live
 from agent_browser.config import CHROME_PORT, IS_DARWIN
@@ -159,5 +158,41 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         ),
         compact=args.compact,
     )
+
+
+def cmd_chrome_visibility(args: argparse.Namespace) -> int:
+    command = getattr(args, "command", "chrome-hide")
+    visible = command == "chrome-show"
+    label = getattr(args, "label", None)
+    port = CHROME_PORT
+    if label:
+        from agent_browser.instances import running_port_for_label
+
+        instance_port = running_port_for_label(label)
+        if instance_port:
+            port = instance_port
+        elif label != "managed":
+            return fail(
+                command,
+                f"no running instance for label '{label}'",
+                error_class="instance_not_running",
+                recovery="agent-browser-cli instance-list",
+                compact=args.compact,
+            )
+    result = bridge.set_chrome_visible(port, visible=visible)
+    ok = bool(result.get("ok"))
+    if ok and port == CHROME_PORT:
+        bridge._persist_user_visible(visible)
+    failure = (
+        None
+        if ok
+        else {
+            "error_class": "chrome_window_not_found",
+            "symptoms": [str(result.get("error") or "managed Chrome window not found")],
+            "recovery": {"command": "agent-browser-cli bridge-up"},
+        }
+    )
+    summary = ("chrome shown" if visible else "chrome hidden") if ok else "chrome visibility failed"
+    return emit(make(ok, command, summary, data=result, failure=failure), compact=args.compact)
 
 

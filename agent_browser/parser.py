@@ -80,33 +80,6 @@ def _retired_command(args: list[str], *, compact: bool = True) -> int:
     )
 
 
-def _add_filter_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("-i", "--interactive-only", action="store_true", help="Only interactive elements")
-    p.add_argument("-c", "--compact-ax", action="store_true", help="Compact: ref+role+name only")
-    p.add_argument("-d", "--depth", type=int, default=0, help="Max DOM depth from scope root")
-    p.add_argument("-s", "--selector", default="", help="CSS selector to scope snapshot")
-    p.add_argument("-u", "--include-urls", action="store_true", help="Include href on link refs")
-
-
-def _add_cleanup_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--execute", action="store_true")
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--include-unowned", action="store_true")
-    p.add_argument("--url-pattern", default="")
-    p.add_argument("--port", type=int, default=FACADE_PORT)
-    p.add_argument("--include-blank", dest="include_blank", action="store_true", default=False)
-    p.add_argument("--no-include-blank", dest="include_blank", action="store_false")
-    p.add_argument("--include-duplicates", dest="include_duplicates", action="store_true", default=False)
-    p.add_argument("--no-include-duplicates", dest="include_duplicates", action="store_false")
-    p.add_argument("--keep-active", dest="keep_active", action="store_true", default=True)
-    p.add_argument("--no-keep-active", dest="keep_active", action="store_false")
-    p.add_argument("--keep-bound", dest="keep_bound", action="store_true", default=True)
-    p.add_argument("--no-keep-bound", dest="keep_bound", action="store_false")
-    p.add_argument("--max-tabs", type=int, default=0)
-    p.add_argument("--min-agent-owned-age-seconds", type=float, default=0.0)
-    p.add_argument("--prune-stale-ownership", action="store_true")
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--json", action="store_true", help="Compatibility no-op; JSON is default")

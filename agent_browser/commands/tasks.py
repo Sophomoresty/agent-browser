@@ -1,38 +1,10 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
-import shlex
-import shutil
 from pathlib import Path
 
-from agent_browser import bridge, cdp
-from agent_browser import live as live_bridge
-from agent_browser.commands.page import extract_from_snapshot, page_snapshot, select_tab, wait_ready
-from agent_browser.config import (
-    BRIDGE_PORT,
-    CHROME_PORT,
-    HOME,
-    IS_DARWIN,
-    LIVE_PORT,
-    PACKAGE_EXTENSION_DIR,
-    WINDOWS_HOME,
-)
 from agent_browser.downloads import browser_download, default_output
 from agent_browser.envelope import emit, make
-
-IGNORED_AUTH_COOKIE_NAMES = {
-    "__stripe_mid",
-    "__stripe_sid",
-    "_ga",
-    "_ga_*",
-    "_gid",
-    "_gcl_au",
-    "_cfuvid",
-    "cf_clearance",
-    "g_state",
-}
 
 
 def cmd_download(args: argparse.Namespace) -> int:
@@ -70,5 +42,3 @@ def cmd_task(args: argparse.Namespace) -> int:
         args.phase = "task.download"
         return cmd_download(args)
     raise RuntimeError(args.task_command)
-
-

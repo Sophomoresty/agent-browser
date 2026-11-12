@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import shutil
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -109,31 +107,6 @@ def read_leases() -> dict[str, Any]:
     return state_db.read_leases()
 
 
-def _read_leases_unlocked() -> dict[str, Any]:
-    return read_leases()
-
-
-def write_leases(value: dict[str, Any]) -> None:
-    leases = value.get("leases") if isinstance(value, dict) else []
-    state_db.replace_leases([item for item in leases if isinstance(item, dict)] if isinstance(leases, list) else [])
-
-
-def _write_leases_unlocked(value: dict[str, Any]) -> None:
-    write_leases(value)
-
-
-@contextmanager
-def state_file_lock(_path: Path) -> Iterator[None]:
-    # Compatibility shim. All v2 state mutations are already serialized by
-    # BEGIN IMMEDIATE transactions in state_db.
-    yield
-
-
-@contextmanager
-def lease_file_lock() -> Iterator[None]:
-    yield
-
-
 def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
     return state_db.upsert_lease(lease)
 
@@ -163,14 +136,6 @@ def prune_expired_leases(
     now: float, owner: str | None = None, port: int | None = None
 ) -> tuple[set[str], set[str]]:
     return state_db.prune_expired_leases(now, owner, port)
-
-
-def read_bindings() -> dict[str, Any]:
-    return state_db.read_session_state("bindings", {})
-
-
-def write_bindings(value: dict[str, Any]) -> None:
-    state_db.write_session_state("bindings", value)
 
 
 def _refs_kind(port: int | None) -> str:

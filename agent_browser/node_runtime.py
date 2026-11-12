@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from typing import Any
 
 from .config import STATE_DIR
 
@@ -47,8 +46,3 @@ def node_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     existing = env.get("NODE_PATH") or ""
     env["NODE_PATH"] = nm if not existing else nm + os.pathsep + existing
     return env
-
-
-def node_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-    kwargs.setdefault("env", node_env())
-    return subprocess.run(args, **kwargs)

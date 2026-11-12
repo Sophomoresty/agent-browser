@@ -56,37 +56,8 @@ def fingerprint() -> tuple[int, int]:
     return (ppid, start)
 
 
-def fingerprint_str() -> str:
-    """Stable string form — diagnostic only, not a lease key."""
-    ppid, start = fingerprint()
-    return f"ppid-{ppid}@{start}"
-
-
 def session_owner_str() -> str:
     """Lease owner key — purely session-based, no ppid dependency."""
     from agent_browser.identity import resolve_session_id
 
     return f"session-{resolve_session_id()}"
-
-
-def is_alive(ppid: int, start_ticks: int) -> bool:
-    """Return True if the process identified by (ppid, start_ticks) is still
-    alive AND has the same start time. Retained for diagnostics."""
-    if ppid <= 0:
-        return False
-    current = _read_proc_starttime(ppid)
-    if current is None:
-        return False
-    return not (start_ticks and current != start_ticks)
-
-
-def lease_is_alive(lease: dict) -> bool:
-    """Check liveness from a lease dict — diagnostic/legacy use only."""
-    try:
-        ppid = int(lease.get("ownerPpid") or 0)
-        start = int(lease.get("ownerPpidStart") or 0)
-    except (TypeError, ValueError):
-        return True
-    if not ppid:
-        return True
-    return is_alive(ppid, start)

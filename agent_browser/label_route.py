@@ -72,13 +72,6 @@ def _active_tab_id(port: int, session_id: str) -> Any:
     return None
 
 
-def list_label_tabs(label: str, *, port: int = LIVE_PORT) -> list[dict[str, Any]]:
-    sessions = _get_sessions(port)
-    if not sessions.get("ok"):
-        return []
-    return [s for s in sessions.get("sessions", []) if s.get("label") == label]
-
-
 def label_eval(label: str, expression: str, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 20.0, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
     """Evaluate JS on a tab belonging to the given label."""
     if not session_id:
@@ -87,17 +80,6 @@ def label_eval(label: str, expression: str, *, session_id: str | None = None, po
             return tab
         session_id = tab["tab"]["id"]
     return _send_command(port, session_id, expression, timeout=timeout)
-
-
-def label_cdp(label: str, method: str, params: dict | None = None, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 10.0, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
-    """Send a CDP command to a tab belonging to the given label via extension's chrome.debugger."""
-    if not session_id:
-        tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab, follow_active=follow_active)
-        if not tab.get("ok"):
-            return tab
-        session_id = tab["tab"]["id"]
-    code = {"cmd": "cdp", "method": method, "params": params or {}, "tabId": int(session_id)}
-    return _send_command(port, session_id, code, timeout=timeout)
 
 
 def label_navigate(label: str, url: str, *, session_id: str | None = None, port: int = LIVE_PORT, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:

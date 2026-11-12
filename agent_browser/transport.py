@@ -104,14 +104,6 @@ class WsTransport:
         await self._ws.send(payload)
         return await future
 
-    def subscribe(self, event: str, callback: Callable[[dict], None]):
-        if event not in self._subscribers:
-            self._subscribers[event] = []
-        self._subscribers[event].append(callback)
-
-    def unsubscribe(self, event: str, callback: Callable[[dict], None]):
-        if event in self._subscribers:
-            self._subscribers[event] = [cb for cb in self._subscribers[event] if cb is not callback]
 
     def close(self):
         if self._closed:
@@ -151,11 +143,6 @@ class WsTransportPool:
             if t:
                 t.close()
 
-    def close_all(self):
-        with self._lock:
-            for t in self._transports.values():
-                t.close()
-            self._transports.clear()
 
     def _resolve_ws_url(self, target_id: str) -> str:
         import urllib.request

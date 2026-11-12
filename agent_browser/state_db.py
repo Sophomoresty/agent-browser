@@ -464,13 +464,6 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
     return _lease_from_row(stored)
 
 
-def replace_leases(leases: list[dict[str, Any]]) -> None:
-    with transaction() as connection:
-        connection.execute("DELETE FROM leases")
-    for lease in leases:
-        upsert_lease(lease)
-
-
 def remove_lease(
     *,
     lease_id: str | None = None,

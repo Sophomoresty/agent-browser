@@ -3,8 +3,8 @@ from __future__ import annotations
 import argparse
 import time
 
-from agent_browser import bridge, cdp
-from agent_browser.config import BRIDGE_PORT, MAX_OWNED_TABS
+from agent_browser import cdp
+from agent_browser.config import BRIDGE_PORT
 from agent_browser.envelope import emit, make
 from agent_browser.process_fingerprint import session_owner_str
 from agent_browser.state import (
@@ -13,9 +13,7 @@ from agent_browser.state import (
     legacy_target,
     list_sessions,
     mark_legacy_target_adopted,
-    read_bindings,
     read_leases,
-    read_owned_tabs,
     read_refs,
     touch_lease,
     write_refs,
@@ -28,7 +26,6 @@ from agent_browser.target_lifecycle import (
     register_target_lease,
     release_target,
     resolve_target,
-    sync_owned_state,
     target_ownership,
 )
 

@@ -27,7 +27,6 @@ from .bridge_extension import (
 )
 from .bridge_paths import (
     IS_DARWIN,
-    _chrome_arg_escape,
     _is_drive_path,
     _windows_loadable_pair,
     _wsl_access_path,

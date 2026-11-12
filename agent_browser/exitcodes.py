@@ -23,10 +23,6 @@ _DESCRIPTIONS = {
 }
 
 
-def describe(code: int) -> str:
-    return _DESCRIPTIONS.get(code, f"unknown exit code {code}")
-
-
 def exit_for_http(status: int) -> int:
     if 200 <= status < 400:
         return EX_OK

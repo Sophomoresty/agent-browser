@@ -42,7 +42,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        scratch = ensure_tab(port, url="about:blank", reuse=False)
+        scratch = ensure_tab(port, url="about:blank")
         if not scratch.get("ok"):
             return emit(make(False, "fetch", "no tab available", data=tab_result))
         tab_result = scratch

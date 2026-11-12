@@ -72,7 +72,6 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
             "bridge-up",
             "managed Chrome bridge ready" if ok else "bridge not ready",
             data=state,
-            next_command="agent-browser-cli bridge-health " if ok else recovery,
             failure=failure,
         ),
     )
@@ -152,7 +151,6 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
             "bridge-health",
             "bridge reachable" if ok else "bridge not ready",
             data=data,
-            next_command=None if ok and live_state.get("ok") else recovery,
             failure=failure,
         ),
     )

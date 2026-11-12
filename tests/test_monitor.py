@@ -74,28 +74,6 @@ def test_is_empty_change_false_when_added():
     assert monitor.is_empty_change({"ok": True, "counts": {"added": 2, "removed": 0, "modified": 0, "transients": 0}}) is False
 
 
-# --------------------------------------------------------------------------- format_changes_report
-
-
-def test_format_report_none_for_empty():
-    assert monitor.format_changes_report({"ok": True, "counts": {"added": 0, "removed": 0, "modified": 0, "transients": 0}}) == "changes: none"
-
-
-def test_format_report_summarizes_counts_and_samples():
-    report = {
-        "ok": True,
-        "added": [{"tag": "div", "text": "New item"}],
-        "removed": [],
-        "modified": [],
-        "transients": ["saved"],
-        "counts": {"added": 1, "removed": 0, "modified": 0, "transients": 1},
-    }
-    out = monitor.format_changes_report(report)
-    assert "+1" in out and "transient: 1" in out and "New item" in out
-
-
-def test_format_report_empty_string_for_failed():
-    assert monitor.format_changes_report({"ok": False}) == ""
 
 
 # --------------------------------------------------------------------------- inject asset

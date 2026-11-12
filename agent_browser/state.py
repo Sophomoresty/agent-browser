@@ -157,17 +157,6 @@ def read_events() -> dict[str, Any]:
     return state_db.read_events()
 
 
-def write_events(value: dict[str, Any]) -> None:
-    # Kept for callers that replace the event stream. Normal writes use
-    # append_event, which is atomic across processes.
-    existing = state_db.read_events().get("events", [])
-    if existing:
-        raise RuntimeError("write_events replacement is unsupported in SQLite state; use append_event")
-    for item in value.get("events", []) if isinstance(value, dict) else []:
-        if isinstance(item, dict):
-            state_db.append_event(str(item.get("kind") or "event"), {k: v for k, v in item.items() if k not in {"seq", "kind"}})
-
-
 def append_event(kind: str, payload: dict[str, Any] | None = None) -> int:
     return state_db.append_event(kind, payload)
 

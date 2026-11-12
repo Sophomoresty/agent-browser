@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from datetime import datetime, timezone
-UTC = timezone.utc
 from typing import Any
 
 _emit_max_output: int = 0
@@ -24,12 +22,11 @@ def make(
     summary: str,
     *,
     data: dict[str, Any] | None = None,
-    next_command: str | None = None,
     failure: dict[str, Any] | None = None,
     artifacts: list[Any] | None = None,
 ) -> dict[str, Any]:
     # Lean envelope: ok/phase/summary/data always; failure and artifacts only
-    # when they carry content. next_command is accepted but never emitted.
+    # when they carry content. No timestamps, no null placeholders.
     payload: dict[str, Any] = {
         "ok": bool(ok),
         "schema": "ab.envelope.v1",
@@ -41,7 +38,6 @@ def make(
         payload["failure"] = failure
     if artifacts:
         payload["artifacts"] = artifacts
-    payload["generated_at"] = datetime.now(UTC).isoformat()
     return payload
 
 
@@ -147,6 +143,7 @@ def fail(
     failure = {
         "error_class": error_class,
         "symptoms": [summary],
-        "recovery": {"command": recovery} if recovery else None,
     }
+    if recovery:
+        failure["recovery"] = {"command": recovery}
     return emit(make(False, phase, summary, data=data, failure=failure), exit_code=exit_code)

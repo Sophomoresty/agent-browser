@@ -78,29 +78,3 @@ def is_empty_change(changes: dict[str, Any] | None) -> bool:
         return True
     counts = changes.get("counts") or {}
     return not any(int(counts.get(k) or 0) for k in ("added", "removed", "modified", "transients"))
-
-
-def format_changes_report(changes: dict[str, Any] | None) -> str:
-    """One-line agent-facing summary of a monitor diff."""
-    if not isinstance(changes, dict) or not changes.get("ok"):
-        return ""
-    if is_empty_change(changes):
-        return "changes: none"
-    c = changes.get("counts") or {}
-    parts = []
-    for key, label in (("added", "+"), ("removed", "-"), ("modified", "~")):
-        n = int(c.get(key) or 0)
-        if n:
-            parts.append(f"{label}{n}")
-    samples = []
-    for item in (changes.get("added") or [])[:3]:
-        txt = (item.get("text") or "").strip()
-        if txt:
-            samples.append(f'+"{txt[:40]}"')
-    trans = changes.get("transients") or []
-    head = "changes: " + " ".join(parts) if parts else "changes:"
-    if trans:
-        head += f" | transient: {len(trans)}"
-    if samples:
-        head += " | " + " ".join(samples)
-    return head

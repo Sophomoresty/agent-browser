@@ -27,10 +27,6 @@ class TestMakeEnvelope:
         env = make(True, "test", long_summary)
         assert len(env["summary"]) <= 220
 
-    def test_next_command_dropped(self):
-        env = make(True, "go", "done", next_command="ab look")
-        assert "next" not in env  # lean envelope: dropped
-
     def test_failure_and_artifacts_kept_when_set(self):
         env = make(False, "go", "no tab", failure={"error_class": "x"}, artifacts=["a"])
         assert env["failure"] == {"error_class": "x"}
@@ -66,3 +62,15 @@ class TestEmit:
         assert len(raw) <= 50
         assert json.loads(raw) is not None
         set_emit_globals(max_output=0)
+
+
+def test_envelope_has_no_timestamp_or_null_placeholders(capsys):
+    from agent_browser.envelope import fail
+
+    set_emit_globals(jq_filter="")
+    emit(make(True, "t", "ok"))
+    assert set(json.loads(capsys.readouterr().out)) == {"ok", "schema", "phase", "summary", "data"}
+    fail("t", "boom")
+    assert json.loads(capsys.readouterr().out)["failure"] == {"error_class": "command_failed", "symptoms": ["boom"]}
+    fail("t", "boom", recovery="tool fix")
+    assert json.loads(capsys.readouterr().out)["failure"]["recovery"] == {"command": "tool fix"}

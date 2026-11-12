@@ -82,7 +82,6 @@ def ensure_tab(
     *,
     url: str | None = None,
     new_tab: bool = False,
-    reuse: bool | None = None,
 ) -> dict[str, Any]:
     bridge = ensure_bridge(port)
     if not bridge["ok"]:

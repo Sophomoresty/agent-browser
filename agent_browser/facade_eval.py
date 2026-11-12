@@ -34,8 +34,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         from agent_browser.label_route import label_eval
         prefer_tab = getattr(args, "tab", None)
         result = label_eval(label, expression, timeout=timeout, prefer_tab=prefer_tab, follow_active=bool(getattr(args, "active", False)))
-        value = result.get("result") if result.get("ok") else None
-        data = {**result, "result": value, "value": value}
+        data = {"value": result.get("result")} if result.get("ok") else dict(result)
         return emit(make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data))
 
     tab_result = ensure_tab(port)
@@ -88,12 +87,19 @@ def cmd_eval(args: argparse.Namespace) -> int:
             monitor_changes = report
 
     ok = err is None
+    data = {"value": value}
+    if body_mode:
+        data["bodyMode"] = True
+    if err:
+        data["error"] = err
+    if monitor_changes is not None:
+        data["monitorChanges"] = monitor_changes
     return emit(
         make(
             ok,
             "eval",
             "eval done" if ok else "eval failed",
-            data={"value": value, "result": value, "error": err, "bodyMode": body_mode, "monitorChanges": monitor_changes},
+            data=data,
         ),
     )
 

@@ -188,7 +188,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                 "target.resolve",
                 "target resolved" if ok else "target resolve failed",
                 data=result,
-                next_command=None if ok else "agent-browser-cli open-new-tab <url> ",
                 failure=None
                 if ok
                 else {

@@ -130,7 +130,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "doctor",
             "doctor ready" if ok else "doctor found gaps",
             data=data,
-            next_command=None if ok else recovery,
             failure=failure,
         ),
     )

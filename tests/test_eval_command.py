@@ -111,7 +111,7 @@ def test_body_no_return_is_honest_not_silent_null(monkeypatch, capsys):
     out = _out(capsys)
     # body mode without a return: value is null and bodyMode says why, it is not an error
     assert out["ok"] is True and out["data"]["value"] is None
-    assert out["data"]["bodyMode"] is True and out["data"]["error"] is None
+    assert out["data"]["bodyMode"] is True and "error" not in out["data"]
 
 
 def test_cdp_failure_surfaces(monkeypatch, capsys):
@@ -157,7 +157,7 @@ def test_iife_with_return_returns_value(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"a": 1, "b": 2}))
     facade.cmd_eval(_args("(()=>{return {a:1,b:2}})()"))
     out = _out(capsys)
-    assert out["data"]["value"] == {"a": 1, "b": 2} and out["data"]["bodyMode"] is False
+    assert out["data"]["value"] == {"a": 1, "b": 2} and "bodyMode" not in out["data"]
 
 
 def test_eval_error_clarifies_non_serializable(monkeypatch, capsys):
@@ -172,3 +172,11 @@ def test_eval_error_clarifies_non_serializable(monkeypatch, capsys):
     facade.cmd_eval(_args('Symbol("x")'))
     err = _out(capsys)["data"]["error"]
     assert "couldn't be returned by value" in err and "serializable" in err
+
+
+def test_output_has_no_duplicate_or_null_fields(monkeypatch, capsys):
+    monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value=2))
+    facade.cmd_eval(_args("1+1"))
+    out = _out(capsys)
+    assert set(out) == {"ok", "schema", "phase", "summary", "data"}
+    assert out["data"] == {"value": 2}

@@ -20,7 +20,6 @@ agent-browser-cli schema
 - facade 默认走 shim **19222**, Chrome CDP **19221**. `--label managed` 直连 19221.
 - `--label <instance>` 走该实例 CDP; 未运行则硬失败, 不掉进 live-bridge / 主 Chrome.
 - `--label son|union` 才是用户主 Chrome live-bridge, 仅用户点名.
-- `cookie-setup` 默认 `cookie_setup_main_chrome_disabled`. Darwin `cookie-sync` sqlite 不可用, 需要 live-bridge 才同步.
 - Chrome 142+ 忽略 `--load-extension`. 用 `--enable-unsafe-extension-debugging` + CDP `Extensions.loadUnpacked`. 全失败会杀该口 Chrome; 杀不掉则记 unhealthy, 下次不得把裸 Chrome 当成 `existing`.
 - 多实例: `instance-up --name us --proxy http://127.0.0.1:7890`, 然后 `go <url> --label us`.
 
@@ -49,7 +48,7 @@ agent-browser-cli instance-list
 agent-browser-cli instance-down --name us
 ```
 
-用户主 Chrome 登录页仅在用户点名时: `look --label son`. Darwin 不要跑 `cookie-setup`.
+用户主 Chrome 登录页仅在用户点名时: `look --label son`.
 
 ## 成功标准
 
@@ -57,6 +56,4 @@ agent-browser-cli instance-down --name us
 - Darwin 进程二进制是 `AB Test Chrome.app`, 不是 `/Applications/Google Chrome.app`.
 - `--label us` 的 go/look 打到实例 port (>=19231), 默认 go 打 managed 19222/19221.
 - 实例未运行时 `go --label us` 为 `instance_not_running` 或 `unknown_label`, 主 Chrome 无新导航.
-- `cookie-setup ` 在 Darwin 上 `cookie_setup_main_chrome_disabled`.
 - `Extensions.loadUnpacked` 全失败时启动 `ok=false`; leftover Chrome 不得在后续 `ensure_bridge` 里变成 `existing`.
-- `target release` 未命中 lease 时必须 `ok=false`.

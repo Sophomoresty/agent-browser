@@ -17,8 +17,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
     Runs on the page target (so document/fetch/window exist) with awaitPromise so
     async expressions (e.g. `await fetch(...)`) resolve. This is the page-context
-    eval that `do get` (element-only) and `browser-cdp-command Runtime.evaluate`
-    (browser target, no page context) cannot do.
+    eval that `do get` (element-only) cannot do.
     """
     from agent_browser.facade_common import emit_route_failure, resolve_command_port
 

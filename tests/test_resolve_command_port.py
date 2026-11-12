@@ -87,14 +87,3 @@ def test_wait_unknown_label_fails(monkeypatch, capsys):
     assert code != 0
     assert data["ok"] is False
     assert data["failure"]["error_class"] == "unknown_label"
-
-
-def test_hook_live_label_is_rejected(monkeypatch, capsys):
-    from agent_browser import facade_net
-
-    monkeypatch.setattr("agent_browser.instances.load_instances", lambda: {})
-    args = argparse.Namespace(label="son", port=None, pattern="*", agent=True)
-    code = facade_net.cmd_hook(args)
-    out = capsys.readouterr().out
-    assert code != 0
-    assert "CDP-only" in out

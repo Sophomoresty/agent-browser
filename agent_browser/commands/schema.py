@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 import argparse
-import re
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Any
 
 from agent_browser import bridge, cdp
 from agent_browser.config import (
     ARTIFACT_DIR,
     BRIDGE_PORT,
     CHROME_PORT,
-    CHROME_PROFILE,
     EXTENSION_DIR,
     MAX_OWNED_TABS,
     SESSION_ID,
@@ -20,7 +17,7 @@ from agent_browser.config import (
     VERSION,
 )
 from agent_browser.envelope import emit, make
-from agent_browser.state import read_leases, read_owned_tabs, state_database_info
+from agent_browser.state import state_database_info
 
 
 def cmd_schema_list() -> list[str]:
@@ -184,127 +181,3 @@ def cmd_self_test(args: argparse.Namespace) -> int:
 
 def cmd_version(args: argparse.Namespace) -> int:
     return emit(make(True, "version", f"agent-browser-cli {VERSION}", data={"version": VERSION}), compact=args.compact)
-
-
-AB_CMD_RE = re.compile(r"agent-browser-cli\s+([^\n`;&|]+)")
-
-
-def _recent_session_files(root: Path, *, limit: int = 12) -> list[Path]:
-    sessions = root / ".codex" / "sessions"
-    if not sessions.exists():
-        return []
-    files = sorted((p for p in sessions.rglob("*.jsonl") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
-    return files[:limit]
-
-
-def _iter_session_text(
-    paths: list[str] | None, root: Path, *, base: Path | None = None
-) -> tuple[list[tuple[Path, str]], list[str]]:
-    selected: list[Path] = []
-    missing: list[str] = []
-    explicit = bool(paths)
-    base = base or Path.cwd()
-    for item in paths or []:
-        if not item:
-            continue
-        path = Path(item).expanduser()
-        if not path.is_absolute():
-            path = base / path
-        if path.is_dir():
-            found = sorted(path.rglob("*.jsonl"))
-            if found:
-                selected.extend(found)
-            else:
-                missing.append(str(path))
-        elif path.exists():
-            selected.append(path)
-        else:
-            missing.append(str(path))
-    if not selected:
-        selected = [] if explicit else _recent_session_files(root)
-    out: list[tuple[Path, str]] = []
-    for path in selected[:80]:
-        try:
-            out.append((path, path.read_text(encoding="utf-8", errors="replace")))
-        except Exception:
-            missing.append(str(path))
-    return out, missing
-
-
-def _classify_ab_command(text: str) -> str | None:
-    match = AB_CMD_RE.search(text)
-    if not match:
-        return None
-    args = match.group(1).strip().split()
-    if not args:
-        return None
-    if args[0] == "task" and len(args) > 1:
-        return "task " + args[1]
-    if args[0] in {"target", "live", "engine"} and len(args) > 1:
-        return args[0] + " " + args[1]
-    return args[0]
-
-
-def _session_usage_findings(texts: list[tuple[Path, str]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    counts: dict[str, int] = {}
-    by_file: list[dict[str, Any]] = []
-    all_text = "\n".join(text for _, text in texts)
-    for path, text in texts:
-        local: dict[str, int] = {}
-        for raw in AB_CMD_RE.findall(text):
-            cmd = _classify_ab_command("agent-browser-cli " + raw)
-            if not cmd:
-                continue
-            counts[cmd] = counts.get(cmd, 0) + 1
-            local[cmd] = local.get(cmd, 0) + 1
-        if local:
-            by_file.append({"path": str(path), "commands": local})
-    findings: list[dict[str, Any]] = []
-    look_fetch = counts.get("look", 0) + counts.get("scan-page", 0) + counts.get("fetch", 0)
-    high_level = sum(
-        counts.get(k, 0)
-        for k in ("task extract", "task download", "download", "task upload", "upload", "do", "browser-cdp-command")
-    )
-    has_jsh_handoff = bool(re.search(r"\bjsh\b|jshook", all_text, re.I))
-    download_intent = bool(re.search(r"下载|\bdownload\b|文件落盘", all_text, re.I))
-    reverse_intent = bool(re.search(r"reverse|replay|token|签名|hook|xhr", all_text, re.I))
-    if look_fetch >= 2 and high_level == 0 and not has_jsh_handoff:
-        findings.append(
-            {
-                "level": "P3",
-                "code": "look_fetch_without_high_level",
-                "summary": "look/scan-page/fetch repeated but no high-level AB command found",
-                "evidence": {"lookFetch": look_fetch, "highLevel": high_level},
-            }
-        )
-    if download_intent and counts.get("task download", 0) == 0 and counts.get("download", 0) == 0:
-        findings.append(
-            {
-                "level": "P3",
-                "code": "download_without_task_download",
-                "summary": "download-like task text found without task download",
-                "evidence": {"taskDownload": 0},
-            }
-        )
-    if counts.get("cookie-sync", 0) and "--dry-run" in all_text and "--execute" not in all_text:
-        findings.append(
-            {
-                "level": "P4",
-                "code": "cookie_sync_dry_run_without_execute",
-                "summary": "cookie-sync dry-run found without execute; acceptable only for read-only diagnosis",
-                "evidence": {"cookieSync": counts.get("cookie-sync", 0)},
-            }
-        )
-    if reverse_intent and counts.get("fetch", 0) > 1 and not has_jsh_handoff:
-        findings.append(
-            {
-                "level": "P3",
-                "code": "reverse_like_fetch_without_jsh",
-                "summary": "reverse-like task uses repeated fetch without jsh handoff",
-                "evidence": {"fetch": counts.get("fetch", 0)},
-            }
-        )
-    summary = {"filesScanned": len(texts), "commandCounts": counts, "files": by_file[:20]}
-    return findings, summary
-
-

@@ -96,12 +96,6 @@ CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
 CDP_SESSION_PORT = int(os.environ.get("AGENT_BROWSER_CDP_SESSION_PORT", "19223"))
 CDP_SESSION_PID_FILE = STATE_DIR / "cdp-session.pid"
 CDP_SESSION_SCRIPT = STATE_DIR / "cdp-session.cjs"
-REVERSE_CONTEXT_DIR = Path(
-    os.environ.get(
-        "REVERSE_CONTEXT_DIR",
-        os.environ.get("AGENT_BROWSER_REVERSE_CONTEXT_DIR", str(HOME / ".local/share/reverse-context")),
-    )
-)
 LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))
 USER_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_USER_CHROME_PROFILE", "Default")
 if IS_DARWIN:

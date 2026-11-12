@@ -16,9 +16,9 @@ _DESCRIPTIONS = {
     EX_USAGE: "command usage error",
     EX_DATAERR: "input data error",
     EX_NOINPUT: "no input or empty result",
-    EX_UNAVAILABLE: "service unavailable (bridge/chrome/jsh not reachable)",
+    EX_UNAVAILABLE: "service unavailable (bridge/chrome not reachable)",
     EX_TEMPFAIL: "temporary failure (timeout, network, rate limit)",
-    EX_NOPERM: "authentication required (need cookie-sync or login)",
+    EX_NOPERM: "authentication required (login needed)",
     EX_CONFIG: "configuration error",
 }
 

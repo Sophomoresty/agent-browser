@@ -4,10 +4,9 @@ each file within the single-file size budget). build_parser wires every subcomma
 from __future__ import annotations
 
 import argparse
-import sys
 
 from .commands import core
-from .config import CDP_SESSION_PORT, CHROME_PORT, FACADE_PORT, LIVE_PORT, TOOL_NAME
+from .config import CHROME_PORT, FACADE_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
 from .retired import RETIRED_COMMANDS
 

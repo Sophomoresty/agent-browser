@@ -1,4 +1,4 @@
-"""Agent facade: go/look/do/eval/fetch/wait/hook/capture.
+"""Agent facade: go/look/do/eval/fetch/wait.
 
 This module is a thin re-export aggregator; each command lives in its own
 facade_*.py to stay within the single-file size budget. Import from here for the
@@ -18,7 +18,7 @@ from agent_browser.facade_eval import (
 )
 from agent_browser.facade_go import cmd_go
 from agent_browser.facade_look import cmd_look
-from agent_browser.facade_net import cmd_capture, cmd_fetch, cmd_hook
+from agent_browser.facade_net import cmd_fetch
 
 __all__ = [
     "cmd_go",
@@ -27,8 +27,6 @@ __all__ = [
     "cmd_eval",
     "cmd_fetch",
     "cmd_wait",
-    "cmd_hook",
-    "cmd_capture",
     "_execute_do",
     "_cmd_do_batch",
     "_execute_wait",

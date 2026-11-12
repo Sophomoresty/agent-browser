@@ -69,12 +69,3 @@ def diff_monitor(port: int, target_id: str) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         return {"ok": False, "error": f"monitor non-json: {exc}"}
     return parsed
-
-
-def is_empty_change(changes: dict[str, Any] | None) -> bool:
-    """True when the monitor reported no DOM change (so callers don't claim a
-    change that didn't happen)."""
-    if not isinstance(changes, dict) or not changes.get("ok"):
-        return True
-    counts = changes.get("counts") or {}
-    return not any(int(counts.get(k) or 0) for k in ("added", "removed", "modified", "transients"))

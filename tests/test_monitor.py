@@ -58,24 +58,6 @@ def test_diff_propagates_eval_error(monkeypatch):
     assert r["ok"] is False and r["error"] == "tab_not_found"
 
 
-# --------------------------------------------------------------------------- is_empty_change
-
-
-def test_is_empty_change_true_for_no_counts():
-    assert monitor.is_empty_change({"ok": True, "counts": {"added": 0, "removed": 0, "modified": 0, "transients": 0}}) is True
-
-
-def test_is_empty_change_true_for_failed_report():
-    assert monitor.is_empty_change({"ok": False}) is True
-    assert monitor.is_empty_change(None) is True
-
-
-def test_is_empty_change_false_when_added():
-    assert monitor.is_empty_change({"ok": True, "counts": {"added": 2, "removed": 0, "modified": 0, "transients": 0}}) is False
-
-
-
-
 # --------------------------------------------------------------------------- inject asset
 
 

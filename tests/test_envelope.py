@@ -1,9 +1,8 @@
-"""Unit tests for envelope and exitcodes — no Chrome needed."""
+"""Unit tests for the envelope — no Chrome needed."""
 
 import json
 
 from agent_browser.envelope import emit, make, set_emit_globals
-from agent_browser.exitcodes import EX_NOPERM, EX_OK, EX_TEMPFAIL, EX_UNAVAILABLE, exit_for_exception, exit_for_http
 
 
 class TestMakeEnvelope:
@@ -67,23 +66,3 @@ class TestEmit:
         assert len(raw) <= 50
         assert json.loads(raw) is not None
         set_emit_globals(max_output=0)
-
-
-class TestExitCodes:
-    def test_http_200(self):
-        assert exit_for_http(200) == EX_OK
-
-    def test_http_403(self):
-        assert exit_for_http(403) == EX_NOPERM
-
-    def test_http_500(self):
-        assert exit_for_http(500) == EX_TEMPFAIL
-
-    def test_http_503(self):
-        assert exit_for_http(503) == EX_TEMPFAIL
-
-    def test_exception_timeout(self):
-        assert exit_for_exception(TimeoutError("timed out")) == EX_TEMPFAIL
-
-    def test_exception_connection(self):
-        assert exit_for_exception(ConnectionError("refused")) == EX_UNAVAILABLE

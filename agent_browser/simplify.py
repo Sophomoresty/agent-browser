@@ -142,19 +142,6 @@ def simplify_html(html: str) -> str:
     return parser.get_result()
 
 
-def simplify_refs(refs: list[dict], *, max_refs: int = 40) -> list[dict]:
-    """Filter refs to only interactive/semantic elements."""
-    interactive_tags = {"a", "button", "input", "select", "textarea", "video", "audio"}
-    result = []
-    for ref in refs:
-        tag = ref.get("tag", "").lower()
-        if tag in interactive_tags or ref.get("href") or ref.get("src"):
-            result.append(ref)
-        if len(result) >= max_refs:
-            break
-    return result
-
-
 def estimate_token_reduction(original: str, simplified: str) -> float:
     orig_len = len(original)
     simp_len = len(simplified)

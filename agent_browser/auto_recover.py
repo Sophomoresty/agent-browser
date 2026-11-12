@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import time
-from typing import Any, TypeVar
+from typing import Any
 
 from agent_browser import cdp
 from agent_browser.config import BRIDGE_PORT
 
-T = TypeVar("T")
 
 
 def _bypass_csp(port: int, target_id: str) -> None:

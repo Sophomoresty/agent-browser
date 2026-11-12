@@ -137,12 +137,6 @@ class WsTransportPool:
             self._transports[target_id] = transport
             return transport
 
-    def release(self, target_id: str):
-        with self._lock:
-            t = self._transports.pop(target_id, None)
-            if t:
-                t.close()
-
 
     def _resolve_ws_url(self, target_id: str) -> str:
         import urllib.request

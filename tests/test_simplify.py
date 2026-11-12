@@ -1,6 +1,6 @@
 """Unit tests for simplify module — no Chrome needed."""
 
-from agent_browser.simplify import estimate_token_reduction, simplify_html, simplify_refs
+from agent_browser.simplify import estimate_token_reduction, simplify_html
 
 
 class TestSimplifyHtml:
@@ -67,23 +67,6 @@ class TestSimplifyHtml:
         result = simplify_html(html)
         assert "..." in result
         assert len(result) < 300
-
-
-class TestSimplifyRefs:
-    def test_filters_interactive(self):
-        refs = [
-            {"tag": "a", "href": "/page"},
-            {"tag": "div"},
-            {"tag": "button"},
-            {"tag": "span"},
-            {"tag": "input"}]
-        result = simplify_refs(refs)
-        assert len(result) == 3
-
-    def test_max_refs(self):
-        refs = [{"tag": "button"} for _ in range(100)]
-        result = simplify_refs(refs, max_refs=10)
-        assert len(result) == 10
 
 
 class TestTokenReduction:

@@ -137,24 +137,9 @@ class _SimplifyParser(HTMLParser):
 
 
 def simplify_html(html: str) -> str:
-    accel = _try_accel(html)
-    if accel is not None:
-        return accel
     parser = _SimplifyParser()
     parser.feed(html)
     return parser.get_result()
-
-
-def _try_accel(html: str) -> str | None:
-    from agent_browser.accel_client import get_accel
-
-    client = get_accel()
-    if not client.is_available():
-        return None
-    result = client.dom_simplify(html)
-    if result.get("ok"):
-        return result.get("simplified")
-    return None
 
 
 def simplify_refs(refs: list[dict], *, max_refs: int = 40) -> list[dict]:

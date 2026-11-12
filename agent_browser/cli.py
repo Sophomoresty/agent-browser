@@ -12,7 +12,7 @@ NEW_COMMANDS = {
     "bridge-up", "bridge-health",
     "chrome-show", "chrome-hide",
     "instance-up", "instance-down", "instance-list", "instance-gc",
-    "list-tabs", "open-new-tab", "close-tab",
+    "list-tabs", "tabs", "open-new-tab", "new-tab", "close-tab",
     "target",
     "live",
     "screenshot",

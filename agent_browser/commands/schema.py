@@ -73,20 +73,9 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "legacyRuntime": "removed",
         "removedCommands": ["page-fetch", "snapshot", "execute-js", "start", "_serve"],
         "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative",
-        "reverseRuntime": {
-            "contextSchema": "reverse-context.v1",
-            "commands": [
-                "network start",
-                "network list",
-                "network inspect",
-                "network diff",
-                "network command",
-                "correlate"],
-            "diagnostics": "next_action/blockers emitted in envelope.diagnostics",
-        },
         "maxOwnedTabs": MAX_OWNED_TABS,
         "targetLifecycle": {
-            "leaseApi": ["target current", "target verify", "target adopt", "target release", "target protect"],
+            "leaseApi": ["target current", "target adopt"],
             "state": "SQLite WAL",
             "primary": "one stable tab per session; normal go navigates it",
             "secondary": "created only by --new-tab; idle TTL applies",

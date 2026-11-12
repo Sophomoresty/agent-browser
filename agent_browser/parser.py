@@ -41,7 +41,7 @@ REMOVED_COMMANDS = {
     "diff": "eval", "vault": "tmwd-user-chrome skill",
     "daemon": "not supported", "react": "look", "perf": "not supported",
     "vitals": "not supported", "inspect": "look",
-    "hook": "not supported (jshook removed)", "capture": "not supported (jshook removed)",
+    "hook": "not supported", "capture": "not supported",
     "target resolve": "target current", "target verify": "target current",
     "target release": "not supported", "target protect": "not supported",
     "target session-list": "session current", "target session-destroy": "session destroy",
@@ -74,7 +74,7 @@ def _retired_command(args: list[str], *, compact: bool = True) -> int:
         recovery=recovery,
         data={
             "command": command,
-            "policy": "AB only runs native high-level commands; use jsh for reverse tasks.",
+            "policy": "AB only runs native high-level commands.",
             "replacement": recovery,
         },
         exit_code=2,

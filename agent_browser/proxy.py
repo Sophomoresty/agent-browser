@@ -7,9 +7,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-_PROXY_FILE = Path(os.environ.get("AB_PROXY_FILE", os.path.expanduser("~/.local/share/agent-browser/proxies.txt")))
+_PROXY_FILE = Path(os.environ.get("AB_PROXY_FILE", os.path.expanduser("~/.local/share/agent-browser-cli/proxies.txt")))
 _STATE_FILE = Path(
-    os.environ.get("AB_PROXY_STATE", os.path.expanduser("~/.local/share/agent-browser/proxy_state.json"))
+    os.environ.get("AB_PROXY_STATE", os.path.expanduser("~/.local/share/agent-browser-cli/proxy_state.json"))
 )
 DEFAULT_PROXY = os.environ.get(
     "AB_DEFAULT_PROXY", os.environ.get("PROXY_LLM_HTTP", "http://127.0.0.1:7890")

@@ -22,13 +22,13 @@ def cmd_instance_up(args: argparse.Namespace) -> int:
         stealth=bool(getattr(args, "stealth", False)),
     )
     msg = f"instance '{args.name}' started (port {result.get('port')})" if result.get("ok") else result.get("error", "failed")
-    return emit(make(result.get("ok", False), "instance-up", msg, data=result), compact=args.compact)
+    return emit(make(result.get("ok", False), "instance-up", msg, data=result))
 
 
 def cmd_instance_down(args: argparse.Namespace) -> int:
     result = instances.instance_down(name=args.name)
     msg = f"instance '{args.name}' stopped" if result.get("ok") else result.get("error", "failed")
-    return emit(make(result.get("ok", False), "instance-down", msg, data=result), compact=args.compact)
+    return emit(make(result.get("ok", False), "instance-down", msg, data=result))
 
 
 def cmd_instance_list(args: argparse.Namespace) -> int:
@@ -36,7 +36,7 @@ def cmd_instance_list(args: argparse.Namespace) -> int:
     count = result.get("count", 0)
     alive = sum(1 for e in result.get("instances", []) if e.get("alive"))
     msg = f"{count} instance(s), {alive} alive" if result.get("ok") else "failed"
-    return emit(make(result.get("ok", False), "instance-list", msg, data=result), compact=args.compact)
+    return emit(make(result.get("ok", False), "instance-list", msg, data=result))
 
 
 def cmd_instance_gc(args: argparse.Namespace) -> int:
@@ -49,4 +49,4 @@ def cmd_instance_gc(args: argparse.Namespace) -> int:
     stopped = result.get("stopped", [])
     verb = "would stop" if result.get("dryRun") else "stopped"
     msg = f"gc: {verb} {len(stopped)}, kept {len(result.get('kept', []))}, errors {len(result.get('errors', []))}"
-    return emit(make(result.get("ok", False), "instance-gc", msg, data=result), compact=args.compact)
+    return emit(make(result.get("ok", False), "instance-gc", msg, data=result))

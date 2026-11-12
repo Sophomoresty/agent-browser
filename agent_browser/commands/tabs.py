@@ -41,7 +41,7 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
 
         result = label_tabs(label)
         if not result.get("ok"):
-            return emit(make(False, "list-tabs", result.get("error", "label tabs failed"), data=result), compact=args.compact)
+            return emit(make(False, "list-tabs", result.get("error", "label tabs failed"), data=result))
         rows = result.get("result")
         tabs = rows if isinstance(rows, list) else []
         out = []
@@ -61,7 +61,6 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
         return emit(
             make(True, "list-tabs", f"{len(out)} tab(s) for label '{label}'",
                  data={"count": len(out), "tabs": out}),
-            compact=args.compact,
         )
     tabs = cdp.tabs(getattr(args, "port", BRIDGE_PORT))
     view = owned_view(getattr(args, "port", BRIDGE_PORT))
@@ -92,7 +91,6 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
         make(
             True, "list-tabs", "tabs listed", data={"count": len(tabs), "ownedCount": len(owned), "tabs": compact_tabs}
         ),
-        compact=args.compact,
     )
 
 
@@ -120,7 +118,6 @@ def cmd_open_tab(args: argparse.Namespace) -> int:
                 "recovery": {"command": "agent-browser-cli bridge-up "},
             },
         ),
-        compact=args.compact,
     )
 
 
@@ -140,7 +137,6 @@ def cmd_close_tab(args: argparse.Namespace) -> int:
                 data=ownership,
                 failure={"error_class": ownership.get("error"), "symptoms": [target_id]},
             ),
-            compact=args.compact,
         )
     ok = bool(target_id and cdp.close_tab(getattr(args, "port", BRIDGE_PORT), target_id))
     result = (
@@ -169,7 +165,6 @@ def cmd_close_tab(args: argparse.Namespace) -> int:
                 "recovery": {"command": "agent-browser-cli list-tabs "},
             },
         ),
-        compact=args.compact,
     )
 
 
@@ -202,7 +197,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "recovery": {"command": "agent-browser-cli list-tabs "},
                 },
             ),
-            compact=args.compact,
         )
     if action == "current":
         port = getattr(args, "port", BRIDGE_PORT)
@@ -229,7 +223,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                 },
                 failure=None if ok else {"error_class": "session_has_no_tab_lease", "symptoms": [session_owner_str()]},
             ),
-            compact=args.compact,
         )
     if action == "verify":
         port = getattr(args, "port", BRIDGE_PORT)
@@ -274,7 +267,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "recovery": {"command": "agent-browser-cli target current "},
                 },
             ),
-            compact=args.compact,
         )
     if action == "adopt":
         port = getattr(args, "port", BRIDGE_PORT)
@@ -334,7 +326,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                 data=result,
                 failure=None if result.get("ok") else {"error_class": result.get("error"), "symptoms": [target_id]},
             ),
-            compact=args.compact,
         )
     if action == "release":
         result = release_target(
@@ -361,7 +352,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "recovery": {"command": "agent-browser-cli list-tabs "},
                 },
             ),
-            compact=args.compact,
         )
     if action == "protect":
         tid = getattr(args, "target_id", "")
@@ -381,7 +371,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                         "recovery": {"command": "agent-browser-cli list-tabs "},
                     },
                 ),
-                compact=args.compact,
             )
         port = getattr(args, "port", BRIDGE_PORT)
         ownership = target_ownership(tid, session_owner_str(), port)
@@ -395,7 +384,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             protected=True,
             role=str((ownership.get("lease") or {}).get("role") or "secondary"),
         )
-        return emit(make(bool(lease.get("ok")), "target.protect", "target protected", data=lease), compact=args.compact)
+        return emit(make(bool(lease.get("ok")), "target.protect", "target protected", data=lease))
     if action == "session-list":
         port = getattr(args, "port", BRIDGE_PORT)
         live = live_tab_ids(port)
@@ -411,7 +400,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             ]
             session["sessionId"] = sid
             session["liveTabs"] = sum(1 for item in owned if str(item.get("targetId") or "") in live)
-        return emit(make(True, "target.session-list", f"{len(sessions)} sessions", data={"sessions": sessions}), compact=args.compact)
+        return emit(make(True, "target.session-list", f"{len(sessions)} sessions", data={"sessions": sessions}))
     if action == "session-destroy":
         return cmd_session(args)
     raise RuntimeError(action)
@@ -431,14 +420,13 @@ def cmd_session(args: argparse.Namespace) -> int:
             port,
             owner=None if bool(getattr(args, "all", False)) else session_owner_str(),
         )
-        return emit(make(True, "session.gc", "session leases collected", data=result), compact=args.compact)
+        return emit(make(True, "session.gc", "session leases collected", data=result))
     if action in {"destroy", "session-destroy"}:
         target_session = str(getattr(args, "name", "") or "")
         target_owner = f"session-{target_session}"
         if target_owner == session_owner_str() and not bool(getattr(args, "force", False)):
             return emit(
                 make(False, "session.destroy", "refusing to destroy current session without --force", data={"sessionId": target_session}),
-                compact=args.compact,
             )
         leases = [
             item for item in read_leases().get("leases", [])
@@ -453,6 +441,5 @@ def cmd_session(args: argparse.Namespace) -> int:
         delete_session(target_session)
         return emit(
             make(True, "session.destroy", f"destroyed session {target_session}", data={"sessionId": target_session, "closedTabs": closed, "leasesRemoved": len(leases)}),
-            compact=args.compact,
         )
-    return emit(make(False, "session", "unknown session command"), compact=args.compact)
+    return emit(make(False, "session", "unknown session command"))

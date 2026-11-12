@@ -30,7 +30,6 @@ def cmd_download(args: argparse.Namespace) -> int:
                 "recovery": {"command": result.get("recovery")} if result.get("recovery") else None,
             },
         ),
-        compact=args.compact,
     )
 
 

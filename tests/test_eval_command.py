@@ -8,14 +8,19 @@ exceptionDetails (no sentinel), and honest reporting of no-return / errors.
 from __future__ import annotations
 
 import argparse
+import json
 
 import pytest
 
 from agent_browser import facade_eval as facade
 
 
-def _args(expression, agent=True):
-    return argparse.Namespace(expression=expression, timeout=20.0, agent=agent, port=19222)
+def _args(expression):
+    return argparse.Namespace(expression=expression, timeout=20.0, port=19222)
+
+
+def _out(capsys):
+    return json.loads(capsys.readouterr().out)
 
 
 @pytest.fixture(autouse=True)
@@ -59,30 +64,31 @@ def test_single_execution_no_double_run(monkeypatch, capsys):
 
     monkeypatch.setattr(facade.cdp, "eval_tab", fake_eval)
     facade.cmd_eval(_args("sideEffect()"))
-    out = capsys.readouterr().out.strip()
+    out = _out(capsys)
     # exactly one CDP call: a runtime error must NOT trigger a retry (no double exec)
     assert len(calls) == 1
-    assert "ReferenceError" in out
+    assert out["ok"] is False and "ReferenceError" in out["data"]["error"]
 
 
 def test_expression_value(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value=2))
     code = facade.cmd_eval(_args("1+1"))
-    assert code == 0 and capsys.readouterr().out.strip() == "2"
+    out = _out(capsys)
+    assert code == 0 and out["ok"] is True and out["data"]["value"] == 2
 
 
 def test_async_value_passthrough(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"status": 200, "ok": True}))
     facade.cmd_eval(_args("await fetch('/').then(r=>({status:r.status,ok:r.ok}))"))
-    assert '"status": 200' in capsys.readouterr().out
+    assert _out(capsys)["data"]["value"] == {"status": 200, "ok": True}
 
 
 def test_user_value_with_evalError_key_not_mistaken_for_error(monkeypatch, capsys):
     # A legit user value that happens to contain __evalError must pass through as data.
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"__evalError": "real data"}))
     code = facade.cmd_eval(_args("({__evalError:'real data'})"))
-    out = capsys.readouterr().out.strip()
-    assert code == 0 and "real data" in out and "eval error" not in out
+    out = _out(capsys)
+    assert code == 0 and out["ok"] is True and out["data"]["value"] == {"__evalError": "real data"}
 
 
 def test_runtime_error_surfaces_via_exceptiondetails(monkeypatch, capsys):
@@ -93,28 +99,32 @@ def test_runtime_error_surfaces_via_exceptiondetails(monkeypatch, capsys):
             exception={"exception": {"className": "ReferenceError", "description": "ReferenceError: x is not defined"}}
         ),
     )
-    facade.cmd_eval(_args("x()"))
-    out = capsys.readouterr().out.strip()
-    assert "ReferenceError" in out and "eval error" in out
+    code = facade.cmd_eval(_args("x()"))
+    out = _out(capsys)
+    assert code != 0 and out["ok"] is False
+    assert "ReferenceError" in out["data"]["error"]
 
 
 def test_body_no_return_is_honest_not_silent_null(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value=None))
     facade.cmd_eval(_args("const x=1;"))
-    out = capsys.readouterr().out.strip()
-    assert "no return value" in out
+    out = _out(capsys)
+    # body mode without a return: value is null and bodyMode says why, it is not an error
+    assert out["ok"] is True and out["data"]["value"] is None
+    assert out["data"]["bodyMode"] is True and out["data"]["error"] is None
 
 
 def test_cdp_failure_surfaces(monkeypatch, capsys):
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: {"ok": False, "error": "tab_not_found"})
-    facade.cmd_eval(_args("1+1"))
-    out = capsys.readouterr().out.strip()
-    assert "eval error" in out and "tab_not_found" in out
+    code = facade.cmd_eval(_args("1+1"))
+    out = _out(capsys)
+    assert code != 0 and out["ok"] is False and "tab_not_found" in out["data"]["error"]
 
 
 def test_empty_expression_rejected(capsys):
-    facade.cmd_eval(_args(" "))
-    assert "empty expression" in capsys.readouterr().out
+    code = facade.cmd_eval(_args(" "))
+    out = _out(capsys)
+    assert code != 0 and out["ok"] is False and out["summary"] == "empty expression"
 
 
 # --------------------------------------------------------------------------- return/throw heuristic (P1 regression)
@@ -146,8 +156,8 @@ def test_iife_with_return_returns_value(monkeypatch, capsys):
     # the P1 case: IIFE containing return must run as expression and keep its value
     monkeypatch.setattr(facade.cdp, "eval_tab", lambda *a, **k: _resp(value={"a": 1, "b": 2}))
     facade.cmd_eval(_args("(()=>{return {a:1,b:2}})()"))
-    out = capsys.readouterr().out.strip()
-    assert '"a": 1' in out and "no return value" not in out
+    out = _out(capsys)
+    assert out["data"]["value"] == {"a": 1, "b": 2} and out["data"]["bodyMode"] is False
 
 
 def test_eval_error_clarifies_non_serializable(monkeypatch, capsys):
@@ -160,5 +170,5 @@ def test_eval_error_clarifies_non_serializable(monkeypatch, capsys):
         },
     )
     facade.cmd_eval(_args('Symbol("x")'))
-    out = capsys.readouterr().out.strip()
-    assert "couldn't be returned by value" in out and "serializable" in out
+    err = _out(capsys)["data"]["error"]
+    assert "couldn't be returned by value" in err and "serializable" in err

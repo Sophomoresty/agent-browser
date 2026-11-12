@@ -81,7 +81,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "legacyTabs": "preserved unowned until explicit target adopt",
         },
     }
-    return emit(make(True, "schema", "agent-browser command schema", data=data), compact=args.compact)
+    return emit(make(True, "schema", "agent-browser command schema", data=data))
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -133,7 +133,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             next_command=None if ok else recovery,
             failure=failure,
         ),
-        compact=args.compact,
     )
 
 
@@ -176,9 +175,8 @@ def cmd_self_test(args: argparse.Namespace) -> int:
     ok = all(c["ok"] for c in checks)
     return emit(
         make(ok, "self-test", f"{sum(c['ok'] for c in checks)}/{len(checks)} checks passed", data={"checks": checks}),
-        compact=args.compact,
     )
 
 
 def cmd_version(args: argparse.Namespace) -> int:
-    return emit(make(True, "version", f"agent-browser-cli {VERSION}", data={"version": VERSION}), compact=args.compact)
+    return emit(make(True, "version", f"agent-browser-cli {VERSION}", data={"version": VERSION}))

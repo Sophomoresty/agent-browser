@@ -7,7 +7,6 @@ import json
 from typing import Any
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, is_human_mode
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.envelope import emit, make
 
@@ -29,29 +28,19 @@ def cmd_eval(args: argparse.Namespace) -> int:
     timeout = float(getattr(args, "timeout", 20.0) or 20.0)
 
     if not expression.strip():
-        if is_human_mode(args):
-            return emit_agent_error("empty expression. Use: ab eval '<js>'")
-        return emit(make(False, "eval", "empty expression", data={}), compact=True)
+        return emit(make(False, "eval", "empty expression", data={}))
 
     if label:
         from agent_browser.label_route import label_eval
         prefer_tab = getattr(args, "tab", None)
         result = label_eval(label, expression, timeout=timeout, prefer_tab=prefer_tab, follow_active=bool(getattr(args, "active", False)))
-        if is_human_mode(args):
-            if not result.get("ok"):
-                return emit_agent_error(result.get("error", "label eval failed"))
-            value = result.get("result")
-            out = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
-            return emit_agent(out)
         value = result.get("result") if result.get("ok") else None
         data = {**result, "result": value, "value": value}
-        return emit(make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data), compact=True)
+        return emit(make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data))
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_human_mode(args):
-            return emit_agent_error("no page open. Use: ab go <url>")
-        return emit(make(False, "eval", "no tab available", data=tab_result), compact=True)
+        return emit(make(False, "eval", "no tab available", data=tab_result))
 
     tab = tab_result["tab"]
 
@@ -98,19 +87,6 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if report.get("ok"):
             monitor_changes = report
 
-    if is_human_mode(args):
-        if err:
-            return emit_agent_error(f"eval error: {err}")
-        out = "(no return value)" if (value is None and body_mode) else (
-            json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
-        )
-        if monitor_changes is not None:
-            from agent_browser.monitor import format_changes_report
-
-            mline = format_changes_report(monitor_changes)
-            if mline:
-                out += f"\n{mline}"
-        return emit_agent(out)
     ok = err is None
     return emit(
         make(
@@ -119,7 +95,6 @@ def cmd_eval(args: argparse.Namespace) -> int:
             "eval done" if ok else "eval failed",
             data={"value": value, "result": value, "error": err, "bodyMode": body_mode, "monitorChanges": monitor_changes},
         ),
-        compact=True,
     )
 
 

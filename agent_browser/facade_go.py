@@ -8,7 +8,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, format_refs, is_human_mode
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import page_snapshot, wait_ready
 from agent_browser.envelope import emit, make
@@ -42,11 +41,7 @@ def cmd_go(args: argparse.Namespace) -> int:
     if label:
         from agent_browser.label_route import label_navigate
         result = label_navigate(label, url, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
-        if is_human_mode(args):
-            if not result.get("ok"):
-                return emit_agent_error(result.get("error", "label navigate failed"))
-            return emit_agent(f"navigated to {url}")
-        return emit(make(result.get("ok", False), "go", "page loaded" if result.get("ok") else "failed", data=result), compact=True)
+        return emit(make(result.get("ok", False), "go", "page loaded" if result.get("ok") else "failed", data=result))
 
     allowed_hosts = {
         host
@@ -59,9 +54,7 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     tab_result = ensure_tab(port, url=url, new_tab=bool(getattr(args, "new_tab", False)))
     if not tab_result["ok"]:
-        if is_human_mode(args):
-            return emit_agent_error(tab_result.get("error", "failed to open page"))
-        return emit(make(False, "go", "failed to open page", data=tab_result), compact=True)
+        return emit(make(False, "go", "failed to open page", data=tab_result))
 
     tab = tab_result["tab"]
     ready = wait_ready(port, tab["id"], timeout=8.0, expected_url=url)
@@ -77,8 +70,6 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     if not navigation.get("ok"):
         summary = _go_failure_summary(ready, navigation, None)
-        if is_human_mode(args):
-            return emit_agent_error(summary)
         return emit(
             make(
                 False,
@@ -97,7 +88,6 @@ def cmd_go(args: argparse.Namespace) -> int:
                 },
                 failure={"error_class": "navigation_failed", "symptoms": [summary]},
             ),
-            compact=True,
         )
 
     do_result: dict[str, Any] | None = None
@@ -107,8 +97,6 @@ def cmd_go(args: argparse.Namespace) -> int:
         # was swallowed in envelope mode (the function fell through to a
         # blanket make(True, "go", ...) below), making the user/agent think
         # the click landed when it actually did not.
-        if not do_result.get("ok") and is_human_mode(args):
-            return emit_agent_error(do_result.get("error", "action failed"))
         if wait_cond:
             _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
         snap = _snapshot_refs(port, tab["id"]) or snap
@@ -122,10 +110,6 @@ def cmd_go(args: argparse.Namespace) -> int:
     nav_ok = bool(ready.get("ok")) and bool(navigation.get("ok"))
     overall_ok = nav_ok and (True if do_result is None else bool(do_result.get("ok")))
     summary = "page loaded" if overall_ok else _go_failure_summary(ready, navigation, do_result)
-    if is_human_mode(args):
-        if overall_ok:
-            return emit_agent(format_refs(refs, url=snap.get("url", url), title=snap.get("title", "")))
-        return emit_agent_error(summary)
     return emit(
             make(
                 overall_ok,
@@ -145,7 +129,6 @@ def cmd_go(args: argparse.Namespace) -> int:
             },
             failure=None if overall_ok else {"error_class": "navigation_failed", "symptoms": [summary]},
         ),
-        compact=True,
     )
 
 

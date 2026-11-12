@@ -75,7 +75,6 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
             next_command="agent-browser-cli bridge-health " if ok else recovery,
             failure=failure,
         ),
-        compact=args.compact,
     )
 
 
@@ -156,7 +155,6 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
             next_command=None if ok and live_state.get("ok") else recovery,
             failure=failure,
         ),
-        compact=args.compact,
     )
 
 
@@ -177,7 +175,6 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
                 f"no running instance for label '{label}'",
                 error_class="instance_not_running",
                 recovery="agent-browser-cli instance-list",
-                compact=args.compact,
             )
     result = bridge.set_chrome_visible(port, visible=visible)
     ok = bool(result.get("ok"))
@@ -193,6 +190,6 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
         }
     )
     summary = ("chrome shown" if visible else "chrome hidden") if ok else "chrome visibility failed"
-    return emit(make(ok, command, summary, data=result, failure=failure), compact=args.compact)
+    return emit(make(ok, command, summary, data=result, failure=failure))
 
 

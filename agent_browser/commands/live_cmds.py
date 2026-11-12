@@ -17,7 +17,6 @@ def cmd_live(args: argparse.Namespace) -> int:
                 "live bridge ready" if result.get("ok") else "live bridge failed",
                 data=result,
             ),
-            compact=args.compact,
         )
     if args.live_command == "sessions":
         result = live.live_sessions(args.port)
@@ -28,7 +27,6 @@ def cmd_live(args: argparse.Namespace) -> int:
                 "live sessions listed" if result.get("ok") else "live sessions unavailable",
                 data=result,
             ),
-            compact=args.compact,
         )
     if args.live_command == "cookies":
         result = live_cookie_rows(args.domain, port=args.port, limit=args.limit, include_values=False)
@@ -41,6 +39,5 @@ def cmd_live(args: argparse.Namespace) -> int:
                 "live cookies listed" if result.get("ok") else "live cookies unavailable",
                 data=summary,
             ),
-            compact=args.compact,
         )
     raise RuntimeError(args.live_command)

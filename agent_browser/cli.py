@@ -99,7 +99,6 @@ def main(argv: list[str] | None = None) -> int:
                 error_class="policy_violation",
                 recovery=f"allowed domains: {','.join(domains)}",
                 data=check,
-                compact=args.compact,
                 exit_code=1,
             )
 
@@ -108,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
-        return fail(getattr(args, "command", "unknown"), str(exc), compact=args.compact)
+        return fail(getattr(args, "command", "unknown"), str(exc))
 
 
 if __name__ == "__main__":

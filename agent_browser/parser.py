@@ -352,16 +352,16 @@ def build_parser() -> argparse.ArgumentParser:
         pc = getattr(args, "proxy_command", "")
         if pc == "set":
             r = px.set_proxy(args.url)
-            return emit(make(bool(r.get("ok")), "proxy.set", r.get("proxy") or r.get("error") or "", data=r), compact=args.compact)
+            return emit(make(bool(r.get("ok")), "proxy.set", r.get("proxy") or r.get("error") or "", data=r))
         elif pc == "get":
             p = px.get_proxy()
-            return emit(make(True, "proxy.get", p or "none", data={"proxy": p}), compact=args.compact)
+            return emit(make(True, "proxy.get", p or "none", data={"proxy": p}))
         elif pc == "clear":
             r = px.clear_proxy()
-            return emit(make(True, "proxy.clear", "cleared", data=r), compact=args.compact)
+            return emit(make(True, "proxy.clear", "cleared", data=r))
         elif pc == "rotate":
             r = px.rotate_proxy()
-            return emit(make(r.get("ok", False), "proxy.rotate", r.get("proxy", ""), data=r), compact=args.compact)
+            return emit(make(r.get("ok", False), "proxy.rotate", r.get("proxy", ""), data=r))
         return 0
 
     pp = sub.add_parser("proxy")

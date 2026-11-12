@@ -58,7 +58,6 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
             'params_json_invalid',
             error_class='invalid_args',
             recovery='agent-browser-cli browser-cdp-command <method> --params-json <json-object-or-file>',
-            compact=True,
         )
     route = resolve_command_port(args)
     if not route.get('ok'):
@@ -80,14 +79,13 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
                 'bridge_not_ready',
                 error_class='bridge_not_ready',
                 recovery='agent-browser-cli bridge-up',
-                compact=True,
             )
         result = cdp.node_cdp_call(ws_url, method, params, timeout=timeout)
     else:
         scope = 'page'
         tab_result = ensure_tab(port)
         if not tab_result.get('ok'):
-            return emit(make(False, COMMAND, 'no tab available', data=tab_result), compact=True)
+            return emit(make(False, COMMAND, 'no tab available', data=tab_result))
         result = cdp.tab_cdp_call(port, tab_result['tab']['id'], method, params, timeout=timeout)
     error = _inner_error(result)
     failure = (
@@ -97,4 +95,4 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
     )
     summary = method if error is None else method + ' failed'
     data = {**result, 'scope': scope, 'cdpPort': port}
-    return emit(make(error is None, COMMAND, summary, data=data, failure=failure), compact=True)
+    return emit(make(error is None, COMMAND, summary, data=data, failure=failure))

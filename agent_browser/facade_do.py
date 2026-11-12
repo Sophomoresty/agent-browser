@@ -7,13 +7,6 @@ import json
 from typing import Any
 
 from agent_browser import cdp
-from agent_browser.agent_output import (
-    emit_agent,
-    emit_agent_error,
-    format_action_result,
-    format_changes,
-    is_human_mode,
-)
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import dom_signature, page_snapshot
 from agent_browser.envelope import emit, make
@@ -31,9 +24,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     port, label = route["port"], route.get("live_label")
     if getattr(args, "batch", None):
         if label:
-            if is_human_mode(args):
-                return emit_agent_error("--batch not supported with --label")
-            return emit(make(False, "do", "--batch not supported with --label"), compact=True)
+            return emit(make(False, "do", "--batch not supported with --label"))
         return _cmd_do_batch(args, port)
     ref = getattr(args, "ref", "") or ""
     action = getattr(args, "action", "") or "click"
@@ -49,9 +40,7 @@ def cmd_do(args: argparse.Namespace) -> int:
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_human_mode(args):
-            return emit_agent_error("no page open. Use: ab go <url>")
-        return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
+        return emit(make(False, "do", "no tab available", data=tab_result))
 
     tab = tab_result["tab"]
     refs_state = read_refs(port=port)
@@ -60,9 +49,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     frame = getattr(args, "frame", None)
 
     if not ref:
-        if is_human_mode(args):
-            return emit_agent_error("missing ref. Use: ab do @e1 click")
-        return emit(make(False, "do", "ref required"), compact=True)
+        return emit(make(False, "do", "ref required"))
 
     # --frame mode: in-frame elements have no @eN refs (simphtml doesn't pierce
     # iframes), so the positional `ref` is a raw CSS selector resolved inside the
@@ -70,8 +57,6 @@ def cmd_do(args: argparse.Namespace) -> int:
     if frame:
         result = _dispatch_action(port, target_id, {"cssSelector": ref, "ref": ref}, action, value, refs, frame=frame)
         append_event("do", {"ref": ref, "action": action, "frame": frame, "ok": result.get("ok")})
-        if is_human_mode(args):
-            return emit_agent(format_action_result(result, ref=ref, action=action))
         return emit(
             make(
                 result.get("ok", False),
@@ -79,20 +64,15 @@ def cmd_do(args: argparse.Namespace) -> int:
                 "action done" if result.get("ok") else "action failed",
                 data={"ref": ref, "action": action, "frame": frame, "result": result},
             ),
-            compact=True,
         )
 
     try:
         idx = int(str(ref).lstrip("@e")) - 1
     except ValueError:
-        if is_human_mode(args):
-            return emit_agent_error(f"invalid ref: {ref}. Format: @e1, @e2, ...")
-        return emit(make(False, "do", f"invalid ref: {ref}"), compact=True)
+        return emit(make(False, "do", f"invalid ref: {ref}"))
 
     if idx < 0 or idx >= len(refs):
-        if is_human_mode(args):
-            return emit_agent_error(f"ref {ref} not found ({len(refs)} available). Run: ab look")
-        return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}), compact=True)
+        return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}))
 
     # --monitor (default on for do): snapshot a structural baseline before the
     # action so we can report exactly what changed in the DOM afterwards. When the
@@ -148,21 +128,6 @@ def cmd_do(args: argparse.Namespace) -> int:
 
     append_event("do", {"ref": ref, "action": action, "ok": result.get("ok")})
 
-    if is_human_mode(args):
-        line = format_action_result(result, ref=ref, action=action)
-        if wait_info is not None:
-            line += f"\nwait {wait_info['target']}: {'satisfied' if wait_info['satisfied'] else 'TIMEOUT'}"
-        if monitor_changes is not None:
-            # Monitor diff is the authoritative change line; the coarse signature
-            # delta is suppressed to avoid a second, less precise summary.
-            from agent_browser.monitor import format_changes_report
-
-            mline = format_changes_report(monitor_changes)
-            if mline:
-                line += f"\n{mline}"
-            return emit_agent(line)
-        change_line = format_changes(changes)
-        return emit_agent(f"{line}\n{change_line}" if change_line else line)
     return emit(
         make(
             result.get("ok", False),
@@ -177,7 +142,6 @@ def cmd_do(args: argparse.Namespace) -> int:
                 "wait": wait_info,
             },
         ),
-        compact=True,
     )
 
 
@@ -343,19 +307,13 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
     try:
         steps = json.loads(args.batch)
     except (json.JSONDecodeError, TypeError) as exc:
-        if is_human_mode(args):
-            return emit_agent_error(f"invalid --batch JSON: {exc}")
-        return emit(make(False, "do", "invalid --batch JSON", data={"error": str(exc)}), compact=True)
+        return emit(make(False, "do", "invalid --batch JSON", data={"error": str(exc)}))
     if not isinstance(steps, list) or not steps:
-        if is_human_mode(args):
-            return emit_agent_error("--batch must be a non-empty JSON array of steps")
-        return emit(make(False, "do", "--batch must be a non-empty array"), compact=True)
+        return emit(make(False, "do", "--batch must be a non-empty array"))
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_human_mode(args):
-            return emit_agent_error("no page open. Use: ab go <url>")
-        return emit(make(False, "do", "no tab available", data=tab_result), compact=True)
+        return emit(make(False, "do", "no tab available", data=tab_result))
 
     results = []
     all_ok = True
@@ -390,13 +348,6 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             if not step.get("continueOnError"):
                 break
 
-    if is_human_mode(args):
-        lines = [
-            f"step {r['step']} {r.get('action', '')} {r['ref']}: {'OK' if r['ok'] else 'FAIL ' + str(r.get('error') or (r.get('result') or {}).get('error', ''))}"
-            for r in results
-        ]
-        lines.append(f"batch: {sum(1 for r in results if r['ok'])}/{len(steps)} ok")
-        return emit_agent("\n".join(lines))
     return emit(
         make(
             all_ok,
@@ -404,7 +355,6 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             f"batch {sum(1 for r in results if r['ok'])}/{len(steps)} ok",
             data={"steps": len(steps), "results": results},
         ),
-        compact=True,
     )
 
 
@@ -639,26 +589,18 @@ def _cmd_do_label(args: argparse.Namespace, label: str, ref: str, action: str, v
     _LABEL_ACTIONS = ("click", "fill", "type", "press", "get", "scroll")
 
     if not ref:
-        if is_human_mode(args):
-            return emit_agent_error("missing selector. Use: ab do '#selector' click --label X")
-        return emit(make(False, "do", "ref required"), compact=True)
+        return emit(make(False, "do", "ref required"))
 
     if ref.startswith("@e"):
-        if is_human_mode(args):
-            return emit_agent_error("@eN refs unavailable in --label mode. Use CSS selector instead.")
-        return emit(make(False, "do", "@eN refs not supported in label mode"), compact=True)
+        return emit(make(False, "do", "@eN refs not supported in label mode"))
 
     if action not in _LABEL_ACTIONS:
-        if is_human_mode(args):
-            return emit_agent_error(f"unsupported action for --label: {action}. Supported: {', '.join(_LABEL_ACTIONS)}")
-        return emit(make(False, "do", f"unsupported action: {action}"), compact=True)
+        return emit(make(False, "do", f"unsupported action: {action}"))
 
     js = _label_action_js(ref, action, value)
     result = label_eval(label, js, timeout=15.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
     if not result.get("ok"):
-        if is_human_mode(args):
-            return emit_agent_error(result.get("error", "label do failed"))
-        return emit(make(False, "do", "failed", data=result), compact=True)
+        return emit(make(False, "do", "failed", data=result))
 
     try:
         data = json.loads(result["result"]) if isinstance(result.get("result"), str) else result.get("result", {})
@@ -666,11 +608,7 @@ def _cmd_do_label(args: argparse.Namespace, label: str, ref: str, action: str, v
         data = {"raw": result.get("result")}
 
     ok = data.get("ok", False) if isinstance(data, dict) else True
-    if is_human_mode(args):
-        if not ok:
-            return emit_agent_error(data.get("error", "action failed") if isinstance(data, dict) else "failed")
-        return emit_agent(f"{action} on '{ref}' done")
-    return emit(make(ok, "do", "done" if ok else "failed", data=data), compact=True)
+    return emit(make(ok, "do", "done" if ok else "failed", data=data))
 
 
 def _label_action_js(selector: str, action: str, value: Any) -> str:

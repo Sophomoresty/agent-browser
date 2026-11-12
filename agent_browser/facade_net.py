@@ -6,7 +6,6 @@ import argparse
 import json
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, format_fetch_result, is_human_mode
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.envelope import emit, make
 from agent_browser.facade_common import emit_route_failure, resolve_command_port
@@ -34,14 +33,9 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 value = json.loads(value)
             except json.JSONDecodeError:
                 pass
-        if is_human_mode(args):
-            if not result.get("ok"):
-                return emit_agent_error(result.get("error", "label fetch failed"))
-            return emit_agent(format_fetch_result(value))
         ok = isinstance(value, dict) and value.get("ok")
         return emit(
             make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}),
-            compact=True,
         )
 
     port = route["port"]
@@ -50,19 +44,14 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if not tab_result["ok"]:
         scratch = ensure_tab(port, url="about:blank", reuse=False)
         if not scratch.get("ok"):
-            if is_human_mode(args):
-                return emit_agent_error("no page open for fetch context. Use: ab go <url>")
-            return emit(make(False, "fetch", "no tab available", data=tab_result), compact=True)
+            return emit(make(False, "fetch", "no tab available", data=tab_result))
         tab_result = scratch
 
     tab = tab_result["tab"]
     result = cdp.eval_tab(port, tab["id"], expr, timeout=20)
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
 
-    if is_human_mode(args):
-        return emit_agent(format_fetch_result(value))
     ok = isinstance(value, dict) and value.get("ok")
     return emit(
         make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}),
-        compact=True,
     )

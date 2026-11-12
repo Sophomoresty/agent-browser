@@ -7,7 +7,6 @@ import json
 import time
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, format_wait_result, is_human_mode
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.config import CHROME_PORT, FACADE_PORT
 from agent_browser.envelope import emit, make
@@ -17,8 +16,6 @@ LIVE_LABELS = frozenset({"son", "union"})
 
 def emit_route_failure(phase: str, route: dict, args: argparse.Namespace) -> int:
     summary = str(route.get("summary") or "label route failed")
-    if is_human_mode(args):
-        return emit_agent_error(summary)
     return emit(
         make(
             False,
@@ -31,7 +28,6 @@ def emit_route_failure(phase: str, route: dict, args: argparse.Namespace) -> int
                 "recovery": {"command": route.get("recovery")} if route.get("recovery") else None,
             },
         ),
-        compact=True,
     )
 
 
@@ -76,9 +72,7 @@ def resolve_command_port(args: argparse.Namespace) -> dict:
 
 def reject_live_label(phase: str, args: argparse.Namespace) -> int:
     summary = f"{phase} is CDP-only; son/union live labels are unsupported"
-    if is_human_mode(args):
-        return emit_agent_error(summary)
-    return emit(make(False, phase, f"{phase} is CDP-only"), compact=True)
+    return emit(make(False, phase, summary))
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
@@ -94,15 +88,11 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
     tab_result = ensure_tab(port)
     if not tab_result["ok"]:
-        if is_human_mode(args):
-            return emit_agent_error("no page open")
-        return emit(make(False, "wait", "no tab available"), compact=True)
+        return emit(make(False, "wait", "no tab available"))
 
     tab = tab_result["tab"]
     satisfied = _execute_wait(port, tab["id"], f"{condition}:{value}" if value else condition, timeout=timeout)
 
-    if is_human_mode(args):
-        return emit_agent(format_wait_result(satisfied, condition=condition, value=value or ""))
     return emit(
         make(
             satisfied,
@@ -110,7 +100,6 @@ def cmd_wait(args: argparse.Namespace) -> int:
             "wait satisfied" if satisfied else "wait timeout",
             data={"condition": condition, "value": value, "satisfied": satisfied},
         ),
-        compact=True,
     )
 
 

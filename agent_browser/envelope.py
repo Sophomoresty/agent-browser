@@ -155,4 +155,4 @@ def fail(
         "symptoms": [summary],
         "recovery": {"command": recovery} if recovery else None,
     }
-    return emit(make(False, phase, summary, data=data, failure=failure), compact=compact, exit_code=exit_code)
+    return emit(make(False, phase, summary, data=data, failure=failure), exit_code=exit_code)

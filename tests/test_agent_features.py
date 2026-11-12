@@ -14,8 +14,8 @@ from agent_browser.commands import screenshot as shot
 # --------------------------------------------------------------------------- do --batch
 
 
-def _do_args(batch=None, ref=None, action="click", value=None, agent=True):
-    return argparse.Namespace(batch=batch, ref=ref, action=action, value=value, agent=agent, port=19222)
+def _do_args(batch=None, ref=None, action="click", value=None):
+    return argparse.Namespace(batch=batch, ref=ref, action=action, value=value, port=19222)
 
 
 @pytest.fixture
@@ -98,10 +98,9 @@ def test_network_idle_false_when_inflight(monkeypatch):
 # --------------------------------------------------------------------------- inline screenshot
 
 
-def _shot_args(inline=True, agent=True, inline_max=1500000):
+def _shot_args(inline=True, inline_max=1500000):
     return argparse.Namespace(
         inline=inline,
-        agent=agent,
         inline_max_bytes=inline_max,
         port=19222,
         url=None,
@@ -110,7 +109,6 @@ def _shot_args(inline=True, agent=True, inline_max=1500000):
         full_page=False,
         output="/tmp/_t.png",
         timeout=15.0,
-        compact=True,
     )
 
 
@@ -132,6 +130,9 @@ def test_inline_returns_data_uri(_stub_shot, capsys):
 
 
 def test_inline_overflow_falls_back_to_path(_stub_shot, capsys):
-    shot.cmd_screenshot(_shot_args(inline=True, inline_max=10))
-    out = capsys.readouterr().out
-    assert "too large to inline" in out and "data:image/png" not in out
+    code = shot.cmd_screenshot(_shot_args(inline=True, inline_max=10))
+    raw = capsys.readouterr().out
+    out = json.loads(raw)
+    assert code == 0 and out["ok"] is True
+    assert "inline skipped: too large" in out["summary"] and "data:image/png" not in raw
+    assert out["artifacts"][0]["kind"] == "screenshot"

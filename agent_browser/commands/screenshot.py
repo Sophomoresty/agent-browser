@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from agent_browser import cdp
-from agent_browser.agent_output import emit_agent, emit_agent_error, is_human_mode
 from agent_browser.commands.page import select_tab
 from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT
 from agent_browser.envelope import emit, make
@@ -81,8 +80,6 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     port = getattr(args, "port", BRIDGE_PORT)
     selected = select_tab(port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None))
     if not selected.get("ok"):
-        if is_human_mode(args):
-            return emit_agent_error("no page to screenshot. Use: ab go <url>")
         return emit(
             make(
                 False,
@@ -95,7 +92,6 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                     "recovery": {"command": "agent-browser-cli go <url> --agent"},
                 },
             ),
-            compact=args.compact,
         )
     tab = selected["tab"]
 
@@ -123,8 +119,6 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         result = cdp.tab_cdp_call(port, tab["id"], "Page.captureScreenshot", params, timeout=cap_timeout)
         b64_data = (result.get("response", {}).get("result", {}) or {}).get("data", "")
     if not b64_data:
-        if is_human_mode(args):
-            return emit_agent_error("screenshot capture failed (CDP timeout); retry, or try --no-annotate")
         return emit(
             make(
                 False,
@@ -137,7 +131,6 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                     "recovery": {"command": "agent-browser-cli screenshot --no-annotate -o <path>"},
                 },
             ),
-            compact=args.compact,
         )
 
     png_bytes = base64.b64decode(b64_data)
@@ -173,9 +166,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         b64_out = base64.b64encode(png_bytes).decode("ascii")
         max_b64 = int(getattr(args, "inline_max_bytes", 0) or 1_500_000)
         if len(b64_out) > max_b64:
-            msg = f"saved {output_path} ({len(png_bytes)} bytes); too large to inline ({len(b64_out)}b64 > {max_b64}); read the file or use --no-annotate / a smaller viewport"
-            if is_human_mode(args):
-                return emit_agent(msg)
+            data["inlineHint"] = f"saved {output_path} ({len(png_bytes)} bytes); too large to inline ({len(b64_out)}b64 > {max_b64}); read the file or use --no-annotate / a smaller viewport"
             data["inlineSkipped"] = True
             return emit(
                 make(
@@ -185,12 +176,8 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                     data=data,
                     artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}],
                 ),
-                compact=args.compact,
             )
         data["dataUri"] = f"data:image/png;base64,{b64_out}"
-        if is_human_mode(args):
-            # emit the data URI on its own line so the harness can render/inspect it
-            return emit_agent(f"saved {output_path} ({len(png_bytes)} bytes) url={tab.get('url')}\n{data['dataUri']}")
         return emit(
             make(
                 True,
@@ -199,12 +186,8 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                 data=data,
                 artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}],
             ),
-            compact=args.compact,
         )
 
-    if is_human_mode(args):
-        note = f" ({data['note']})" if data.get("note") else ""
-        return emit_agent(f"saved {output_path} ({len(png_bytes)} bytes) url={tab.get('url')}{note}")
     return emit(
         make(
             True,
@@ -213,5 +196,4 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
             data=data,
             artifacts=[{"path": output_path, "kind": "screenshot", "bytes": len(png_bytes)}],
         ),
-        compact=args.compact,
     )

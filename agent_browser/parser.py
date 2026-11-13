@@ -96,6 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
     # Shared subcommand parent: --label/--tab/--active are accepted on every subcommand.
     common = AgentJsonArgumentParser(add_help=False)
     common.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    # Output options work before or after the subcommand; an absent option never overrides the top-level value.
+    common.add_argument("--max-output", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--jq", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--content-boundaries", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--allow-domains", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument(
         "--label",
         default=None,

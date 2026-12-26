@@ -3,29 +3,23 @@
 from __future__ import annotations
 
 import argparse
-import time
 from urllib.parse import urlparse
 
 from agent_browser import cdp
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.commands.page import page_snapshot, wait_ready
+from agent_browser.commands.page import wait_ready
 from agent_browser.envelope import emit, fail, make
 from agent_browser.facade_common import _execute_wait
 from agent_browser.facade_do import _binding_error, _execute_do_dispatch
+from agent_browser.facade_look import snapshot_state
 from agent_browser.state import write_refs
 
 
 def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
-    """Refs snapshot for go: simphtml first (same source as look/do), with a
-    page_snapshot fallback so a simphtml failure still yields usable refs."""
     from agent_browser.simphtml import simphtml_snapshot
 
     result = simphtml_snapshot(port, target_id, limit=limit, refs_only=True)
-    if result.get("ok"):
-        return result["snapshot"]
-    filter_opts = {"interactive_only": True, "compact": True, "max_depth": 0, "selector": "", "include_urls": True}
-    fallback = page_snapshot(port, target_id, mode="refs", limit=limit, filter_opts=filter_opts, write_state=False)
-    return fallback.get("snapshot", {}) if fallback.get("ok") else {}
+    return result["snapshot"] if result.get("ok") else {}
 
 
 def cmd_go(args: argparse.Namespace) -> int:
@@ -93,7 +87,9 @@ def cmd_go(args: argparse.Namespace) -> int:
 
     def finish(snap, summary, stage="", error=""):
         refs = snap.get("refs", [])
-        write_refs({"targetId": target_id, "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
+        write_refs(snapshot_state(target_id, snap, limit), port=port)
+        if snap.get("truncated"):
+            data["truncated"] = True
         data.update({k: snap[k] for k in ("url", "title", "counts") if k in snap})
         # Keep full dispatch metadata in SQLite. A pinned look returns geometry.
         data["refs"] = [
@@ -119,10 +115,12 @@ def cmd_go(args: argparse.Namespace) -> int:
     condition = getattr(args, "wait_for", None)
     if action:
         before = _snapshot_refs(port, target_id, limit)
+        if not before:
+            return finish({}, "page snapshot failed before action", "snapshot", "snapshot_failed")
         mismatch = _binding_error(port, tab_result)
         if mismatch:
             return emit(make(False, "go", mismatch, data=data, failure={"stage": "binding", "error_class": mismatch}))
-        data["do"] = _execute_do_dispatch(port, target_id, action, before.get("refs", []))
+        data["do"] = _execute_do_dispatch(port, target_id, action, before)
         if not data["do"].get("ok"):
             return finish(_snapshot_refs(port, target_id, limit), "page loaded but action failed", "do", "action_failed")
     if condition:

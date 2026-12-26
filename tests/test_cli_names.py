@@ -21,4 +21,4 @@ def test_retired_recovery_never_guesses_a_target(old, capsys):
     assert cli.main(["--session-id", "sample", old]) == 2
     reply = json.loads(capsys.readouterr().out)
     assert reply["data"]["command"] == old
-    assert reply["data"]["replacement"] == "br do --help"
+    assert reply["data"]["replacement"] == "br schema do"

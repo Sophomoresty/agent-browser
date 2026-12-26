@@ -1,9 +1,4 @@
-"""Phase 2 rich `do` actions: upload, select, hover, check, plus the --wait and
---frame modifiers. Kept separate from facade_do.py to stay within the file budget.
-
-Element resolution prefers the ref's cssSelector (from simphtml/look). For frame
-actions the selector is resolved inside the target frame's execution context via
-a node CDP session (Page.getFrameTree -> isolated-world eval)."""
+"""Actions on snapshot bindings. Only explicit iframe operations use CSS selectors."""
 
 from __future__ import annotations
 
@@ -14,8 +9,8 @@ from typing import Any
 from agent_browser import cdp
 
 
-def do_upload(port: int, target_id: str, css: str, path_value: str) -> dict[str, Any]:
-    """Attach file(s) to the file input identified by the ref's cssSelector.
+def do_upload(port: int, target_id: str, binding: dict, path_value: str) -> dict[str, Any]:
+    """Attach file(s) to the original file input.
 
     Reuses uploads.set_file_input_files (DOM.setFileInputFiles + WSL->Windows
     path conversion + post-set verification)."""
@@ -24,26 +19,28 @@ def do_upload(port: int, target_id: str, css: str, path_value: str) -> dict[str,
     files = [p for p in str(path_value or "").split(",") if p.strip()]
     if not files:
         return {"ok": False, "error": "upload needs a file path: do @eN upload /path/to/file"}
-    selector = css or "input[type=file]"
-    result = set_file_input_files(port, target_id, files, selector=selector, timeout=20.0)
+    result = set_file_input_files(port, target_id, files, binding=binding, timeout=20.0)
     if result.get("ok"):
         names = [f.get("name") for f in (result.get("verify", {}).get("files") or [])]
         return {"ok": True, "action": "upload", "tag": "input", "files": names}
-    return {"ok": False, "action": "upload", "error": result.get("error", "upload failed"), "details": result}
+    return {"ok": False, "action": "upload", "error": result.get("error", "upload failed"),
+            "dispatchAttempted": bool(result.get("dispatchAttempted"))}
 
 
 _SELECT_JS = """
 (async (payload) => {
-  const {css, value} = payload;
-  let e = null;
-  if (css) { try { e = document.querySelector(css); } catch(err) {} }
-  if (!e) return {ok:false, error:'element_gone'};
+  const {value} = payload;
+  const e = window.__ab_simphtml?.resolve?.(payload);
+  if (!e) return {ok:false, error:'stale_ref'};
+  if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]')) return {ok:false,error:'element_disabled'};
   if (e.tagName.toLowerCase() !== 'select') return {ok:false, error:'not_a_select', tag:e.tagName.toLowerCase()};
   const opts = Array.from(e.options);
-  let opt = opts.find(o => (o.textContent||'').trim() === value)
-         || opts.find(o => (o.textContent||'').trim().toLowerCase().includes(String(value).toLowerCase()))
-         || opts.find(o => o.value === value);
-  if (!opt) return {ok:false, error:'option_not_found', available: opts.map(o => (o.textContent||'').trim()).slice(0,20)};
+  const exact = opts.filter(o => (o.textContent||'').trim() === value || o.value === value);
+  const matches = exact.length ? exact : opts.filter(o => value && (o.textContent||'').toLowerCase().includes(value.toLowerCase()));
+  if (matches.length !== 1) return {ok:false,error:matches.length?'option_ambiguous':'option_not_found',
+    available:opts.map(o => (o.textContent||'').trim()).slice(0,20)};
+  const opt = matches[0];
+  if (opt.matches(':disabled')) return {ok:false,error:'option_disabled'};
   e.value = opt.value;
   opt.selected = true;
   e.dispatchEvent(new Event('input',{bubbles:true}));
@@ -53,37 +50,37 @@ _SELECT_JS = """
 """
 
 
-def do_select(port: int, target_id: str, css: str, value: str) -> dict[str, Any]:
-    payload = json.dumps({"css": css, "value": value})
+def do_select(port: int, target_id: str, binding: dict, value: str) -> dict[str, Any]:
+    payload = json.dumps({**binding, "value": value})
     return _eval_action(port, target_id, _SELECT_JS.replace("__PAYLOAD__", payload))
 
 
 _CHECK_JS = """
 (async (payload) => {
-  const {css} = payload;
-  let e = null;
-  if (css) { try { e = document.querySelector(css); } catch(err) {} }
-  if (!e) return {ok:false, error:'element_gone'};
+  const e = window.__ab_simphtml?.resolve?.(payload);
+  if (!e) return {ok:false, error:'stale_ref'};
+  if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]')) return {ok:false,error:'element_disabled'};
   if (e.type !== 'checkbox' && e.type !== 'radio' && e.getAttribute('role') !== 'checkbox') return {ok:false, error:'not_checkable', type:e.type};
   e.scrollIntoView({block:'center'});
-  const was = !!e.checked;
-  if (!e.checked) e.click();
-  return {ok:true, action:'check', tag:e.tagName.toLowerCase(), wasChecked:was, checked:!!e.checked};
+  const checked = () => 'checked' in e ? !!e.checked : e.getAttribute('aria-checked') === 'true';
+  const was = checked();
+  if (!was) e.click();
+  if (!checked()) return {ok:false,error:'check_unconfirmed',dispatchAttempted:!was};
+  return {ok:true, action:'check', tag:e.tagName.toLowerCase(), wasChecked:was, checked:true};
 })(__PAYLOAD__)
 """
 
 
-def do_check(port: int, target_id: str, css: str) -> dict[str, Any]:
-    payload = json.dumps({"css": css})
+def do_check(port: int, target_id: str, binding: dict) -> dict[str, Any]:
+    payload = json.dumps(binding)
     return _eval_action(port, target_id, _CHECK_JS.replace("__PAYLOAD__", payload))
 
 
 _RECT_JS = """
 (async (payload) => {
-  const {css} = payload;
-  let e = null;
-  if (css) { try { e = document.querySelector(css); } catch(err) {} }
-  if (!e) return {ok:false, error:'element_gone'};
+  const e = window.__ab_simphtml?.resolve?.(payload);
+  if (!e) return {ok:false, error:'stale_ref'};
+  if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]')) return {ok:false,error:'element_disabled'};
   e.scrollIntoView({block:'center'});
   const r = e.getBoundingClientRect();
   return {ok:true, x: r.left + r.width/2, y: r.top + r.height/2, tag:e.tagName.toLowerCase()};
@@ -91,11 +88,11 @@ _RECT_JS = """
 """
 
 
-def do_hover(port: int, target_id: str, css: str) -> dict[str, Any]:
+def do_hover(port: int, target_id: str, binding: dict) -> dict[str, Any]:
     """Real hover: read the element's live center, then dispatch a CDP
     Input.dispatchMouseEvent mouseMoved there (synthetic mouseover events alone
     don't trigger CSS :hover / native tooltips)."""
-    rect = _eval_action(port, target_id, _RECT_JS.replace("__PAYLOAD__", json.dumps({"css": css})))
+    rect = _eval_action(port, target_id, _RECT_JS.replace("__PAYLOAD__", json.dumps(binding)))
     if not rect.get("ok"):
         return rect
     move = cdp.tab_cdp_call(
@@ -110,11 +107,13 @@ def do_hover(port: int, target_id: str, css: str) -> dict[str, Any]:
     return {"ok": True, "action": "hover", "tag": rect.get("tag"), "x": round(rect["x"]), "y": round(rect["y"])}
 
 
-def wait_for_ref(port: int, target_id: str, selector: str, *, timeout: float = 10.0) -> bool:
-    """Poll querySelector for `selector` until it exists (max timeout)."""
-    deadline = time.time() + timeout
-    expr = f"Boolean(document.querySelector({json.dumps(selector)}))"
-    while time.time() < deadline:
+def wait_for_ref(port: int, target_id: str, selector: str | dict, *, timeout: float = 10.0) -> bool:
+    """An observed ref must resolve to the same node. Raw CSS may match a new node."""
+    deadline = time.monotonic() + timeout
+    encoded = json.dumps(selector)
+    expr = (f"Boolean(window.__ab_simphtml?.resolve?.({encoded}))" if isinstance(selector, dict)
+            else f"Boolean(document.querySelector({encoded}))")
+    while time.monotonic() < deadline:
         r = cdp.eval_tab(port, target_id, expr, timeout=5)
         val = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
         if val:
@@ -133,7 +132,6 @@ def _eval_action(port: int, target_id: str, script: str) -> dict[str, Any]:
     return {"ok": False, "error": result.get("error") or "eval failed"}
 
 
-# PLACEHOLDER_FRAME
 # Action JS snippets reused inside a frame's execution context. Each is a function
 # body taking (e, value) and returning a result object; the frame runner injects
 # the element lookup around them.

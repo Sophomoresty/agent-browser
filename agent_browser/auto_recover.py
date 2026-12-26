@@ -9,19 +9,6 @@ from agent_browser import cdp
 from agent_browser.config import BRIDGE_PORT
 
 
-def _bypass_csp(port: int, target_id: str) -> None:
-    """Best-effort: disable CSP on the tab so injected scripts (simphtml,
-    monitor) run on strict-CSP sites. Failure is harmless and ignored. Called
-    explicitly by injection paths (look/go snapshot) rather than on every
-    ensure_tab, so plain do/eval/wait don't pay the per-call CDP round trip."""
-    if not target_id:
-        return
-    try:
-        cdp.tab_cdp_call(port, target_id, "Page.setBypassCSP", {"enabled": True}, timeout=4.0)
-    except Exception:
-        pass
-
-
 def _is_instance_port(port: int) -> bool:
     from agent_browser.instances import INSTANCE_PORT_BASE, load_instances
 
@@ -152,7 +139,6 @@ def ensure_tab(
                         context_id=context_id,
                         port=port,
                     )
-                    _bypass_csp(port, target_id)
                     return {"ok": True, "tab": tab, "lease": lease, "source": "primary_reused"}
 
         resolved = resolve_target(
@@ -165,7 +151,6 @@ def ensure_tab(
             context_id=context_id,
         )
         if resolved.get("ok"):
-            _bypass_csp(port, resolved["target"]["id"])
             return {
                 "ok": True,
                 "tab": resolved["target"],

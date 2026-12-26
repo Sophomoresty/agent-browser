@@ -12,7 +12,7 @@ from agent_browser import target_lifecycle
 
 
 def _snapshot(css):
-    return {"targetId": "T1", "refs": [{"ref": "@e1", "cssSelector": css}]}
+    return {"targetId": "T1", "snapshotId": "doc/1", "refs": [{"ref": "@e1", "cssSelector": css}]}
 
 
 @pytest.fixture
@@ -106,7 +106,6 @@ def test_batch_stops_despite_continue_on_error(managed, monkeypatch, capsys, dri
 
 def test_do_wait_keeps_successful_action_visible(managed, monkeypatch, capsys):
     managed.wait = "#missing"
-    monkeypatch.setattr(do, "page_snapshot", Mock(return_value={"snapshot": {}}))
     monkeypatch.setattr("agent_browser.do_actions.wait_for_ref", Mock(return_value=False))
     assert do.cmd_do(managed) == 1
     out = json.loads(capsys.readouterr().out)
@@ -171,9 +170,9 @@ def test_fill_does_not_reinterpret_value_as_action(monkeypatch):
     dispatch = Mock(return_value={"ok": True})
     monkeypatch.setattr(do, "_execute_do", dispatch)
     text = "@e2 click  hello"
-    assert do._dispatch_action(1, "T1", refs[0], "fill", text, refs)["ok"]
+    assert do._dispatch_action(1, "T1", refs[0], "fill", text)["ok"]
     dispatch.assert_called_once_with(1, "T1", refs[0], "fill", text)
-    assert not do._execute_do_dispatch(1, "T1", "typo @e1", refs)["ok"]
+    assert not do._execute_do_dispatch(1, "T1", "typo @e1", _snapshot("#name"))["ok"]
     dispatch.assert_called_once()
 
 

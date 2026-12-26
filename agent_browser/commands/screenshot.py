@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -12,68 +13,66 @@ from agent_browser import cdp
 from agent_browser.commands.page import select_tab
 from agent_browser.config import ARTIFACT_DIR
 from agent_browser.envelope import emit, make
+from agent_browser.state import read_refs
 
 
-def _get_ref_positions(port: int, target_id: str) -> list[dict[str, Any]]:
-    script = r"""
-(() => {
-  const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.visibility!=='hidden'&&s.display!=='none'&&r.width>0&&r.height>0; };
-  const dpr = window.devicePixelRatio || 1;
-  const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible).slice(0,160);
-  return {dpr, refs: nodes.map((e,i) => {
+def _get_ref_positions(port: int, target_id: str, full: bool) -> list[dict[str, Any]]:
+    """Use the same observed nodes as do. Never generate a second numbering."""
+    state = read_refs(port=port)
+    if state.get("targetId") != target_id or not state.get("snapshotId"):
+        return []
+    args = {"token": state["snapshotId"], "refs": [r["ref"] for r in state["refs"]], "full": full}
+    script = """
+(({token,refs,full}) => {
+  const scale = window.devicePixelRatio || 1;
+  const out = [];
+  for (const ref of refs) {
+    const e = window.__ab_simphtml?.resolve?.({ref,token});
+    if (!e) continue;
     const r = e.getBoundingClientRect();
-    return {ref:'@e'+(i+1), x:Math.round(r.x*dpr), y:Math.round(r.y*dpr), w:Math.round(r.width*dpr), h:Math.round(r.height*dpr), tag:e.tagName.toLowerCase(), text:(e.innerText||e.value||e.placeholder||'').trim().slice(0,30)};
-  })};
-})()
+    if (!r.width || !r.height || e.getClientRects().length === 0) continue;
+    const x = r.left + (full ? scrollX : 0), y = r.top + (full ? scrollY : 0);
+    out.push({ref,x:Math.round(x*scale),y:Math.round(y*scale),w:Math.round(r.width*scale),h:Math.round(r.height*scale)});
+  }
+  return out;
+})(__ARGS__)
 """
-    result = cdp.eval_tab(port, target_id, script, timeout=8)
+    result = cdp.eval_tab(port, target_id, script.replace("__ARGS__", json.dumps(args)), timeout=8)
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value")
-    if isinstance(value, dict):
-        return value.get("refs", [])
-    if isinstance(value, list):
-        return value
-    return []
+    return value if isinstance(value, list) else []
 
 
-def _annotate_image(png_bytes: bytes, positions: list[dict[str, Any]]) -> bytes:
+def _annotate_image(png_bytes: bytes, positions: list[dict[str, Any]]) -> tuple[bytes, list[str]]:
+    import io
+
     try:
-        import io
-
         from PIL import Image, ImageDraw, ImageFont
-
-        img = Image.open(io.BytesIO(png_bytes))
-        draw = ImageDraw.Draw(img, "RGBA")
-        try:
-            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 12)
-        except Exception:
-            font = ImageFont.load_default()
-
-        colors = [
-            (255, 59, 48, 200), # red
-            (0, 122, 255, 200), # blue
-            (52, 199, 89, 200), # green
-            (255, 149, 0, 200), # orange
-            (175, 82, 222, 200), # purple
-        ]
-
-        for i, pos in enumerate(positions):
-            x, y, w, h = pos["x"], pos["y"], pos["w"], pos["h"]
-            if x < 0 or y < 0 or w <= 0 or h <= 0:
-                continue
-            ref_num = pos["ref"].replace("@e", "")
-            color = colors[i % len(colors)]
-            draw.rectangle([x, y, x + w, y + h], outline=color[:3], width=2)
-            label_w = len(ref_num) * 8 + 8
-            label_h = 16
-            text_x, text_y = x, max(0, y - label_h)
-            draw.rectangle([text_x, text_y, text_x + label_w, text_y + label_h], fill=color[:3] + (220,))
-            draw.text((text_x + 4, text_y + 1), ref_num, fill=(255, 255, 255), font=font)
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG", optimize=True)
-        return buf.getvalue()
     except ImportError:
-        return png_bytes
+        return png_bytes, []
+    if not positions:
+        return png_bytes, []
+
+    with Image.open(io.BytesIO(png_bytes)) as img:
+        draw = ImageDraw.Draw(img)
+        font = ImageFont.load_default(size=12)
+        drawn = []
+        for pos in positions:
+            x, y, w, h = pos["x"], pos["y"], pos["w"], pos["h"]
+            if w <= 0 or h <= 0 or x + w <= 0 or y + h <= 0 or x >= img.width or y >= img.height:
+                continue
+            color = "#164dbc"
+            draw.rectangle([x, y, x + w - 1, y + h - 1], outline=color, width=2)
+            ref = pos["ref"]
+            width = int(draw.textlength(ref, font=font)) + 8
+            left, top = max(0, min(x, img.width - width)), max(0, min(y - 17, img.height - 17))
+            draw.rectangle([left, top, left + width, top + 16], fill=color)
+            draw.text((left + 4, top + 1), ref, fill="white", font=font)
+            drawn.append(ref)
+        if not drawn:
+            return png_bytes, []
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", compress_level=3)
+        return buf.getvalue(), drawn
 
 
 def cmd_screenshot(args: argparse.Namespace) -> int:
@@ -108,16 +107,16 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         metrics = cdp.tab_cdp_call(
             port, tab["id"], "Page.getLayoutMetrics", {}, timeout=float(getattr(args, "timeout", 15.0) or 15.0)
         )
-        content_size = (metrics.get("response", {}).get("result", {}) or {}).get("contentSize", {})
-        if content_size:
-            params["clip"] = {
-                "x": 0,
-                "y": 0,
-                "width": content_size.get("width", 1280),
-                "height": content_size.get("height", 800),
-                "scale": 1,
-            }
+        layout = metrics.get("response", {}).get("result", {}) or {}
+        content_size = layout.get("cssContentSize") or layout.get("contentSize")
+        if not content_size:
+            return emit(make(False, "screenshot", "full page dimensions unavailable",
+                             failure={"error_class": "layout_unavailable"}))
+        params["captureBeyondViewport"] = True
+        params["clip"] = {"x": 0, "y": 0, "width": content_size["width"], "height": content_size["height"], "scale": 1}
 
+    full = bool(getattr(args, "full_page", False))
+    positions = _get_ref_positions(port, tab["id"], full) if getattr(args, "annotate", True) else []
     # Screenshots (esp. full-page) can take longer than the default CDP timeout;
     # use the command's --timeout (default 15s) and retry once on a transient miss.
     cap_timeout = float(getattr(args, "timeout", 15.0) or 15.0)
@@ -143,10 +142,9 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
 
     png_bytes = base64.b64decode(b64_data)
 
-    if getattr(args, "annotate", True):
-        positions = _get_ref_positions(port, tab["id"])
-        if positions:
-            png_bytes = _annotate_image(png_bytes, positions)
+    drawn = []
+    if positions and _get_ref_positions(port, tab["id"], full) == positions:
+        png_bytes, drawn = _annotate_image(png_bytes, positions)
 
     output_path = getattr(args, "output", None)
     if not output_path:
@@ -160,7 +158,8 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     data = {
         "path": output_path,
         "bytes": len(png_bytes),
-        "annotated": getattr(args, "annotate", True),
+        "annotated": bool(drawn),
+        **({"annotatedRefs": drawn} if drawn else {}),
         "full_page": getattr(args, "full_page", False),
         "url": tab.get("url"),
     }

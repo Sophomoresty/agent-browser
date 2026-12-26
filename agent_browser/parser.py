@@ -8,6 +8,19 @@ from .commands import core
 from .config import CHROME_PORT, FACADE_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
 
+ACTIVE_COMMANDS = frozenset({"go", "do", "look", "eval", "fetch"})
+TAB_COMMANDS = ACTIVE_COMMANDS | {"wait", "screenshot", "browser-cdp-command", "task"}
+MANAGED_COMMANDS = frozenset({"open-new-tab", "new-tab", "close-tab", "target", "task", "session"})
+LABEL_COMMANDS = TAB_COMMANDS | MANAGED_COMMANDS | {"tabs", "list-tabs", "chrome-show", "chrome-hide"}
+
+
+class _ExactRoute(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        previous = getattr(namespace, self.dest, None)
+        if previous is not None and previous != values:
+            parser.error(f"conflicting {option_string} selectors")
+        setattr(namespace, self.dest, values)
+
 
 class AgentJsonArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
@@ -61,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--content-boundaries", action="store_true", help="Wrap output in boundary markers")
     parser.add_argument("--allow-domains", default="", help="Comma-separated domain allowlist")
 
-    # Shared subcommand parent: --label/--tab/--active are accepted on every subcommand.
+    # Shared output options work next to a command as well as at the root.
     common = AgentJsonArgumentParser(add_help=False)
     common.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     # Output options work before or after the subcommand; an absent option never overrides the top-level value.
@@ -69,23 +82,6 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--jq", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--content-boundaries", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--allow-domains", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
-    common.add_argument(
-        "--label",
-        default=None,
-        help="Route: omit = Agent Chrome CDP; instance name = that instance CDP; son/union = main Chrome live-bridge",
-    )
-    common.add_argument(
-        "--tab",
-        default=None,
-        help="Pin an exact page id. Managed CDP requires an existing lease for this session and port.",
-    )
-    common.add_argument(
-        "--active",
-        action="store_true",
-        default=False,
-        help="With a live label, follow the user's currently active tab instead of the CLI's own last-opened tab.",
-    )
-
     sub = parser.add_subparsers(parser_class=AgentJsonArgumentParser, dest="command", required=True)
     # Patch sub.add_parser to default-attach `common` so every sub inherits
     # these options without touching every call site.
@@ -95,16 +91,25 @@ def build_parser() -> argparse.ArgumentParser:
         existing_parents = list(kw.pop("parents", []) or [])
         if common not in existing_parents:
             existing_parents.append(common)
-        return _orig_add(name, *a, parents=existing_parents, **kw)
+        child = _orig_add(name, *a, parents=existing_parents, **kw)
+        # Keep explicit JSON errors for unsupported routes, but never advertise them.
+        child.add_argument("--label", action=_ExactRoute,
+                           help="Route to managed, a running instance or an explicit live profile"
+                           if name in LABEL_COMMANDS else argparse.SUPPRESS)
+        child.add_argument("--tab", action=_ExactRoute,
+                           help="Pin the exact page leased by this session" if name in TAB_COMMANDS else argparse.SUPPRESS)
+        child.add_argument("--active", action="store_true",
+                           help="Follow the active tab on a live label" if name in ACTIVE_COMMANDS else argparse.SUPPRESS)
+        return child
 
     sub.add_parser = _add_with_common # type: ignore[assignment]
 
-    p = sub.add_parser("help")
-    p.set_defaults(func=core.cmd_schema)
+    for name in ("schema", "help"):
+        p = sub.add_parser(name)
+        p.add_argument("topic", nargs="*", help="Command path for JSON parameter discovery")
+        p.set_defaults(func=core.cmd_schema)
     p = sub.add_parser("version")
     p.set_defaults(func=core.cmd_version)
-    p = sub.add_parser("schema")
-    p.set_defaults(func=core.cmd_schema)
     p = sub.add_parser("doctor")
     p.set_defaults(func=core.cmd_doctor)
     p = sub.add_parser("self-test")
@@ -184,8 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     task_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="task_command", required=True)
     td = task_sub.add_parser("download")
     td.add_argument("url")
-    td.add_argument("--tab", default=argparse.SUPPRESS, help="Fetch with this exact leased page and its credentials")
-    td.add_argument("--label", default=argparse.SUPPRESS, help="Managed Chrome or a running named instance")
+    td.add_argument("--tab", dest="inner_tab", metavar="TAB", action=_ExactRoute, default=argparse.SUPPRESS, help="Fetch with this exact leased page and its credentials")
     destination = td.add_mutually_exclusive_group(required=True)
     destination.add_argument("--out-dir")
     destination.add_argument("-o", "--output")
@@ -210,8 +214,9 @@ def build_parser() -> argparse.ArgumentParser:
     from agent_browser.commands.screenshot import cmd_screenshot
 
     p = sub.add_parser("screenshot")
-    p.add_argument("--annotate", action="store_true", default=True)
-    p.add_argument("--no-annotate", dest="annotate", action="store_false")
+    annotation = p.add_mutually_exclusive_group()
+    annotation.add_argument("--annotate", action="store_true", default=True)
+    annotation.add_argument("--no-annotate", dest="annotate", action="store_false")
     p.add_argument("--full-page", action="store_true")
     p.add_argument("--output", "-o", default=None)
     p.add_argument("--url", default=None)
@@ -232,16 +237,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=80, help="Maximum interactive refs to collect and return")
     p.add_argument("--context", help="new = disposable storage, ID = this session's context, default = shared profile")
     p.add_argument("--context-ttl", type=int, help="Idle seconds for --context new (default 1800)")
-    p.add_argument("--reuse", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_go)
     p = sub.add_parser("look")
-    p.add_argument("--selector", "-s", default="")
-    p.add_argument("--depth", "-d", type=int, default=0)
-    p.add_argument("--limit", type=int, default=80)
-    p.add_argument("--all", action="store_true")
-    p.add_argument("--simplified", action="store_true")
-    p.add_argument("--a11y", action="store_true", help="Use accessibility tree for refs")
+    p.add_argument("--selector", "-s", help="Scope to one matching CSS root, including the root")
+    p.add_argument("--diff", action="store_true", help="Return changed refs and removed IDs since the same observation")
+    p.add_argument("--depth", "-d", type=int, default=0, help="AX tree depth with --a11y (0 = unlimited)")
+    p.add_argument("--limit", type=int, help="Max refs or AX rows (80), text characters (4000) or simplified HTML characters (12000)")
+    p.add_argument("--all", action="store_true", help="Include non-interactive AX rows with --a11y")
+    views = p.add_mutually_exclusive_group()
+    views.add_argument("--text", action="store_true", help="Read visible text in the selected scope, preserving refs")
+    views.add_argument("--simplified", action="store_true", help="Read-only simplified HTML")
+    views.add_argument("--a11y", action="store_true", help="Read-only accessibility tree")
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_look)
     p = sub.add_parser("do")
@@ -251,8 +258,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--value", default=None)
     p.add_argument("--wait", default=None, help="After the action, wait for @eN or a CSS selector to appear (max 10s)")
     p.add_argument("--frame", default=None, help="Run the action inside the iframe matched by this CSS selector")
-    p.add_argument("--monitor", dest="monitor", action="store_true", default=True, help="Report DOM changes (default on)")
-    p.add_argument("--no-monitor", dest="monitor", action="store_false", help="Skip DOM change monitoring")
+    monitoring = p.add_mutually_exclusive_group()
+    monitoring.add_argument("--monitor", dest="monitor", action="store_true", default=True, help="Report DOM changes (default on)")
+    monitoring.add_argument("--no-monitor", dest="monitor", action="store_false", help="Skip DOM change monitoring")
     p.add_argument("--batch", default=None, help='JSON array of steps: [{"ref":"@e1","action":"fill","value":"x"},...]')
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_do)
@@ -323,7 +331,12 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--force", action="store_true")
     sd.add_argument("--port", type=int, help="Refuse cleanup if the session spans another port")
     sd.set_defaults(func=_cmd_session)
-    # v1.0: proxy commands
+    for group in (target_sub, task_sub, ss):
+        for command in group.choices.values():
+            command.add_argument("--label", dest="inner_label", action=_ExactRoute, default=argparse.SUPPRESS,
+                                 metavar="LABEL", help="Managed Chrome or a running named instance")
+
+    # Proxy commands
     def _cmd_proxy(args):
         from agent_browser import proxy as px
         from agent_browser.envelope import emit, make
@@ -335,13 +348,7 @@ def build_parser() -> argparse.ArgumentParser:
         elif pc == "get":
             p = px.get_proxy()
             return emit(make(True, "proxy.get", p or "none", data={"proxy": p}))
-        elif pc == "clear":
-            r = px.clear_proxy()
-            return emit(make(True, "proxy.clear", "cleared", data=r))
-        elif pc == "rotate":
-            r = px.rotate_proxy()
-            return emit(make(r.get("ok", False), "proxy.rotate", r.get("proxy", ""), data=r))
-        return 0
+        raise ValueError("unknown proxy command")
 
     pp = sub.add_parser("proxy")
     ps = pp.add_subparsers(parser_class=AgentJsonArgumentParser, dest="proxy_command", required=True)

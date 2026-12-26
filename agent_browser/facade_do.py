@@ -8,7 +8,6 @@ from typing import Any
 
 from agent_browser import cdp
 from agent_browser.auto_recover import ensure_tab
-from agent_browser.commands.page import dom_signature, page_snapshot
 from agent_browser.envelope import emit, make
 from agent_browser.state import append_event, read_refs
 
@@ -32,6 +31,32 @@ def _binding_error(port: int, binding: dict, state: dict | None = None) -> str:
     return ""
 
 
+def _ref(state: dict, name: str) -> dict | None:
+    if not name.startswith("@e") or not name[2:].isdecimal() or not isinstance(state.get("refs"), list):
+        return None
+    item = next((r for r in state.get("refs", []) if isinstance(r, dict) and r.get("ref") == name), None)
+    if item is None or not state.get("snapshotId"):
+        return None
+    return {"ref": name, "token": state["snapshotId"]}
+
+
+def _failure(target: str, error: str, port: int, **details: Any) -> dict:
+    failure = {"stage": "do", "error_class": error, **details}
+    if error in ("stale_ref", "ref_not_found"):
+        failure["recovery"] = {"command": f"br look --tab {target} --port {port}"}
+    return failure
+
+
+def _invalid_action(action: str, value: Any) -> str:
+    if action not in KNOWN_ACTIONS:
+        return "unknown_action"
+    if isinstance(value, (list, dict)):
+        return "invalid_value"
+    if action in ("fill", "type", "upload", "select") and value is None:
+        return "missing_value"
+    return ""
+
+
 def cmd_do(args: argparse.Namespace) -> int:
     from agent_browser.facade_common import emit_route_failure, resolve_command_port
 
@@ -39,7 +64,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     if not route.get("ok"):
         return emit_route_failure("do", route, args)
     port, label = route["port"], route.get("live_label")
-    if getattr(args, "batch", None):
+    if getattr(args, "batch", None) is not None:
         if label:
             return emit(make(False, "do", "--batch not supported with --label"))
         return _cmd_do_batch(args, port)
@@ -52,7 +77,13 @@ def cmd_do(args: argparse.Namespace) -> int:
         positional_value=getattr(args, "positional_value", None),
     )
 
+    invalid = _invalid_action(action, value)
+    if invalid:
+        return emit(make(False, "do", invalid, failure={"stage": "validation", "error_class": invalid}))
     if label:
+        if getattr(args, "wait", None) or getattr(args, "frame", None):
+            return emit(make(False, "do", "live actions require a separate wait and do not support --frame",
+                             failure={"stage": "validation", "error_class": "unsupported_live_option"}))
         return _cmd_do_label(args, label, ref, action, value)
 
     tab_result = ensure_tab(port, target_id=args.tab) if getattr(args, "tab", None) else ensure_tab(port)
@@ -65,7 +96,6 @@ def cmd_do(args: argparse.Namespace) -> int:
     if mismatch:
         return emit(make(False, "do", mismatch, data={"targetId": target_id},
                          failure={"stage": "binding", "error_class": mismatch}))
-    refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
     frame = getattr(args, "frame", None)
 
     if not ref:
@@ -75,7 +105,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     # iframes), so the positional `ref` is a raw CSS selector resolved inside the
     # frame. Skip the top-level ref lookup entirely.
     if frame:
-        result = _dispatch_action(port, target_id, {"cssSelector": ref, "ref": ref}, action, value, refs, frame=frame)
+        result = _dispatch_action(port, target_id, {"cssSelector": ref, "ref": ref}, action, value, frame=frame)
         append_event("do", {"ref": ref, "action": action, "frame": frame, "ok": result.get("ok")})
         return emit(
             make(
@@ -86,39 +116,34 @@ def cmd_do(args: argparse.Namespace) -> int:
             ),
         )
 
-    try:
-        idx = int(str(ref).lstrip("@e")) - 1
-    except ValueError:
-        return emit(make(False, "do", f"invalid ref: {ref}"))
+    ref_obj = _ref(refs_state, ref)
+    if not ref_obj:
+        return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs_state.get("refs", []))},
+                         failure=_failure(target_id, "ref_not_found", port)))
 
-    if idx < 0 or idx >= len(refs):
-        return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs)}))
+    wait_target = getattr(args, "wait", None)
+    wait_binding = _ref(refs_state, wait_target) if wait_target and wait_target.startswith("@") else None
+    if wait_target and wait_target.startswith("@") and not wait_binding:
+        return emit(make(False, "do", "wait ref not found", failure=_failure(target_id, "ref_not_found", port)))
 
-    # --monitor (default on for do): snapshot a structural baseline before the
-    # action so we can report exactly what changed in the DOM afterwards. When the
-    # monitor is on it supersedes the coarse before/after page_snapshot signature,
-    # so we skip those heavier snapshots entirely for speed.
-    monitor_on = getattr(args, "monitor", True)
-    before = {}
-    if monitor_on:
+    requested = getattr(args, "monitor", True)
+    monitor_on = False
+    if requested:
         from agent_browser.monitor import start_monitor
 
         monitor_on = start_monitor(port, target_id)
-    if not monitor_on:
-        before = dom_signature(page_snapshot(port, target_id, mode="all", limit=10, write_state=False).get("snapshot"))
 
-    ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
-    result = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=None)
+    result = _dispatch_action(port, target_id, ref_obj, action, value)
 
     # --wait "@eM" or "selector": after the action, wait for the target to appear.
-    wait_target = getattr(args, "wait", None)
     wait_info = None
     if wait_target and result.get("ok"):
         from agent_browser.do_actions import wait_for_ref
 
-        sel = _wait_selector(wait_target, refs)
-        satisfied = wait_for_ref(port, target_id, sel, timeout=10.0)
-        wait_info = {"target": wait_target, "selector": sel, "satisfied": satisfied}
+        satisfied = wait_for_ref(port, target_id, wait_binding or wait_target, timeout=10.0)
+        wait_info = {"target": wait_target, "satisfied": satisfied}
+        if not wait_binding:
+            wait_info["selector"] = wait_target
     timed_out = wait_info is not None and not wait_info["satisfied"]
 
     monitor_changes = None
@@ -129,20 +154,12 @@ def cmd_do(args: argparse.Namespace) -> int:
         if report.get("ok"):
             monitor_changes = report
 
-    # The precise monitor diff supersedes the coarse signature delta; only take the
-    # extra after-snapshot when monitoring is unavailable.
+    changes = {}
     if monitor_changes is not None:
         counts = monitor_changes.get("counts") or {}
         changes = {
             "element_delta": int(counts.get("added") or 0) - int(counts.get("removed") or 0),
             "transient_count": int(counts.get("transients") or 0),
-        }
-    else:
-        after = dom_signature(page_snapshot(port, target_id, mode="all", limit=10, write_state=False).get("snapshot"))
-        changes = {
-            "url_changed": before.get("url") != after.get("url"),
-            "element_delta": int(after.get("refs") or 0) - int(before.get("refs") or 0),
-            "visible_delta": int(after.get("textLength") or 0) - int(before.get("textLength") or 0),
         }
 
     ok = bool(result.get("ok")) and not timed_out
@@ -154,12 +171,13 @@ def cmd_do(args: argparse.Namespace) -> int:
             "do",
             "action completed but wait timed out" if timed_out else "action done" if ok else "action failed",
             failure=({"stage": "wait", "error_class": "wait_timeout"} if timed_out else
-                     {"stage": "do", "error_class": result.get("error") or "action_failed"} if not ok else None),
+                     _failure(target_id, result.get("error") or "action_failed", port) if not ok else None),
             data={
                 "ref": ref,
                 "action": action,
                 "result": result,
-                "changes": changes,
+                **({"changes": changes} if changes else {}),
+                **({"monitorUnavailable": True} if requested and monitor_changes is None else {}),
                 **({"monitorChanges": monitor_changes} if monitor_changes is not None else {}),
                 **({"wait": wait_info} if wait_info is not None else {}),
             },
@@ -178,22 +196,6 @@ def _normalize_ref_action(ref: Any, action: Any, *, value: Any = None, positiona
     if not ref_s.startswith("@e") and action_s.startswith("@e") and ref_s in KNOWN_ACTIONS:
         ref_s, action_s = action_s, ref_s
     return ref_s, action_s, value if value is not None else positional_value
-
-
-def _wait_selector(target: str, refs: list[dict[str, Any]]) -> str:
-    """Resolve a --wait target to a CSS selector. @eN -> that ref's cssSelector
-    (if known) else its index; otherwise treat the string as a raw selector."""
-    t = str(target).strip()
-    if t.startswith("@e"):
-        try:
-            idx = int(t.lstrip("@e")) - 1
-        except ValueError:
-            return t
-        if 0 <= idx < len(refs) and isinstance(refs[idx], dict):
-            css = refs[idx].get("cssSelector")
-            if css:
-                return str(css)
-    return t
 
 
 def _key_descriptor(key: str) -> dict[str, Any]:
@@ -225,7 +227,7 @@ def _key_descriptor(key: str) -> dict[str, Any]:
     return {"key": k, "code": k, "windowsVirtualKeyCode": 0, "text": ""}
 
 
-def _press_via_cdp(port: int, target_id: str, css: str, idx: int, key: str) -> dict[str, Any]:
+def _press_via_cdp(port: int, target_id: str, binding: dict, key: str) -> dict[str, Any]:
     """Real keystroke via CDP `Input.dispatchKeyEvent` so default actions fire.
 
     Steps: scroll element into view + focus it (page eval), then dispatch
@@ -233,20 +235,13 @@ def _press_via_cdp(port: int, target_id: str, css: str, idx: int, key: str) -> d
     back ok=false honestly if either step fails -- never fakes success."""
     focus_script = f"""
 (() => {{
-  const css = {json.dumps(css)};
-  const idx = {int(idx)};
-  let e = null;
-  if (css) {{ try {{ e = document.querySelector(css); }} catch (err) {{ e = null; }} }}
-  if (!css) {{
-    const sel = {json.dumps(_INTERACTIVE_SEL)};
-    const visible = (x) => {{ const s = getComputedStyle(x), r = x.getBoundingClientRect();
-      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) > 0 && r.width > 0 && r.height > 0; }};
-    const nodes = Array.from(document.querySelectorAll(sel)).filter(visible).slice(0, 200);
-    e = nodes[idx] || null;
-  }}
-  if (!e) return {{ok: false, error: 'element_gone'}};
+  const e = window.__ab_simphtml?.resolve?.({json.dumps(binding)});
+  if (!e) return {{ok:false, error:'stale_ref'}};
+  if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]'))
+    return {{ok:false, error:'element_disabled'}};
   e.scrollIntoView({{block: 'center'}});
   e.focus();
+  if (e !== window.__ab_simphtml?.resolve?.({json.dumps(binding)})) return {{ok:false, error:'stale_ref'}};
   if (document.activeElement !== e) return {{ok:false, error:'focus_failed'}};
   return {{ok: true, tag: e.tagName.toLowerCase()}};
 }})()
@@ -268,47 +263,27 @@ def _dispatch_action(
     ref_obj: dict[str, Any],
     action: str,
     value: Any,
-    refs: list[dict[str, Any]],
     *,
     frame: str | None = None,
 ) -> dict[str, Any]:
-    """Route an action to the right executor. Rich actions (upload/select/hover/
-    check) and frame-scoped actions use do_actions; the simple JS actions stay on
-    _execute_do (which itself resolves by cssSelector with idx fallback)."""
-    css = str(ref_obj.get("cssSelector") or "")
-    ref_str = ref_obj.get("ref") or "@e?"
-
+    """Resolve managed references within each action, including rich controls."""
     if frame:
         from agent_browser.do_actions import do_in_frame
 
-        return do_in_frame(port, target_id, frame, css, action, str(value) if value is not None else None)
+        return do_in_frame(port, target_id, frame, ref_obj["cssSelector"], action, str(value) if value is not None else None)
+
+    from agent_browser import do_actions
 
     if action == "upload":
-        from agent_browser.do_actions import do_upload
-
-        return do_upload(port, target_id, css, str(value or ""))
+        return do_actions.do_upload(port, target_id, ref_obj, str(value or ""))
     if action == "select":
-        from agent_browser.do_actions import do_select
-
-        return do_select(port, target_id, css, str(value or ""))
+        return do_actions.do_select(port, target_id, ref_obj, str(value))
     if action == "hover":
-        from agent_browser.do_actions import do_hover
-
-        return do_hover(port, target_id, css)
+        return do_actions.do_hover(port, target_id, ref_obj)
     if action == "check":
-        from agent_browser.do_actions import do_check
-
-        return do_check(port, target_id, css)
-
+        return do_actions.do_check(port, target_id, ref_obj)
     if action == "press":
-        # Real CDP key dispatch (isTrusted=true) so Enter actually submits
-        # forms etc. JS dispatchEvent below cannot trigger default actions.
-        try:
-            ref_idx = int(str(ref_str).lstrip("@e")) - 1 if ref_str else 0
-        except ValueError:
-            ref_idx = 0
-        return _press_via_cdp(port, target_id, css, ref_idx, str(value) if value else "Enter")
-
+        return _press_via_cdp(port, target_id, ref_obj, str(value or "Enter"))
     return _execute_do(port, target_id, ref_obj, action, value)
 
 
@@ -330,6 +305,7 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
     target_id = tab_result["tab"]["id"]
     initial = None
     results = []
+    failure = None
     all_ok = True
     for i, step in enumerate(steps):
         refs_state = read_refs(port=port)
@@ -340,33 +316,41 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             return emit(make(False, "do", mismatch,
                              data={"targetId": target_id, "steps": len(steps), "results": results},
                              failure={"stage": "binding", "step": i, "error_class": mismatch}))
-        initial = refs_state
-        ref = str(step.get("ref") or "")
-        action = str(step.get("action") or "click")
-        value = step.get("value")
-        refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
-        try:
-            idx = int(ref.lstrip("@e")) - 1
-        except ValueError:
-            results.append({"step": i, "ref": ref, "ok": False, "error": "invalid ref"})
-            all_ok = False
-            if not step.get("continueOnError"):
-                break
-            continue
-        if idx < 0 or idx >= len(refs):
-            results.append({"step": i, "ref": ref, "ok": False, "error": f"ref not found ({len(refs)} available)"})
-            all_ok = False
-            if not step.get("continueOnError"):
-                break
-            continue
-        ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
-        r = _dispatch_action(port, target_id, ref_obj, action, value, refs, frame=step.get("frame"))
+        if initial is None:
+            initial = refs_state
+            for j, entry in enumerate(steps):
+                name, op = str(entry.get("ref") or ""), str(entry.get("action", "click"))
+                error = _invalid_action(op, entry.get("value"))
+                if (set(entry) - {"ref", "action", "value", "continueOnError", "frame"}
+                        or not isinstance(entry.get("continueOnError", False), bool)
+                        or "frame" in entry and (not isinstance(entry["frame"], str) or not entry["frame"].strip()
+                                                 or not name.strip() or name.startswith("@"))):
+                    error = "invalid_step"
+                if entry.get("frame"):
+                    from agent_browser.do_actions import _FRAME_ACTION_BODY
+
+                    if op not in _FRAME_ACTION_BODY or not isinstance(entry.get("ref"), str):
+                        error = "invalid_frame_step"
+                elif not _ref(initial, name):
+                    error = "ref_not_found"
+                if error:
+                    return emit(make(False, "do", error.replace("_", " "),
+                                     failure=_failure(target_id, error, port, step=j, stage="validation"),
+                                     data={"steps": len(steps), "results": []}))
+
+        ref, action = str(step["ref"]), step.get("action", "click")
+        frame = step.get("frame")
+        ref_obj = {"cssSelector": ref} if frame else _ref(initial, ref)
+        assert ref_obj
+        r = _dispatch_action(port, target_id, ref_obj, action, step.get("value"), frame=frame)
         ok = bool(r.get("ok"))
         results.append({"step": i, "ref": ref, "action": action, "ok": ok, "result": r})
         append_event("do", {"ref": ref, "action": action, "ok": ok, "batch": True})
         if not ok:
             all_ok = False
-            if not step.get("continueOnError"):
+            error = r.get("error") or "action_failed"
+            failure = _failure(target_id, error, port, step=i)
+            if not step.get("continueOnError") or error == "stale_ref" or r.get("dispatchAttempted"):
                 break
 
     return emit(
@@ -374,7 +358,7 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             all_ok,
             "do",
             f"batch {sum(1 for r in results if r['ok'])}/{len(steps)} ok",
-            data={"steps": len(steps), "results": results},
+            data={"steps": len(steps), "results": results}, failure=failure,
         ),
     )
 
@@ -392,40 +376,23 @@ def _parse_do_parts(do_str: str) -> tuple[str, str, Any]:
     return ref, action, parts[2] if len(parts) == 3 else None
 
 
-def _execute_do_dispatch(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Execute a `go --do` action through the same dispatcher as `ab do`.
-
-    This keeps trusted CDP keypresses, frame/rich-action routing and ref lookup
-    behavior aligned across both public entrypoints.
-    """
-    ref_str, action, val = _parse_do_parts(do_str)
-    if not action:
-        return {"ok": False, "error": "invalid or empty action"}
-    if not ref_str:
-        return {"ok": False, "error": "no ref in action string"}
-    try:
-        idx = int(ref_str.lstrip("@e")) - 1
-    except ValueError:
-        return {"ok": False, "error": f"invalid ref: {ref_str}"}
-    if idx < 0 or idx >= len(refs):
-        return {"ok": False, "error": f"ref {ref_str} out of range (max @e{len(refs)})"}
-    ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
-    return _dispatch_action(port, target_id, ref_obj, action, val, refs)
+def _execute_do_dispatch(port: int, target_id: str, do_str: str, state: dict) -> dict[str, Any]:
+    ref, action, value = _parse_do_parts(do_str)
+    invalid = _invalid_action(action, value)
+    if invalid:
+        return {"ok": False, "error": invalid}
+    binding = _ref(state, ref)
+    if not binding:
+        return {"ok": False, "error": "ref_not_found"}
+    return _dispatch_action(port, target_id, binding, action, value)
 
 
 def _execute_do(port: int, target_id: str, ref_obj: dict, action: str, val: Any) -> dict[str, Any]:
-    # Keep user values opaque. They may contain spaces, action names or "@eN".
-    ref = str(ref_obj.get("ref", ""))
-    if not ref.startswith("@e") or not ref[2:].isdecimal() or int(ref[2:]) < 1:
-        return {"ok": False, "error": "invalid ref"}
-    idx = int(ref[2:]) - 1
-    css_selector = str(ref_obj.get("cssSelector") or "")
     if action == "click":
-        # Do not bypass hit testing or repeat an action after a lost reply.
-        return _real_click(port, target_id, css_selector, idx)
+        return _real_click(port, target_id, ref_obj)
 
-    payload = json.dumps({"idx": idx, "action": action, "value": val, "css": css_selector})
-    script = _DO_SCRIPT.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload)
+    payload = json.dumps({**ref_obj, "action": action, "value": val})
+    script = _DO_SCRIPT.replace("__PAYLOAD__", payload)
     result = cdp.eval_tab(port, target_id, script, timeout=10)
     value_out = (
         result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
@@ -435,14 +402,13 @@ def _execute_do(port: int, target_id: str, ref_obj: dict, action: str, val: Any)
     return {"ok": False, "error": "eval failed"}
 
 
-def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[str, Any]:
+def _real_click(port: int, target_id: str, binding: dict) -> dict[str, Any]:
     """Dispatch a real CDP mouse click at the element center.
 
     This preserves browser user-gesture semantics, which plain `element.click()`
     does not. OAuth popup flows and other gesture-gated actions depend on this.
-    Use ordinal lookup only for snapshots without a CSS selector.
     """
-    payload = json.dumps({"idx": idx, "css": css_selector})
+    payload = json.dumps(binding)
     rect_script = """
 (async (payload) => {
   // Let Chrome commit the focus/viewport update before hit testing. Background
@@ -451,12 +417,9 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
     const timer = setTimeout(resolve, 120);
     requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
   });
-  const {idx, css} = payload;
+  const e = window.__ab_simphtml?.resolve?.(payload);
+  if (!e) return {ok:false, error:'stale_ref'};
   const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
-  let e = null;
-  if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
-  if (!css) e = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible)[idx];
-  if (!e) return {ok:false, error:'element_gone'};
   if (!visible(e)) return {ok:false, error:'element_hidden'};
   e.scrollIntoView({block:'center',behavior:'instant'});
   if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]'))
@@ -484,7 +447,7 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
             {"type": "mouseReleased", **press},
         ]
 
-    script = rect_script.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload)
+    script = rect_script.replace("__PAYLOAD__", payload)
     rect = cdp.dispatch_input(port, target_id, script, "Input.dispatchMouseEvent", events)
     if not rect.get("ok"):
         return rect
@@ -499,23 +462,37 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
     }
 
 
-# Interactive selector kept in sync with simphtml_inject.js collectRefs so the
-# idx fallback reproduces the same ref ordering `look` emitted.
-_INTERACTIVE_SEL = "a[href],button,input,textarea,select,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[onclick],[tabindex]"
-
 _DO_SCRIPT = """
-(async (payload) => {
-  const {idx, action, value, css} = payload;
+((payload) => {
+  const {action, value} = payload;
+  const e = window.__ab_simphtml?.resolve?.(payload);
+  if (!e) return {ok:false, error:'stale_ref'};
   const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
-  let e = null;
-  if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
-  if (!css) e = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible)[idx];
-  if (!e) return {ok:false, error:'element_gone'};
   if (!visible(e)) return {ok:false, error:'element_hidden'};
   e.scrollIntoView({block:'center',behavior:'instant'});
-  if (action === 'fill' || action === 'type') { e.focus(); e.value = value || ''; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true, action, tag:e.tagName.toLowerCase()}; }
-  if (action === 'press') { e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',{key:value||'Enter',bubbles:true})); e.dispatchEvent(new KeyboardEvent('keyup',{key:value||'Enter',bubbles:true})); return {ok:true, action, key:value||'Enter'}; }
-  if (action === 'get') return {ok:true, action, text:(e.innerText||e.value||'').trim().slice(0,500), href:e.href||null, tag:e.tagName.toLowerCase()};
+  if (action === 'fill' || action === 'type') {
+    if (e.matches(':disabled') || e.readOnly || e.closest('[aria-disabled="true"],[inert]')) return {ok:false,error:'element_disabled'};
+    if (!e.matches('input,textarea') && !e.isContentEditable) return {ok:false,error:'not_editable'};
+    if (e.matches('input[type=file],input[type=checkbox],input[type=radio],input[type=button],input[type=submit]'))
+      return {ok:false,error:'not_editable'};
+    e.focus();
+    if (e !== window.__ab_simphtml?.resolve?.(payload)) return {ok:false,error:'stale_ref'};
+    const text = String(value ?? '');
+    if (e.isContentEditable) e.textContent = text;
+    else {
+      // Invoke the platform setter even on controlled framework inputs.
+      const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, text);
+      if (e.value !== text) return {ok:false,error:'value_rejected'};
+    }
+    e.dispatchEvent(new Event('input',{bubbles:true}));
+    e.dispatchEvent(new Event('change',{bubbles:true}));
+    return {ok:true, action, tag:e.tagName.toLowerCase()};
+  }
+  if (action === 'get') {
+    if (e.matches('input[type=password],input[type=hidden]')) return {ok:false,error:'sensitive_value'};
+    return {ok:true,action,text:(e.innerText||e.value||'').trim().slice(0,500),href:e.href||null,tag:e.tagName.toLowerCase()};
+  }
   if (action === 'scroll') { e.scrollIntoView({block:'center',behavior:'smooth'}); return {ok:true, action, tag:e.tagName.toLowerCase()}; }
   return {ok:false, error:'unsupported action: '+action};
 })(__PAYLOAD__)
@@ -546,7 +523,7 @@ def _cmd_do_label(args: argparse.Namespace, label: str, ref: str, action: str, v
     except Exception:
         data = {"raw": result.get("result")}
 
-    ok = data.get("ok", False) if isinstance(data, dict) else True
+    ok = bool(data.get("ok")) if isinstance(data, dict) else False
     return emit(make(ok, "do", "done" if ok else "failed", data=data))
 
 

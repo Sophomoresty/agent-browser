@@ -7,29 +7,29 @@ from .envelope import fail
 
 # Preserve the two historical error classes. Never suggest an action on a guessed ref.
 _LEGACY = {
-    "bridge-up --help": "start restart _serve",
+    "schema bridge-up": "start restart _serve",
     "bridge-health": "status wait-tabs list-extensions",
     "doctor": "logs",
     "tabs": "switch-tab bindings",
-    "go --help": "open-url open bind discourse-extract",
-    "close-tab --help": "stop unbind",
-    "look --help": "observe trace snapshot",
-    "do --help": "act click hover check uncheck fill type select get press scroll",
-    "fetch --help": "page-fetch",
-    "wait --help": "wait-page wait-old",
-    "eval --help": "execute-js js console errors back forward refresh",
-    "browser-cdp-command --help": "cdp-command cdp-batch",
-    "screenshot --help": "capture-page-screenshot screenshot-old",
+    "schema go": "open-url open bind discourse-extract",
+    "schema close-tab": "stop unbind",
+    "schema look": "observe trace snapshot",
+    "schema do": "act click hover check uncheck fill type select get press scroll",
+    "schema fetch": "page-fetch",
+    "schema wait": "wait-page wait-old",
+    "schema eval": "execute-js js console errors back forward refresh",
+    "schema browser-cdp-command": "cdp-command cdp-batch",
+    "schema screenshot": "capture-page-screenshot screenshot-old",
     "schema": "guide print-to-pdf adapter site-knowledge cookies get-cookies",
 }
 _REMOVED = {
     "doctor": "audit usage-audit extension-path ext-path engine",
     "bridge-health": "bridge-state chrome-state",
-    "go --help": "open-and-scan",
-    "look --help": "scan-page scan inspect react diff",
+    "schema go": "open-and-scan",
+    "schema look": "scan-page scan inspect react diff",
     "tabs": "tabs-cleanup browser-hygiene",
-    "task download --help": "download",
-    "do --help": "upload batch",
+    "schema task download": "download",
+    "schema do": "upload batch",
     "schema": "network correlate storage-find cookie-sync sync-user-session cookie-setup vault daemon perf vitals hook capture",
 }
 

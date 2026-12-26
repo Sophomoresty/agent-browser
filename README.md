@@ -8,6 +8,7 @@
 br bridge-up
 br bridge-health
 br schema
+br schema do
 ```
 
 ## Darwin 契约
@@ -37,18 +38,24 @@ br schema
 - 结束用 `session close-context ID`. 最后一个页面关闭或空闲 1800 秒后自动释放. 创建时可用 `--context-ttl` 指定 1 到 86400 秒. 正在执行的任务受租约保护. 按需启动的本机进程负责保活和回收, 全部释放后退出. 连接中断由 Chrome 的 `disposeOnDetach` 兜底.
 - 下载绑定 `task download URL --tab ID --output FILE`, 检查文件长度和摘要. 显式选择的页面决定登录态.
 
- go 和 look 的默认引用省略值为 null 的可选属性, 保留 false, 0 和空字符串. 执行动作前先核对最新引用. 不跨实例或会话猜测页面.
+## 聚焦观察与动作
 
-普通页面点击前检查可见性, 禁用状态和中心点遮挡. 目标失效时重新 look, 不按相邻元素位置补点.
+- `br look --tab "$T" -s '#form' --limit 20` 仅读唯一匹配区域, 含根节点. 未命中, 多个匹配或 CSS 无效时失败. 缺省最多 80 个交互引用. `truncated` 表示结果有截断.
+- 重复同一观察加 `--diff`. `mode=diff` 时 `refs` 是新增或变化的行, `removed` 是离开当前视图的编号. 首次, 切换目标, 文档, URL, 选区或上限时 `mode=full` 并返回 `reset`. 本地保留当前完整视图.
+- `--text` 读取可见文本, 默认 4000 字符. `--simplified` 读取精简 HTML, 默认 12000 字符. 可配 `-s` 和 `--limit`, 均保留既有交互引用. `--a11y` 的 `@aN` 只用于结构诊断, 动作前重新 `look`.
+- `@eN` 绑定当前页面的元素, 可跳号. 控件被替换或关键语义变化时 `stale_ref` 中止. 用同一会话的 `br look --tab "$T"` 复核. 截图的 `annotatedRefs` 只列实际绘制的编号.
+- `do --no-monitor` 跳过 DOM 监测. `do --batch` 先验证整批参数, 逐步复核租约和引用. 检查 `data.results` 和零基 `failure.step`. 已执行步骤不回滚. 等待原节点用 `--wait @eN`, 等待新内容用 `--wait CSS`.
+- `go` 默认复用主标签. 旧隐藏参数 `--reuse` 已移除. `go` 和 `look` 省略空缺属性, 保留 false, 0 和空字符串. 旧客户端升级后先重读页面.
 
 等待失败时读取 failure.stage 与 data.do 或 data.result. 已执行或回执不明时先只读核对, 不自动重放写操作. close-tab 要求浏览器确认页面消失并成功释放租约. 部分清理失败时保留未完成项.
 
-schema 从解析器列出公开命令, self-test 做离线自检, bridge-health 才检查运行态. 帮助和命令发现不创建会话.
+`br schema` 列公开命令, `br schema <command> [subcommand]` 输出该命令的参数与互斥组. `self-test` 离线自检, `bridge-health` 检查运行态. 帮助和命令发现不创建会话.
 
 ## 成功标准
 
+- `make build` 先生成源码包, 再从源码包构建 wheel, 避免混入旧的 `build/lib` 文件.
 - `bridge-health.ok=true`. 核对转发端与目标浏览器的标识一致.
-- 离线用 `.venv/bin/python -m pytest -q`. 在独立测试状态和可用的 managed Chrome 上运行 `AB_E2E=1 .venv/bin/python -m pytest -q tests/test_e2e.py` 验证真实生命周期, 同源隔离和文件内容.
+- 用 `uv sync --locked --extra dev --extra screenshot` 准备开发环境. 离线用 `.venv/bin/python -m pytest -q`. 在独立测试状态和可用的 managed Chrome 上运行 `AB_E2E=1 .venv/bin/python -m pytest -q tests/test_e2e.py` 验证真实生命周期, 同源隔离和文件内容.
 - Darwin 进程二进制是 `Agent Chrome.app`, 不是 `/Applications/Google Chrome.app`.
 - `--label us` 的 go/look 打到实例 port (>=19231), 默认 go 打 managed 19222/19221.
 - 实例未运行时 `go --label us` 为 `instance_not_running` 或 `unknown_label`, 主 Chrome 无新导航.

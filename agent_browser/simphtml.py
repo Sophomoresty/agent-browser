@@ -202,22 +202,16 @@ def simphtml_snapshot(
     max_html_chars: int = 35000,
     text_only: bool = False,
     refs_only: bool = False,
+    selector: str = "",
     timeout: float = SIMPHTML_TIMEOUT,
 ) -> dict[str, Any]:
     """Capture a simphtml snapshot: simplified DOM + interactive refs.
 
     Returns {ok, snapshot: {url, title, refs, html, text, counts}} where refs
-    carry cssSelector for precise `do` targeting. On failure returns
+    carry stable per-document IDs. On failure returns
     {ok: False, error, ...} — never a fake-success empty snapshot."""
-    opts = {"limit": limit, "text_only": text_only, "refs_only": refs_only}
+    opts = {"limit": limit, "text_only": text_only, "refs_only": refs_only, "selector": selector}
     res = _eval_simphtml(port, target_id, opts, timeout=timeout)
-    if not res.get("ok"):
-        # First injection failure can be CSP blocking the inline script — disable
-        # CSP best-effort and retry once before reporting an honest failure.
-        from agent_browser.auto_recover import _bypass_csp
-
-        _bypass_csp(port, target_id)
-        res = _eval_simphtml(port, target_id, opts, timeout=timeout)
     if not res.get("ok"):
         return res
     snap = res["snapshot"]
@@ -247,6 +241,9 @@ def simphtml_snapshot(
     # genuinely empty page instead of treating empty refs/html as clean success.
     if refs_only:
         out["counts"] = {"refs": len(refs)}
+        for key in ("documentId", "snapshotId", "truncated"):
+            if key in snap:
+                out[key] = snap[key]
         if snap.get("refsError"):
             return {"ok": False, "error": "refs_collection_failed"}
     if snap.get("refsError"):

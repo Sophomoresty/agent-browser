@@ -15,7 +15,7 @@ from agent_browser.config import (
     TOOL_NAME,
     VERSION,
 )
-from agent_browser.envelope import emit, make
+from agent_browser.envelope import emit, fail, make
 from agent_browser.state import state_database_info
 
 
@@ -25,10 +25,58 @@ def cmd_schema_list() -> list[str]:
     return command_surface()[0]
 
 
+def _describe(topic: list[str]) -> int:
+    """Derive JSON command details from the parser, with no page or session access."""
+    from agent_browser.parser import build_parser, subcommands
+
+    parser = build_parser()
+    for word in topic:
+        child = subcommands(parser).get(word)
+        if child is None:
+            return fail("schema", "unknown command path", error_class="unknown_command",
+                        recovery=f"{TOOL_NAME} schema", exit_code=2)
+        parser = child
+
+    data: dict = {"command": " ".join(topic)}
+    children = subcommands(parser)
+    if children:
+        data["commands"] = list(children)
+    params = []
+    for action in parser._actions:
+        if action.help == argparse.SUPPRESS or isinstance(action, (argparse._SubParsersAction, argparse._HelpAction)):
+            continue
+        item: dict = {"name": action.option_strings[0] if action.option_strings else action.dest}
+        if len(action.option_strings) > 1:
+            item["aliases"] = action.option_strings[1:]
+        if action.required:
+            item["required"] = True
+        if action.nargs == 0:
+            item["flag"] = True
+        if action.choices:
+            item["choices"] = list(action.choices)
+        if action.help:
+            item["help"] = action.help
+        params.append(item)
+    if params:
+        data["parameters"] = params
+    if parser._mutually_exclusive_groups:
+        data["exclusive"] = [
+            {"options": [a.option_strings[0] for a in group._group_actions], "required": bool(group.required)}
+            for group in parser._mutually_exclusive_groups
+        ]
+    if topic == ["do"]:
+        from agent_browser.facade_do import KNOWN_ACTIONS
+
+        data["actions"] = list(KNOWN_ACTIONS)
+    return emit(make(True, "schema", parser.prog, data=data))
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
     from agent_browser.context_store import DEFAULT_TTL
     from agent_browser.parser import command_surface
 
+    if getattr(args, "topic", None):
+        return _describe(args.topic)
     commands, aliases = command_surface()
     data = {
         "cli": TOOL_NAME,
@@ -40,7 +88,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "mcpRuntimeUsed": False,
         "legacyRuntime": "removed",
         "removedCommands": ["page-fetch", "snapshot", "execute-js", "start", "_serve"],
-        "retiredPolicy": "old aliases return legacy_command_removed with recovery; native commands stay authoritative",
+        "details": "br schema <command> [subcommand]",
         "maxOwnedTabs": MAX_OWNED_TABS,
         "targetLifecycle": {
             "leaseApi": ["target current", "target adopt"],
@@ -59,7 +107,9 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "background": "use go URL --new-tab for known links; only a dedicated --headless instance prevents site popups",
             "crossSessionFallback": False,
             "legacyTabs": "adopt borrows a shared tab; session destroy releases it without closing",
-            "observation": "go --limit N keeps refs compact, look --tab ID returns geometry",
+            "observation": "go --limit N, look --tab ID [-s CSS] [--diff] [--limit N]. Repeat scope and limit for deltas",
+            "content": "look --text [-s CSS] [--limit chars] reads visible text without replacing refs",
+            "actions": "do uses @e IDs from the latest snapshot. Refresh on stale_ref. AX @a rows are read-only",
             "status": "tabs / target current / session current do not renew context idle time",
         },
     }

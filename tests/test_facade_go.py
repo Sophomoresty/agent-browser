@@ -115,7 +115,7 @@ def test_execute_do_dispatch_uses_rich_dispatcher(monkeypatch):
 
     monkeypatch.setattr(facade_do, "_dispatch_action", lambda *a, **k: (called.setdefault("ok", True), {"ok": True})[1])
     refs = [{"ref": "@e1", "cssSelector": "#x"}]
-    r = facade_go._execute_do_dispatch(1, "T1", "press @e1 Enter", refs)
+    r = facade_go._execute_do_dispatch(1, "T1", "press @e1 Enter", {"refs": refs, "snapshotId": "doc/1"})
     assert r["ok"] is True and called.get("ok") is True
 
 def test_cmd_go_envelope_fails_on_navigation_error(monkeypatch):
@@ -141,4 +141,3 @@ def test_cmd_go_includes_target_id_in_envelope(monkeypatch):
     args = argparse.Namespace(url="https://x/", do=None, wait_for=None, reuse=False, port=1)
     payload = facade_go.cmd_go(args)
     assert payload["ok"] is True and payload["data"]["targetId"] == "T1"
-

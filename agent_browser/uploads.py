@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 from . import cdp
 from .bridge import _wsl_to_windows_path, windows_to_wsl_path
 from .config import IS_DARWIN, WINDOWS_HOME
+from .context_store import ContextError
 
 
 def _sha256(path: Path) -> str:
@@ -100,126 +100,49 @@ def prepare_upload_files(raw_files: list[str]) -> dict[str, Any]:
     return {"ok": True, "files": prepared, "windowsPaths": [item["windowsPath"] for item in prepared]}
 
 
-def _tab_ws_url(port: int, target_id: str) -> str | None:
-    tab = next((t for t in cdp.tabs(port) if t.get("id") == target_id), None)
-    return str(tab.get("webSocketDebuggerUrl")) if tab and tab.get("webSocketDebuggerUrl") else None
-
-
-def _set_files_in_single_cdp_session(ws_url: str, *, selector: str, files: list[str], timeout: float) -> dict[str, Any]:
-    script = r"""
-const WebSocket = require('ws');
-const wsUrl = process.argv[1];
-const selector = JSON.parse(process.argv[2]);
-const files = JSON.parse(process.argv[3]);
-const timeoutMs = Number(process.argv[4] || 15000);
-let id = 0;
-const pending = new Map();
-function call(method, params = {}) {
-  const callId = ++id;
-  ws.send(JSON.stringify({id: callId, method, params}));
-  return new Promise((resolve, reject) => {
-    pending.set(callId, {resolve, reject});
-    setTimeout(() => {
-      if (pending.has(callId)) { pending.delete(callId); reject(new Error(method + ' timeout')); }
-    }, timeoutMs);
-  });
-}
-function out(payload, code = 0) { console.log(JSON.stringify(payload)); process.exit(code); }
-const ws = new WebSocket(wsUrl);
-ws.on('message', data => {
-  let msg;
-  try { msg = JSON.parse(String(data)); } catch { return; }
-  if (!msg.id || !pending.has(msg.id)) return;
-  const {resolve, reject} = pending.get(msg.id);
-  pending.delete(msg.id);
-  if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-  else resolve(msg.result || {});
-});
-ws.on('error', error => out({ok:false, error:'websocket_error', detail:String(error)}, 1));
-ws.on('open', async () => {
-  try {
-    const probe = await call('Runtime.evaluate', {
-      expression: `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return {ok:false,error:'file_input_not_found'}; window.__agent_browser_upload_target=e; return {ok:true,selector:${JSON.stringify(selector)},disabled:Boolean(e.disabled),multiple:Boolean(e.multiple),tag:e.tagName.toLowerCase(),type:e.type||''}; })()`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    const probeValue = probe.result && probe.result.value;
-    if (!probeValue || !probeValue.ok) out({ok:false, error:'file_input_not_found', selector, probe: probeValue || probe}, 0);
-    const ref = await call('Runtime.evaluate', {expression:'window.__agent_browser_upload_target', objectGroup:'agent-browser-upload', returnByValue:false});
-    const objectId = ref.result && ref.result.objectId;
-    if (!objectId) out({ok:false, error:'file_input_object_unavailable', selector, ref}, 0);
-    let setResult;
-    let attachMode = 'objectId';
-    let backendNodeId = null;
-    try {
-      setResult = await call('DOM.setFileInputFiles', {objectId, files});
-    } catch (firstError) {
-      const desc = await call('DOM.describeNode', {objectId});
-      backendNodeId = desc.node && desc.node.backendNodeId;
-      if (!backendNodeId) throw firstError;
-      attachMode = 'backendNodeId';
-      setResult = await call('DOM.setFileInputFiles', {backendNodeId, files});
-    }
-    const verify = await call('Runtime.evaluate', {
-      expression: `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return {ok:false,error:'file_input_not_found'}; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); const files = Array.from(e.files || []).map(f => ({name:f.name,size:f.size,type:f.type,lastModified:f.lastModified})); return {ok:true,selector:${JSON.stringify(selector)},fileCount:files.length,files,multiple:Boolean(e.multiple),disabled:Boolean(e.disabled),value:e.value}; })()`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    out({ok:true, selector, objectId, backendNodeId, attachMode, probe: probeValue, setResult, verify: verify.result && verify.result.value});
-  } catch (error) {
-    out({ok:false, error:'cdp_upload_failed', detail:String(error)}, 0);
-  }
-});
-setTimeout(() => out({ok:false, error:'upload_timeout'}, 1), timeoutMs + 5000);
-"""
-    from .node_runtime import node_env
-
-    proc = subprocess.run(
-        ["node", "-e", script, ws_url, json.dumps(selector), json.dumps(files), str(int(timeout * 1000))],
-        capture_output=True,
-        text=True,
-        timeout=timeout + 8,
-        env=node_env(),
-    )
-    raw = (proc.stdout or "").strip()
+def _set_files(port: int, target_id: str, binding: dict, files: list[str], timeout: float) -> dict[str, Any]:
+    """Resolve, attach once and verify the same object on a single CDP connection."""
+    attempted = False
     try:
-        data = json.loads(raw.splitlines()[-1]) if raw else {}
-    except Exception as exc:
-        return {
-            "ok": False,
-            "error": "upload_node_non_json",
-            "detail": str(exc),
-            "stdout": raw[:1000],
-            "stderr": proc.stderr[:1000],
-        }
-    if proc.returncode != 0 and data.get("ok") is not False:
-        data = {
-            "ok": False,
-            "error": "upload_node_failed",
-            "returncode": proc.returncode,
-            "stdout": raw[:1000],
-            "stderr": proc.stderr[:1000],
-        }
-    return data
+        with cdp.page_connection(port, target_id) as client:
+            expr = f"window.__ab_simphtml?.resolve?.({json.dumps(binding)})"
+            result = client.call("Runtime.evaluate", expression=expr, returnByValue=False, _timeout=timeout)
+            object_id = result.get("result", {}).get("objectId")
+            if not object_id or result.get("exceptionDetails"):
+                return {"ok": False, "error": "stale_ref"}
+            probe = client.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=True,
+                                functionDeclaration="""function() {
+                                  return this.isConnected && this.matches('input[type=file]:enabled')
+                                    && !this.closest('[inert]') && (this.multiple || arguments[0] === 1);
+                                }""", arguments=[{"value": len(files)}], _timeout=timeout)
+            if not probe.get("result", {}).get("value"):
+                return {"ok": False, "error": "file_input_unavailable"}
+            attempted = True
+            client.call("DOM.setFileInputFiles", objectId=object_id, files=files, _timeout=timeout)
+            verified = client.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=True,
+                                   functionDeclaration="""function() {
+                                     const files = Array.from(this.files || [], f => ({name:f.name,size:f.size,type:f.type}));
+                                     return {fileCount:files.length,files};
+                                   }""", _timeout=timeout)
+            return {"ok": True, "verify": verified.get("result", {}).get("value") or {}}
+    except ContextError as exc:
+        return {"ok": False, "error": "upload_unconfirmed" if attempted else exc.code, "dispatchAttempted": attempted}
 
 
 def set_file_input_files(
-    port: int, target_id: str, raw_files: list[str], *, selector: str = "input[type=file]", timeout: float = 15.0
+    port: int, target_id: str, raw_files: list[str], *, binding: dict, timeout: float = 15.0
 ) -> dict[str, Any]:
     prepared = prepare_upload_files(raw_files)
     if not prepared.get("ok"):
         return prepared
-    ws_url = _tab_ws_url(port, target_id)
-    if not ws_url:
-        return {"ok": False, "error": "tab_websocket_unavailable", "targetId": target_id, "prepared": prepared}
-    upload = _set_files_in_single_cdp_session(
-        ws_url, selector=selector, files=prepared["windowsPaths"], timeout=timeout
-    )
-    verify = upload.get("verify") if isinstance(upload.get("verify"), dict) else {}
+    upload = _set_files(port, target_id, binding, prepared["windowsPaths"], timeout)
+    verify = upload.get("verify")
+    if not isinstance(verify, dict):
+        verify = {}
     expected_meta = [{"name": item.get("name"), "size": item.get("size")} for item in prepared.get("files", [])]
     actual_meta = [
         {"name": item.get("name"), "size": item.get("size")}
-        for item in (verify.get("files") if isinstance(verify.get("files"), list) else [])
+        for item in (verify["files"] if isinstance(verify.get("files"), list) else [])
     ]
     metadata_match = actual_meta == expected_meta
     ok = (
@@ -227,13 +150,8 @@ def set_file_input_files(
     )
     return {
         "ok": ok,
-        "selector": selector,
         "targetId": target_id,
-        "objectIdPresent": bool(upload.get("objectId")),
-        "backendNodeId": upload.get("backendNodeId"),
-        "attachMode": upload.get("attachMode"),
-        "prepared": prepared,
-        "setResult": {"ok": bool(upload.get("ok")), "raw": upload.get("setResult")},
+        "dispatchAttempted": bool(upload.get("ok") or upload.get("dispatchAttempted")),
         "verify": {**verify, "expectedFiles": expected_meta, "metadataMatch": metadata_match},
         "error": None if ok else upload.get("error") or "upload_verify_failed",
         "details": None if ok else upload,

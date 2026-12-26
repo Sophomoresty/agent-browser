@@ -1,5 +1,6 @@
 PYTHON ?= python3
 UV ?= uv
+DIST_DIR ?= dist
 
 .PHONY: ci install-local check self-test audit health lint type test test-unit format build clean
 
@@ -37,12 +38,13 @@ health:
 	br bridge-health
 
 install-local:
-	$(UV) tool install --editable . --reinstall-package agent-browser-cli
+	$(UV) tool install --editable '.[screenshot]' --reinstall-package agent-browser-cli
 	@command -v br
 	@command -v agent-browser-cli
 
+# Build the wheel from a fresh sdist so stale build/lib modules cannot leak in.
 build:
-	python -m build
+	$(UV) build --out-dir "$(DIST_DIR)"
 
 clean:
 	rm -rf dist/ build/ *.egg-info

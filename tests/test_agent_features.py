@@ -21,7 +21,7 @@ def _do_args(batch=None, ref=None, action="click", value=None):
 @pytest.fixture
 def _stub_do(monkeypatch):
     monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade_do, "read_refs", lambda **k: {"targetId": "T1", "refs": [{"i": 0}, {"i": 1}]})
+    monkeypatch.setattr(facade_do, "read_refs", lambda **k: {"targetId": "T1", "snapshotId": "doc/1", "refs": [{"ref": "@e1"}, {"ref": "@e2"}]})
     monkeypatch.setattr(facade_do, "append_event", lambda *a, **k: None)
 
 

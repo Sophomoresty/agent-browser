@@ -4,7 +4,7 @@ import sys
 
 from .config import TOOL_NAME
 from .envelope import fail
-from .parser import build_parser, subcommands
+from .parser import ACTIVE_COMMANDS, LABEL_COMMANDS, MANAGED_COMMANDS, TAB_COMMANDS, build_parser, subcommands
 from .retired import retired_command
 
 
@@ -50,13 +50,36 @@ def main(argv: list[str] | None = None) -> int:
             exit_code=2,
         )
     args = parser.parse_args(argv)
+    for key in ("label", "tab"):
+        inner = vars(args).pop("inner_" + key, None)
+        if inner is not None:
+            if getattr(args, key, None) not in (None, inner):
+                return fail("args", f"conflicting --{key} selectors", error_class="invalid_args", exit_code=2)
+            setattr(args, key, inner)
+    if command == "do" and args.frame and args.wait:
+        return fail("args", "frame actions require a separate wait", error_class="invalid_args", exit_code=2)
+    if command == "do" and args.batch is not None and any(
+            arg is not None for arg in (args.ref, args.positional_value, args.value, args.wait, args.frame)):
+        return fail("args", "do --batch takes step arguments inside the JSON array", error_class="invalid_args", exit_code=2)
     if command == "session" and args.session_command == "destroy":
         args.scoped_destroy = bool(args.label or args.port is not None)
+    if command == "look" and args.limit is None:
+        args.limit = 4000 if args.text else 12000 if args.simplified else 80
     if command in {"go", "look"} and args.limit < 1:
         return fail("args", "--limit must be positive", error_class="invalid_args", exit_code=2)
+    if command == "look":
+        from agent_browser.facade_common import LIVE_LABELS
+
+        scoped = args.selector is not None or args.diff
+        if (args.selector is not None and not args.selector.strip()
+                or scoped and args.a11y or args.diff and (args.text or args.simplified)
+                or args.depth < 0 or (args.depth or args.all) and not args.a11y
+                or args.label in LIVE_LABELS and (scoped or args.a11y or args.simplified or args.text)):
+            return fail("args", "incompatible look options", error_class="invalid_args",
+                        recovery=f"{TOOL_NAME} schema look", exit_code=2)
     context = getattr(args, "context", None)
     ttl = getattr(args, "context_ttl", None)
-    if (context is not None and (args.tab or args.active or args.reuse or (context == "new" and args.new_tab))
+    if (context is not None and (args.tab or args.active or (context == "new" and args.new_tab))
             or ttl is not None and (context != "new" or not 1 <= ttl <= 86400)):
         return fail("args", "conflicting --context selector or invalid idle seconds (1-86400 with new)",
                     error_class="invalid_args", exit_code=2)
@@ -67,15 +90,15 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "active", False):
         from agent_browser.facade_common import LIVE_LABELS
 
-        if command not in {"go", "do", "look", "eval", "fetch"} or getattr(args, "label", None) not in LIVE_LABELS:
+        if command not in ACTIVE_COMMANDS or getattr(args, "label", None) not in LIVE_LABELS:
             return fail("args", "--active requires a supported live page command", error_class="invalid_args", exit_code=2)
     if getattr(args, "tab", None) and (
-        command not in {"go", "do", "look", "eval", "fetch", "wait", "screenshot", "browser-cdp-command", "task"}
+        command not in TAB_COMMANDS
         or getattr(args, "new_tab", False) or getattr(args, "active", False)
         or getattr(args, "target_id", None) not in (None, args.tab)
     ):
         return fail("args", "conflicting or unsupported --tab selector", error_class="invalid_args", exit_code=2)
-    if getattr(args, "label", None) and command in {"open-new-tab", "new-tab", "close-tab", "target", "task", "session"}:
+    if getattr(args, "label", None) and command in MANAGED_COMMANDS:
         from agent_browser.facade_common import emit_route_failure, reject_live_label, resolve_command_port
 
         route = resolve_command_port(args)
@@ -85,10 +108,7 @@ def main(argv: list[str] | None = None) -> int:
             return reject_live_label(command, args)
         args.port = route["port"]
         args.resolved_route = route
-    elif getattr(args, "label", None) and command not in {
-        "go", "do", "look", "eval", "fetch", "wait", "tabs", "list-tabs", "screenshot",
-        "browser-cdp-command", "chrome-show", "chrome-hide",
-    }:
+    elif getattr(args, "label", None) and command not in LABEL_COMMANDS:
         return fail("args", "unsupported --label for command", error_class="invalid_args", exit_code=2)
     args.max_output = int(getattr(args, "max_output", 0) or 0)
     args.content_boundaries = bool(getattr(args, "content_boundaries", False))

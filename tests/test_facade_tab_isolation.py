@@ -4,12 +4,12 @@ import pytest
 
 from agent_browser import auto_recover
 
+
 @pytest.fixture(autouse=True)
 def _base(monkeypatch):
     monkeypatch.setenv("AB_SESSION_ID", "agent-a")
     monkeypatch.setattr(auto_recover, "ensure_bridge", lambda port: {"ok": True})
     monkeypatch.setattr(auto_recover, "_adopt_owned_popups", lambda port: [])
-    monkeypatch.setattr(auto_recover, "_bypass_csp", lambda *args: None)
     monkeypatch.setattr("agent_browser.target_lifecycle.gc_orphan_leases", lambda port, **kwargs: {})
     monkeypatch.setattr("agent_browser.commands.page.wait_ready", lambda *args, **kwargs: {"ok": True})
 

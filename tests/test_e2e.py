@@ -414,3 +414,101 @@ def test_headless_popup_and_teardown(ab, managed, local_site, tmp_path):
             ab("session", *label, "close-context", row["contextId"])
         ab("instance-down", "--name", name)
         assert not ab("instance-list")["data"]["instances"]
+
+
+_DYNAMIC = """<!doctype html><meta charset="utf-8"><title>Dynamic</title>
+<style>section{margin:38px}input,button{margin:3px}</style>
+<button id="outside">Other</button>
+<section id="panel"><input id="name"><button id="save" onclick="window.n++">Save</button></section>
+<article>中文🌿内容<span hidden>hidden-text</span></article>
+<script>window.n=0</script>"""
+
+
+def test_scoped_diff_survives_reorder_but_not_replacement(ab, managed):
+    t = managed(_DYNAMIC)
+    tab = ("--tab", t)
+    view = ("look", "-s", "#panel", "--diff", *tab)
+    data = ab(*view)["data"]
+    assert data["mode"] == "full" and data["reset"] == "selector"
+    assert [r["ref"] for r in data["refs"]] == ["@e2", "@e3"]
+    assert ab(*view)["data"]["refs"] == []
+    assert ab("do", "@e1", "click", *tab, code=1)["failure"]["error_class"] == "ref_not_found"
+    ab("eval", """document.querySelector('#panel').insertAdjacentHTML('afterbegin','<button id=new>New</button>')""", *tab)
+    ab("do", "@e3", "click", "--no-monitor", *tab)
+    assert ab("eval", "window.n", *tab)["data"]["value"] == 1
+    assert next(r for r in ab(*view)["data"]["refs"] if r.get("id") == "new")["ref"] == "@e4"
+    ab("eval", "document.getElementById('save').outerHTML=document.getElementById('save').outerHTML", *tab)
+    stale = ab("do", "@e3", "click", *tab, code=1)
+    assert stale["failure"]["error_class"] == "stale_ref"
+    assert ab("eval", "window.n", *tab)["data"]["value"] == 1
+    delta = ab(*view)["data"]
+    assert delta["removed"] == ["@e3"] and [r["ref"] for r in delta["refs"]] == ["@e5"]
+    ab("eval", "document.getElementById('save').textContent='Delete'", *tab)
+    assert ab("do", "@e5", "click", *tab, code=1)["failure"]["error_class"] == "stale_ref"
+    assert ab("eval", "window.n", *tab)["data"]["value"] == 1
+
+
+def test_scoped_text_html_and_errors(ab, managed):
+    t = managed(_DYNAMIC)
+    tab = ("--tab", t)
+    view = ("look", "--text", "-s", "article", *tab)
+    short = ab(*view, "--limit", "3")["data"]
+    assert short["text"] == "中文🌿" and short["truncated"]
+    assert ab(*view)["data"]["text"] == "中文🌿内容"
+    assert ab("look", "--text", "-s", "article span", *tab)["data"]["text"] == ""
+    simple = ab("look", "-s", "article", "--simplified", *tab)["data"]["simplified"]
+    assert "中文🌿内容" in simple and "Other" not in simple and "hidden-text" not in simple
+    ab("do", "@e2", "fill", "confirmed", "--no-monitor", *tab)
+    assert ab("do", "@e2", "get", "--no-monitor", *tab)["data"]["result"]["text"] == "confirmed"
+    for selector, error in [("[", "invalid_selector"), ("#absent", "selector_not_found"), ("button", "selector_ambiguous")]:
+        reply = ab("look", "-s", selector, *tab, code=1)
+        assert reply["failure"]["error_class"] == error and "refs" not in reply["data"]
+    assert ab("do", "@e3", "click", *tab, code=1)["failure"]["error_class"] == "ref_not_found"
+    result = ab("look", "-s", "#name", "--diff", *tab)["data"]
+    assert result["mode"] == "full" and [r["id"] for r in result["refs"]] == ["name"]
+    assert ab("look", "--limit", "1", *tab)["data"]["truncated"]
+
+
+def test_reload_and_ax_never_retarget_actions(ab, managed):
+    t = managed(_DYNAMIC)
+    tab = ("--tab", t)
+    ab("eval", "location.reload()", *tab)
+    ab("wait", "load", *tab)
+    assert ab("do", "@e3", "click", "--no-monitor", *tab, code=1)["failure"]["error_class"] == "stale_ref"
+    assert ab("look", "--diff", *tab)["data"]["reset"] == "documentId"
+    ax = ab("look", "--a11y", "--limit", "2", *tab)["data"]
+    assert ax["readOnly"] and len(ax["tree"]) == 2 and ax["refs"][0]["ref"].startswith("@a")
+    assert ab("do", "@a1", "click", *tab, code=1)["failure"]["error_class"] == "ref_not_found"
+    assert ab("eval", "window.n", *tab)["data"]["value"] == 0
+
+
+def test_scoped_annotation_uses_actual_ref_numbers(ab, managed, tmp_path):
+    from PIL import Image
+
+    t = managed(_DYNAMIC)
+    tab = ("--tab", t)
+    ab("look", "-s", "#panel", *tab)
+    annotated = tmp_path / "scope.png"
+    plain = tmp_path / "raw.png"
+    data = ab("screenshot", "--annotate", "-o", str(annotated), *tab)["data"]
+    assert data["annotated"] and data["annotatedRefs"] == ["@e2", "@e3"]
+    assert not ab("screenshot", "--no-annotate", "-o", str(plain), *tab)["data"]["annotated"]
+    with Image.open(annotated) as a, Image.open(plain) as b:
+        assert a.size == b.size
+        assert sum(pixel == (22, 77, 188) for pixel in a.convert("RGB").getdata()) > 100
+        assert all(pixel != (22, 77, 188) for pixel in b.convert("RGB").getdata())
+
+
+def test_replaced_form_fields_block_writes(ab, managed, tmp_path):
+    t = managed(_FORM_HTML)
+    tab = ("--tab", t)
+    ids = refs(ab, t)
+    f = tmp_path / "sample.txt"
+    f.write_text("local fixture")
+    ab("eval", "document.querySelector('form').innerHTML=document.querySelector('form').innerHTML", *tab)
+    for name, action, value in [("n", "fill", "wrong"), ("z", "select", "large"), ("f", "upload", str(f)),
+                                ("n", "press", "Enter"), ("g", "hover", "")]:
+        blocked = ab("do", ids[name], action, "--value", value, "--no-monitor", *tab, code=1)
+        assert blocked["failure"]["error_class"] == "stale_ref"
+    result = ab("eval", "[document.getElementById('n').value,document.getElementById('z').value,document.getElementById('f').files.length]", *tab)
+    assert result["data"]["value"] == ["", "small", 0]

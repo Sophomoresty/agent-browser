@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import state_db
@@ -33,6 +34,20 @@ def touch() -> None:
     """Record a command boundary without writing browser or user state."""
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     _marker().touch(mode=0o600, exist_ok=True)
+
+
+@contextmanager
+def command_guard():
+    """Allow concurrent page commands, but exclude shutdown until leases are published."""
+    if os.name != "posix":
+        yield
+        return
+    import fcntl
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with os.fdopen(os.open(_marker(), os.O_CREAT | os.O_RDWR, 0o600), "r+b") as activity:
+        fcntl.flock(activity, fcntl.LOCK_SH)
+        yield
 
 
 def _start(chrome_port: int, bridge_port: int) -> None:
@@ -107,6 +122,25 @@ def _reap_expired(port: int) -> None:
         return
 
 
+def _stop_if_idle(chrome_port: int, bridge_port: int, stamp: float) -> bool:
+    import fcntl
+
+    from .bridge_chrome import _terminate_stale_managed_chrome, stop_shim
+
+    # A command may have started or finished since the initial lease check.
+    # Recheck both ownership and activity while excluding new acquisitions.
+    with _marker().open("r+b") as activity:
+        try:
+            fcntl.flock(activity, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        if os.fstat(activity.fileno()).st_mtime > stamp or _has_leases(chrome_port, bridge_port):
+            return False
+        _terminate_stale_managed_chrome(chrome_port)
+        stop_shim(bridge_port)
+        return True
+
+
 def run(chrome_port: int, bridge_port: int) -> None:
     """Watch the dedicated managed port and terminate it after idle ownership."""
     marker = _marker()
@@ -145,8 +179,9 @@ def run(chrome_port: int, bridge_port: int) -> None:
         if remaining > 0:
             time.sleep(min(POLL, remaining))
             continue
-        from .bridge_chrome import _terminate_stale_managed_chrome, stop_shim
-
-        _terminate_stale_managed_chrome(chrome_port)
-        stop_shim(bridge_port)
-        return
+        try:
+            if _stop_if_idle(chrome_port, bridge_port, stamp):
+                return
+        except FileNotFoundError:
+            return
+        time.sleep(POLL)

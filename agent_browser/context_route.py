@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 
-from agent_browser import auto_recover, browser_context, context_keeper, context_store, state
+from agent_browser import auto_recover, bridge_reaper, browser_context, context_keeper, context_store, state
 from agent_browser.config import BRIDGE_PORT, CHROME_PORT, MAX_OWNED_TABS, SESSION_ID
 from agent_browser.context_store import ContextError
 from agent_browser.envelope import emit, fail, make
@@ -139,6 +139,9 @@ def _select(args: argparse.Namespace) -> sqlite3.Row | None:
 
 
 def dispatch(args: argparse.Namespace) -> int:
+    if args.command == "bridge-up":
+        with bridge_reaper.command_guard():
+            return int(args.func(args) or 0)
     if args.command not in PAGE_COMMANDS:
         return int(args.func(args) or 0)
     route = resolve_command_port(args)
@@ -152,7 +155,8 @@ def dispatch(args: argparse.Namespace) -> int:
     args.port = route["port"]
     row = None
     try:
-        with context_store.session_guard(SESSION_ID):
+        guard = bridge_reaper.command_guard() if args.port in {BRIDGE_PORT, CHROME_PORT} else nullcontext()
+        with context_store.session_guard(SESSION_ID), guard:
             row = _select(args)
             if row is None:
                 return int(args.func(args) or 0)

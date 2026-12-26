@@ -21,6 +21,7 @@ PROFILE_DISPLAY_NAME = APP_NAME
 LEGACY_APP = HOME / "Applications/AB Test Chrome.app"
 FRAMEWORK = Path("Contents/Frameworks/Google Chrome Framework.framework")
 ICON_ASSET = Path(__file__).with_name("assets") / "agent-browser.icns"
+ICON_FILE = "app.icns"
 REGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 
@@ -85,8 +86,12 @@ def _prepare(source: Path, app: Path, version: str) -> None:
         raise ValueError(f"missing Agent Chrome icon: {ICON_ASSET}")
     resources = app / "Contents/Resources"
     resources.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ICON_ASSET, resources / "app.icns")
-    info.update(CFBundleName=APP_NAME, CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID)
+    shutil.copy2(ICON_ASSET, resources / ICON_FILE)
+    # Chrome's named icon in Assets.car takes priority over the copied ICNS in the Dock.
+    info.pop("CFBundleIconName", None)
+    info.update(
+        CFBundleName=APP_NAME, CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID, CFBundleIconFile=ICON_FILE
+    )
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
     _run("/usr/bin/codesign", "--force", "--sign", "-", str(app))
     _verify(app)
@@ -110,10 +115,16 @@ def _install() -> dict[str, Any]:
         "version": version,
         "binary": str(DST_APP / "Contents/MacOS/Google Chrome"),
     }
+    icon = DST_APP / "Contents/Resources" / ICON_FILE
     if (
         dest.get("CFBundleShortVersionString") == version
         and test_chrome_binary()
         and dest.get("CFBundleDisplayName") == dest.get("CFBundleName") == APP_NAME
+        and "CFBundleIconName" not in dest
+        and dest.get("CFBundleIconFile") == ICON_FILE
+        and icon.is_file()
+        and not icon.is_symlink()
+        and icon.read_bytes() == ICON_ASSET.read_bytes()
     ):
         _verify(DST_APP)
         return {**result, "copied": False}
@@ -132,6 +143,9 @@ def _install() -> dict[str, Any]:
             DST_APP.rename(backup)
         try:
             app.rename(DST_APP)
+            # ditto preserves Chrome's directory mtime. Invalidate the cached
+            # icon at this path before registering the newly signed bundle.
+            os.utime(DST_APP)
             _run(REGISTER, "-f", str(DST_APP))
         except Exception:
             if not app.exists():

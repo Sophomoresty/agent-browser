@@ -1,6 +1,7 @@
 """Exercise macOS bundle publication with mock signing and temporary profiles."""
 
 import json
+import os
 import plistlib
 import shutil
 from pathlib import Path
@@ -21,6 +22,8 @@ def _bundle(path, bundle_id, version="1.2", name="Chrome"):
         CFBundleIdentifier=bundle_id,
         CFBundleName=name,
         CFBundleDisplayName=name,
+        CFBundleIconName="AppIcon",
+        CFBundleIconFile="app.icns",
         CFBundleExecutable=exe.name,
         CFBundleShortVersionString=version,
     )
@@ -58,11 +61,13 @@ def test_migration_prunes_copy_only_and_preserves_identity(apps):
     info = mac._info(mac.DST_APP)
     assert info["CFBundleName"] == info["CFBundleDisplayName"] == "Agent Chrome"
     assert info["CFBundleIdentifier"] == mac.BUNDLE_ID
+    assert "CFBundleIconName" not in info and info["CFBundleIconFile"] == "app.icns"
     assert mac.test_chrome_binary() == Path(result["binary"])
     assert apps.call_args_list[0].args[1] == str(mac.LEGACY_APP)
     for src in (mac.SRC_APP, mac.LEGACY_APP):
         assert (src / mac.FRAMEWORK / "Versions/0.1").is_dir()
         assert mac._info(src)["CFBundleName"] == "Chrome"
+        assert mac._info(src)["CFBundleIconName"] == "AppIcon"
     assert not (mac.DST_APP / mac.FRAMEWORK / "Versions/0.1").exists()
     assert (mac.DST_APP / "Contents/Resources/app.icns").read_bytes() == mac.ICON_ASSET.read_bytes()
     assert [c.args[1] for c in apps.call_args_list[1:]] == ["--verify", "--force", "--verify", "-f"]
@@ -70,6 +75,47 @@ def test_migration_prunes_copy_only_and_preserves_identity(apps):
     apps.reset_mock()
     assert mac.ensure_test_chrome_app()["copied"] is False
     assert apps.call_count == 1 and apps.call_args.args[1] == "--verify"
+
+
+@pytest.mark.parametrize("stale", ["catalog", "filename", "content", "missing"])
+def test_same_version_repairs_the_effective_icon_once(apps, stale):
+    _bundle(mac.DST_APP, mac.BUNDLE_ID, name=mac.APP_NAME)
+    info = mac._info(mac.DST_APP)
+    if stale != "catalog":
+        del info["CFBundleIconName"]
+    if stale == "filename":
+        info["CFBundleIconFile"] = "old.icns"
+    (mac.DST_APP / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    icon = mac.DST_APP / "Contents/Resources/app.icns"
+    if stale != "missing":
+        icon.write_bytes(b"old" if stale == "content" else mac.ICON_ASSET.read_bytes())
+
+    result = mac.ensure_test_chrome_app()
+    assert result["ok"] and result["copied"] and result["signed"]
+    info = mac._info(mac.DST_APP)
+    assert "CFBundleIconName" not in info and info["CFBundleIconFile"] == icon.name
+    assert icon.read_bytes() == mac.ICON_ASSET.read_bytes()
+    assert mac._info(mac.SRC_APP)["CFBundleIconName"] == "AppIcon"
+    assert mac.ensure_test_chrome_app()["copied"] is False
+
+
+def test_registration_refreshes_copied_bundle_timestamp(apps):
+    # ditto preserves the source directory timestamp even when its icon changes.
+    os.utime(mac.LEGACY_APP, (1, 1))
+    run = apps.side_effect
+    registered = []
+
+    def capture(*args):
+        if args[0] == mac.REGISTER:
+            registered.append(Path(args[-1]).stat().st_mtime)
+        run(*args)
+
+    apps.side_effect = capture
+    assert mac.ensure_test_chrome_app()["ok"]
+    assert len(registered) == 1 and registered[0] > 1
+    assert mac.LEGACY_APP.stat().st_mtime == 1
+    assert mac.ensure_test_chrome_app()["copied"] is False
+    assert mac.DST_APP.stat().st_mtime == registered[0]
 
 
 @pytest.mark.parametrize("fail", ["--force", "--verify", "-f"])

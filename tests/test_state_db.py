@@ -38,7 +38,7 @@ def test_sqlite_wal_and_integrity(tmp_path):
     )
     assert out["journalMode"] == "wal"
     assert out["integrity"] == "ok"
-    assert out["schemaVersion"] == 2
+    assert out["schemaVersion"] == 3
 
 
 def test_concurrent_event_sequences_are_unique(tmp_path):

@@ -17,7 +17,7 @@ from agent_browser.config import (
     STATE_DIR,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _json_dump(value: Any) -> str:
@@ -65,6 +65,12 @@ def read_connection() -> Iterator[sqlite3.Connection]:
 
 
 def _ensure_schema(connection: sqlite3.Connection) -> None:
+    # The version marker is written last. Normal reads, including the idle
+    # context keeper, must not rewrite every index and lease in the database.
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
+        version = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if version and int(version[0]) >= SCHEMA_VERSION:
+            return
     connection.executescript(
         """
         CREATE TABLE IF NOT EXISTS meta (
@@ -94,12 +100,24 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             PRIMARY KEY (session_id, seq),
             FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS context_leases (
+            lease_id TEXT PRIMARY KEY,
+            context_id TEXT UNIQUE,
+            session_id TEXT NOT NULL REFERENCES sessions(session_id),
+            port INTEGER NOT NULL,
+            browser_id TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            ttl_sec REAL NOT NULL CHECK(ttl_sec > 0),
+            error TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS context_owner_idx ON context_leases(session_id, port);
         CREATE TABLE IF NOT EXISTS leases (
             lease_id TEXT PRIMARY KEY,
             target_id TEXT NOT NULL,
             owner TEXT NOT NULL,
             session_id TEXT NOT NULL,
             port INTEGER NOT NULL DEFAULT 0,
+            context_id TEXT NOT NULL DEFAULT '',
             purpose TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'secondary',
             policy TEXT NOT NULL,
@@ -149,6 +167,12 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             connection.execute(
                 "ALTER TABLE leases ADD COLUMN port INTEGER NOT NULL DEFAULT 0"
             )
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+    if "context_id" not in lease_columns:
+        try:
+            connection.execute("ALTER TABLE leases ADD COLUMN context_id TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
@@ -347,6 +371,7 @@ def _lease_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "owner": row["owner"],
         "sessionId": row["session_id"],
         "port": int(row["port"]),
+        **({"contextId": row["context_id"]} if row["context_id"] else {}),
         "purpose": row["purpose"],
         "role": row["role"],
         "policy": row["policy"],
@@ -395,6 +420,7 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
     lease_id = str(lease.get("leaseId") or "")
     target_id = str(lease.get("targetId") or "")
     port = int(lease.get("port") or BRIDGE_PORT)
+    context_id = str(lease.get("contextId") or "")
     if not lease_id or not target_id or not owner:
         raise ValueError("leaseId, targetId, and owner are required")
     with transaction() as connection:
@@ -405,21 +431,24 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
             (session_id, now, now),
         )
         existing = connection.execute(
-            "SELECT lease_id,owner FROM leases WHERE target_id=?",
+            "SELECT lease_id,owner,port,context_id FROM leases WHERE target_id=?",
             (target_id,),
         ).fetchone()
         if existing and str(existing["owner"]) != owner:
             raise RuntimeError(
                 f"target_owned_by_other_session:{existing['owner']}:{target_id}"
             )
-        existing_port = int(
-            connection.execute(
-                "SELECT port FROM leases WHERE target_id=?",
-                (target_id,),
-            ).fetchone()[0]
-        ) if existing else port
-        if existing and existing_port != port:
-            raise RuntimeError(f"target_port_conflict:{existing_port}:{port}:{target_id}")
+        if existing and existing["port"] != port:
+            raise RuntimeError(f"target_port_conflict:{existing['port']}:{port}:{target_id}")
+        if existing and existing["context_id"] != context_id:
+            raise RuntimeError("target_context_mismatch")
+        if context_id and not connection.execute(
+            "SELECT 1 FROM context_leases WHERE context_id=? AND session_id=? AND port=? AND error=''",
+            (context_id, session_id, port),
+        ).fetchone():
+            raise RuntimeError("context_lease_mismatch")
+        if connection.execute("SELECT 1 FROM leases WHERE lease_id=? AND target_id<>?", (lease_id, target_id)).fetchone():
+            raise RuntimeError("target_lease_conflict")
         if existing is None:
             owner_count = int(
                 connection.execute(
@@ -432,9 +461,10 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
         if str(lease.get("role") or "secondary") == "primary":
             connection.execute(
                 """UPDATE leases
-                   SET role='secondary', policy='primary-demoted', ttl_sec=?, updated_at=?
-                   WHERE session_id=? AND role='primary' AND target_id<>?""",
-                (AB_SECONDARY_LEASE_TTL, now, session_id, target_id),
+                   SET role='secondary', policy='primary-demoted',
+                       ttl_sec=CASE WHEN context_id='' THEN ? ELSE ttl_sec END, updated_at=?
+                   WHERE session_id=? AND port=? AND context_id=? AND role='primary' AND target_id<>?""",
+                (AB_SECONDARY_LEASE_TTL, now, session_id, port, context_id, target_id),
             )
         connection.execute(
             "DELETE FROM leases WHERE target_id=? AND lease_id<>?",
@@ -442,9 +472,9 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
         )
         connection.execute(
             """INSERT INTO leases(
-                lease_id,target_id,owner,session_id,port,purpose,role,policy,url,title,
+                lease_id,target_id,owner,session_id,port,context_id,purpose,role,policy,url,title,
                 owner_ppid,owner_ppid_start,created_at,updated_at,ttl_sec,protected
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(lease_id) DO UPDATE SET
                 target_id=excluded.target_id, owner=excluded.owner, session_id=excluded.session_id,
                 port=excluded.port, purpose=excluded.purpose, role=excluded.role, policy=excluded.policy,
@@ -452,7 +482,7 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
                 owner_ppid_start=excluded.owner_ppid_start, updated_at=excluded.updated_at,
                 ttl_sec=excluded.ttl_sec, protected=excluded.protected""",
             (
-                lease_id, target_id, owner, session_id, port,
+                lease_id, target_id, owner, session_id, port, context_id,
                 str(lease.get("purpose") or "general"), str(lease.get("role") or "secondary"),
                 str(lease.get("policy") or "reuse"), str(lease.get("url") or ""), str(lease.get("title") or ""),
                 int(lease.get("ownerPpid") or 0), int(lease.get("ownerPpidStart") or 0),
@@ -465,6 +495,18 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
             (lease_id,),
         ).fetchone()
     return _lease_from_row(stored)
+
+
+def clear_target_refs(connection: sqlite3.Connection, session: str, port: int, tid: str, context: str = "") -> None:
+    # A disappearing private page must never cause an implicit action on a
+    # signed-in shared page. Keep only the lost scope, never stale DOM refs.
+    where = "WHERE session_id=? AND kind IN ('refs', ?) AND json_extract(value_json, '$.targetId')=?"
+    key = (session, f"refs:{port}", tid)
+    if context:
+        connection.execute("UPDATE session_state SET value_json=?, updated_at=? " + where,
+                           (_json_dump({"contextGone": context}), time.time(), *key))
+    else:
+        connection.execute("DELETE FROM session_state " + where, key)
 
 
 def remove_lease(
@@ -501,44 +543,8 @@ def remove_lease(
         for row in rows:
             sid, tid = row["session_id"], row["target_id"]
             connection.execute("DELETE FROM owned_tabs WHERE session_id=? AND target_id=?", (sid, tid))
-            connection.execute(
-                "DELETE FROM session_state WHERE session_id=? AND kind IN ('refs', ?) "
-                "AND json_extract(value_json, '$.targetId')=?",
-                (sid, f"refs:{row['port']}", tid),
-            )
+            clear_target_refs(connection, sid, row["port"], tid, row["context_id"])
     return [_lease_from_row(row) for row in rows]
-
-
-def prune_expired_leases(
-    now: float, owner: str | None = None, port: int | None = None
-) -> tuple[set[str], set[str]]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if owner is not None:
-        clauses.append("owner=?")
-        params.append(owner)
-    if port is not None:
-        clauses.append("port=?")
-        params.append(int(port))
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    with transaction() as connection:
-        rows = connection.execute(
-            "SELECT * FROM leases" + where,
-            params,
-        ).fetchall()
-        expired = {
-            str(row["target_id"])
-            for row in rows
-            if float(row["ttl_sec"]) > 0 and now - float(row["updated_at"]) > float(row["ttl_sec"])
-        }
-        if expired:
-            connection.executemany("DELETE FROM leases WHERE target_id=?", [(target_id,) for target_id in expired])
-        protected = {
-            str(row["target_id"])
-            for row in rows
-            if str(row["target_id"]) not in expired and bool(row["protected"])
-        }
-    return expired, protected
 
 
 def import_legacy_targets(targets: list[dict[str, Any]]) -> int:
@@ -587,6 +593,8 @@ def list_sessions() -> list[dict[str, Any]]:
 
 def delete_session(session_id: str, *, if_empty: bool = False) -> bool:
     with transaction() as connection:
+        if connection.execute("SELECT 1 FROM context_leases WHERE session_id=?", (session_id,)).fetchone():
+            return False
         if if_empty and connection.execute("SELECT 1 FROM leases WHERE session_id=?", (session_id,)).fetchone():
             return False
         connection.execute("DELETE FROM owned_tabs WHERE session_id=?", (session_id,))
@@ -601,6 +609,6 @@ def database_info() -> dict[str, Any]:
         journal = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
         tables = {
             name: int(connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
-            for name in ("sessions", "leases", "owned_tabs", "events", "legacy_targets")
+            for name in ("sessions", "leases", "context_leases", "owned_tabs", "events", "legacy_targets")
         }
     return {"path": str(Path(STATE_DB_FILE)), "schemaVersion": SCHEMA_VERSION, "journalMode": journal, "integrity": integrity, "counts": tables}

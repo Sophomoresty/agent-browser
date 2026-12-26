@@ -96,7 +96,10 @@ class _SimplifyParser(HTMLParser):
             return
 
         filtered_attrs = []
+        sensitive = tag_lower == "input" and (attr_dict.get("type") or "").lower() in {"password", "hidden"}
         for key, val in attrs:
+            if sensitive and key == "value":
+                continue
             if key in _KEEP_ATTRS and val:
                 filtered_attrs.append(f'{key}="{val}"')
 

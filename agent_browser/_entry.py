@@ -28,8 +28,9 @@ def _resolve_cli_session(argv: list[str]) -> None:
             os.environ["AB_SESSION_ID"] = explicit
         os.environ["AB_SESSION_ID"] = resolve_session_id()
     except ValueError as exc:
-        sys.stderr.write(f"agent-browser-cli: {exc}\n")
-        raise SystemExit(2) from exc
+        from agent_browser.envelope import fail
+
+        raise SystemExit(fail("args", str(exc), error_class="invalid_session", exit_code=2)) from exc
 
 
 def main(argv: list[str] | None = None) -> int:

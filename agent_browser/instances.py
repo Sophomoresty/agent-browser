@@ -77,7 +77,29 @@ def running_port_for_label(label: str | None) -> int | None:
         port_i = int(port)
     except (TypeError, ValueError):
         return None
-    return port_i if cdp.version(port_i) else None
+    return port_i if _matches_instance(entry, port_i, cdp.version(port_i)) else None
+
+
+def _matches_instance(entry: dict, port: int, info: dict | None) -> bool:
+    """A recycled CDP port is not a named instance. Legacy records need an exact profile."""
+    if not info or not IS_DARWIN:
+        return bool(info)
+    if entry.get("browser_id"):
+        from .browser_context import ContextError, endpoint_path
+
+        try:
+            return entry["browser_id"] == endpoint_path(port, info)
+        except ContextError:
+            return False
+    return _matches_profile(entry, port)
+
+
+def _matches_profile(entry: dict, port: int) -> bool:
+    if not entry.get("profile"):
+        return False
+    launch = bridge.chrome_launch_diagnostics(port)
+    cmd = (launch.get("commandLine") or "") + " "
+    return f"--user-data-dir={entry['profile']} " in cmd
 
 
 def prepare_instance_extension(name: str, live_port: int = LIVE_PORT) -> tuple[Path, str]:
@@ -109,7 +131,9 @@ def _instance_up_darwin(
     instances: dict[str, Any],
     ext_dest: Path,
     ext_path: str,
+    headless: bool = False,
 ) -> dict[str, Any]:
+    from .browser_context import ContextError, endpoint_path
     from .darwin_chrome import set_profile_display_name
 
     profile = HOME / "Library/Application Support/agent-browser-cli/instances" / name
@@ -131,11 +155,19 @@ def _instance_up_darwin(
         visible=visible,
         stealth=stealth,
     )
+    if headless:
+        args.append("--headless")
     bridge.posix_spawn_chrome(chrome, args)
     info = cdp.wait_version(port, timeout=12)
     if not info:
         killed = bridge._terminate_stale_chrome_posix(port)
         return {"ok": False, "error": f"chrome did not respond on port {port}", "killed": killed}
+    try:
+        browser_id = endpoint_path(port, info)
+    except ContextError as exc:
+        if _matches_profile({"profile": str(profile)}, port):
+            bridge._terminate_stale_chrome_posix(port)
+        return {"ok": False, "error": exc.code, "port": port}
     loaded = bridge._load_unpacked_via_cdp(port, ext_paths)
     if ext_paths and not any(item.get("ok") for item in loaded):
         killed = bridge._terminate_stale_chrome_posix(port)
@@ -156,14 +188,16 @@ def _instance_up_darwin(
         "port": port,
         "proxy": proxy,
         "profile": str(profile),
+        "browser_id": browser_id,
         "extension": ext_path,
         "label": name,
-        "visible": visible,
+        "visible": visible and not headless,
+        "headless": headless,
         "stealth": stealth,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     save_instances(instances)
-    if not visible:
+    if not visible and not headless:
         hidden = bridge.set_chrome_visible(port, visible=False)
         if not hidden.get("ok"):
             return {"ok": False, "error": "visibility_failed", "name": name, "port": port, "running": True}
@@ -174,6 +208,7 @@ def _instance_up_darwin(
         "proxy": proxy,
         "label": name,
         "profile": str(profile),
+        "headless": headless,
         "loaded": loaded,
     }
 
@@ -185,7 +220,10 @@ def instance_up(
     *,
     visible: bool = True,
     stealth: bool = False,
+    headless: bool = False,
 ) -> dict[str, Any]:
+    if headless and not IS_DARWIN:
+        return {"ok": False, "error": "headless_requires_darwin"}
     if not name.strip() or name in {".", ".."} or name != Path(name).name:
         return {"ok": False, "error": "invalid_instance_name"}
     if name in RESERVED_LABELS:
@@ -225,6 +263,7 @@ def instance_up(
             proxy=proxy,
             visible=visible,
             stealth=stealth,
+            headless=headless,
             port=port,
             instances=instances,
             ext_dest=ext_dest,
@@ -314,10 +353,12 @@ def instance_down(name: str) -> dict[str, Any]:
     port = entry.get("port")
     terminated = 0
     if port:
-        if IS_DARWIN and entry.get("profile") and cdp.version(port):
-            launch = bridge.chrome_launch_diagnostics(port)
-            cmd = (launch.get("commandLine") or "") + " "
-            if f"--user-data-dir={entry['profile']} " not in cmd:
+        info = cdp.version(port)
+        if info and _has_context_lease(port):
+            return {"ok": False, "error": "instance_has_context_leases", "name": name, "port": port}
+        if info and IS_DARWIN:
+            if (not _matches_profile(entry, port)
+                    or (entry.get("browser_id") and not _matches_instance(entry, port, info))):
                 return {"ok": False, "error": "instance_profile_mismatch", "name": name}
         result = bridge._terminate_stale_managed_chrome(port)
         terminated = result.get("terminated", 0)
@@ -342,7 +383,7 @@ def instance_list() -> dict[str, Any]:
     now = time.time()
     for name, entry in instances.items():
         port = entry.get("port")
-        alive = bool(port and cdp.version(port))
+        alive = bool(port and _matches_instance(entry, port, cdp.version(port)))
         pid, cpu_pct = _port_process(port) if alive else (None, None)
         try:
             tab_count = len(cdp.tabs(int(port))) if alive else 0
@@ -363,6 +404,7 @@ def instance_list() -> dict[str, Any]:
             "label": entry.get("label", name),
             "alive": alive,
             "visible": entry.get("visible", True),
+            "headless": bool(entry.get("headless")),
             "started_at": started,
             "pid": pid,
             "cpuPct": cpu_pct,
@@ -390,6 +432,9 @@ def instance_gc(idle_minutes: float = 120.0, *, dry_run: bool = False, exclude: 
         name = entry["name"]
         if not entry.get("alive"):
             continue
+        if _has_context_lease(entry["port"]):
+            kept.append({**entry, "reason": "context_leased"})
+            continue
         if name in exclude:
             kept.append({**entry, "reason": "excluded"})
             continue
@@ -413,6 +458,12 @@ def instance_gc(idle_minutes: float = 120.0, *, dry_run: bool = False, exclude: 
         "kept": kept,
         "errors": errors,
     }
+
+
+def _has_context_lease(port: int) -> bool:
+    from agent_browser.browser_context import in_use
+
+    return in_use(port)
 
 
 def _lease_activity_by_port() -> dict[int, float]:

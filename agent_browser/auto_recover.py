@@ -44,6 +44,12 @@ def ensure_bridge(port: int = BRIDGE_PORT) -> dict[str, Any]:
     if cdp.version(port):
         if not extension_port_unhealthy(port):
             return {"ok": True, "source": "existing"}
+        from agent_browser.browser_context import in_use
+        from agent_browser.config import CHROME_PORT
+
+        ports = {BRIDGE_PORT, CHROME_PORT} if port in {BRIDGE_PORT, CHROME_PORT} else {port}
+        if any(in_use(p) for p in ports):
+            return {"ok": False, "error": "browser_has_context_leases", "port": port}
         killed = _terminate_stale_chrome_posix(port)
         if killed.get("port_alive"):
             return {
@@ -82,6 +88,7 @@ def ensure_tab(
     url: str | None = None,
     new_tab: bool = False,
     target_id: str | None = None,
+    context_id: str = "",
 ) -> dict[str, Any]:
     if target_id and new_tab:
         return {"ok": False, "error": "conflicting_tab_selection"}
@@ -124,7 +131,8 @@ def ensure_tab(
         role = "secondary" if new_tab else "primary"
         purpose = f"go-{role}"
         if not new_tab:
-            primary = current_session_lease(port, role="primary")
+            primary = (current_session_lease(port, role="primary", context_id=context_id)
+                       if context_id else current_session_lease(port, role="primary"))
             if primary:
                 target_id = str(primary.get("targetId") or "")
                 tab = next((item for item in cdp.tabs(port) if str(item.get("id") or "") == target_id), None)
@@ -141,6 +149,7 @@ def ensure_tab(
                         ttl_sec=float(primary.get("ttlSec") or 0),
                         protected=bool(primary.get("protected")),
                         role="primary",
+                        context_id=context_id,
                         port=port,
                     )
                     _bypass_csp(port, target_id)
@@ -153,6 +162,7 @@ def ensure_tab(
             owner=session_owner_str(),
             purpose=purpose,
             role=role,
+            context_id=context_id,
         )
         if resolved.get("ok"):
             _bypass_csp(port, resolved["target"]["id"])
@@ -162,7 +172,8 @@ def ensure_tab(
                 "lease": resolved.get("lease"),
                 "source": "secondary_opened" if new_tab else "primary_opened",
             }
-        return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}
+        return {"ok": False, "error": resolved.get("error", "tab_open_failed"), "detail": resolved,
+                **({"targetId": resolved["targetId"]} if resolved.get("targetId") else {})}
 
     # Never replace the requested sticky target after GC or concurrent updates.
     if sticky_id:
@@ -204,49 +215,50 @@ def ensure_tab(
     }
 
 
-def _adopt_owned_popups(port: int) -> list[str]:
-    """Lease popups only when their opener is already owned by this session."""
+def _adopt_owned_popups(port: int, *, snapshot: tuple[dict, set[str]] | None = None) -> list[str]:
+    """Require an exact opener in shared space. Our disposable contexts also own noopener pages."""
+    from agent_browser import browser_context, context_store
+    from agent_browser.config import AB_SECONDARY_LEASE_TTL
     from agent_browser.process_fingerprint import session_owner_str
     from agent_browser.state import read_leases
     from agent_browser.target_lifecycle import lease_for_target, register_target_lease
 
-    info = cdp.version(port) or {}
-    ws_url = str(info.get("webSocketDebuggerUrl") or "")
-    if not ws_url:
-        return []
-    response = cdp.node_cdp_call(ws_url, "Target.getTargets", {}, timeout=5)
-    target_infos = (
-        response.get("response", {}).get("result", {}).get("targetInfos", [])
-        if response.get("ok")
-        else []
-    )
     owner = session_owner_str()
-    owned = {
-        str(item.get("targetId") or "")
-        for item in read_leases(owner=owner, port=port).get("leases", [])
-        if isinstance(item, dict) and str(item.get("owner") or "") == owner
-    }
+    owned = {row["targetId"]: row.get("contextId", "") for row in read_leases(owner=owner, port=port)["leases"]}
+    valid = {row["context_id"] for row in context_store.owned(port)
+             if not row["error"] and time.time() - row["updated_at"] < row["ttl_sec"]}
+    if not owned and not valid:
+        return []
+    targets, isolated = snapshot or browser_context.inventory(port)
     adopted: list[str] = []
-    for item in target_infos if isinstance(target_infos, list) else []:
-        if not isinstance(item, dict) or item.get("type") != "page":
+    for tid, item in targets.items():
+        opener = item.get("openerId", "")
+        if item.get("type") != "page" or tid in owned:
             continue
-        target_id = str(item.get("targetId") or "")
-        opener_id = str(item.get("openerId") or "")
-        if not target_id or opener_id not in owned or lease_for_target(target_id, port=port):
+        cid = item.get("browserContextId")
+        if not cid:
             continue
-        tab = next((tab for tab in cdp.tabs(port) if str(tab.get("id") or "") == target_id), item)
+        scope = cid if cid in isolated else ""
+        if scope and scope not in valid:
+            continue
+        if opener and opener in targets:
+            if owned.get(opener) != scope or targets[opener].get("browserContextId") != cid:
+                continue
+        elif not scope:
+            continue
+        else:
+            opener = ""
+        if lease_for_target(tid):
+            continue
         try:
             register_target_lease(
-                tab,
-                owner=owner,
-                purpose=f"popup:{opener_id}",
-                policy="opener-owned",
-                role="secondary",
-                port=port,
+                {**item, "id": tid}, owner=owner, purpose=f"popup:{opener}" if opener else "context-page",
+                policy="opener-owned" if opener else "context-owned",
+                ttl_sec=AB_SECONDARY_LEASE_TTL, role="secondary", context_id=scope, port=port,
             )
         except RuntimeError as exc:
             if str(exc).startswith("tab_capacity_exhausted"):
                 break
             raise
-        adopted.append(target_id)
+        adopted.append(tid)
     return adopted

@@ -132,12 +132,6 @@ def remove_lease(
     )
 
 
-def prune_expired_leases(
-    now: float, owner: str | None = None, port: int | None = None
-) -> tuple[set[str], set[str]]:
-    return state_db.prune_expired_leases(now, owner, port)
-
-
 def _refs_kind(port: int | None) -> str:
     return f"refs:{int(port)}" if port is not None else "refs"
 

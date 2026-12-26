@@ -81,6 +81,7 @@ def _chrome_launch_diagnostics_posix(port: int) -> dict[str, Any]:
     profile = _parse_arg(cmdline, "user-data-dir")
     extension = _parse_arg(cmdline, "load-extension")
     hidden_mode = "--window-position=-32000,-32000" in cmdline
+    headless = "--headless" in cmdline.split()
     checks = [
         {"name": "profile_arg_present", "ok": bool(profile), "value": profile},
         {
@@ -111,7 +112,8 @@ def _chrome_launch_diagnostics_posix(port: int) -> dict[str, Any]:
         "stealthReady": stealth_ready,
         "missingAgentFlags": [c["name"] for c in agent_checks if not c["ok"]],
         "missingStealthFlags": [c["name"] for c in stealth_checks if not c["ok"]],
-        "visibleMode": not hidden_mode,
+        "visibleMode": not (hidden_mode or headless),
+        "headless": headless,
         "port": port,
         "processId": pid,
         "profileArg": profile,
@@ -194,59 +196,44 @@ def _terminate_stale_chrome_posix(port: int) -> dict[str, Any]:
     # match the port token without a leading dash.
     pattern = f"remote-debugging-port={int(port)}"
     terminated = 0
-    pids: list[int] = []
-    try:
-        proc = subprocess.run(["pgrep", "-f", "--", pattern], capture_output=True, text=True, timeout=5)
-        pids = [int(x) for x in proc.stdout.split() if x.strip().isdigit()]
+    def identity(pid: int) -> str:
+        line = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,command="],
+                              capture_output=True, text=True, timeout=3).stdout.strip()
+        # The original command is gone for a zombie. Include the process start
+        # time in the comparison so a reused PID never gets a follow-up signal.
+        fields = line.split(None, 5)
+        if len(fields) != 6 or f"--{pattern}" not in fields[5].split() or "--type=" in fields[5]:
+            return ""
         if IS_DARWIN:
             from .darwin_chrome import DST_APP, LEGACY_APP
 
             apps = tuple(str(app / "Contents/MacOS/Google Chrome") + " " for app in (DST_APP, LEGACY_APP))
-            owned = []
-            for pid in pids:
-                line = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
-                                      capture_output=True, text=True, timeout=3).stdout.strip()
-                if line.startswith(apps) and f"--{pattern}" in line.split() and "--type=" not in line:
-                    owned.append(pid)
-            pids = owned
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGTERM)
-                terminated += 1
-            except Exception:
-                pass
-        deadline = time.time() + 8.0
-        while time.time() < deadline and pids:
-            alive = []
-            for pid in pids:
+            if not fields[5].startswith(apps):
+                return ""
+        return line
+
+    try:
+        proc = subprocess.run(["pgrep", "-f", "--", pattern], capture_output=True, text=True, timeout=5)
+        candidates = [int(x) for x in proc.stdout.split() if x.isdigit() and int(x) > 1]
+        targets = {pid: stamp for pid in candidates if (stamp := identity(pid))}
+        for sig, timeout in ((signal.SIGTERM, 8), (signal.SIGKILL, 3)):
+            for pid, stamp in list(targets.items()):
+                if identity(pid) != stamp:
+                    del targets[pid]
+                    continue
                 try:
-                    os.kill(pid, 0)
-                    alive.append(pid)
-                except Exception:
-                    pass
-            if not alive:
+                    os.kill(pid, sig)
+                    if sig == signal.SIGTERM:
+                        terminated += 1
+                except OSError:
+                    del targets[pid]
+            deadline = time.monotonic() + timeout
+            while targets and time.monotonic() < deadline:
+                time.sleep(0.1)
+                targets = {pid: stamp for pid, stamp in targets.items() if identity(pid) == stamp}
+            if not targets:
                 break
-            time.sleep(0.2)
-            pids = alive
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except Exception:
-                pass
-        kill_deadline = time.time() + 3.0
-        while time.time() < kill_deadline and pids:
-            alive = []
-            for pid in pids:
-                try:
-                    os.kill(pid, 0)
-                    alive.append(pid)
-                except Exception:
-                    pass
-            if not alive:
-                break
-            time.sleep(0.1)
-            pids = alive
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         pass
     still = False
     try:
@@ -438,7 +425,8 @@ def posix_spawn_chrome(chrome: Path, args: list[str]) -> None:
     app = test_chrome_app()
     if IS_DARWIN and not app.is_dir():
         raise FileNotFoundError(f"managed app missing: {app}")
-    if app.is_dir():
+    # In headless mode no LaunchServices application or visible window is needed.
+    if app.is_dir() and "--headless" not in args:
         subprocess.Popen(
             ["open", "-g", "-na", str(app), "--args", *args],
             stdin=subprocess.DEVNULL,

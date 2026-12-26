@@ -19,8 +19,7 @@ from agent_browser import cdp
 _INJECT_PATH = Path(__file__).with_name("simphtml_inject.js")
 _INJECT_JS: str | None = None
 
-# simphtml evals can be heavy on big DOMs; use a direct node CDP call with a generous
-# budget instead of the pooled path's default timeout.
+# Large documents need a longer deadline than ordinary page calls.
 SIMPHTML_TIMEOUT = 30.0
 
 # Attribute whitelist (GA optimize_html_for_tokens). Anything else is dropped,
@@ -48,22 +47,10 @@ def _load_inject_js() -> str:
 
 
 def _eval_simphtml(port: int, target_id: str, opts: dict[str, Any], *, timeout: float) -> dict[str, Any]:
-    """Run window.__ab_simphtml(opts) on the page via a DIRECT node CDP call.
-
-    Always re-sends the self-contained inject script first (idempotent guard in
-    the JS makes re-injection cheap and keeps it navigation-safe). Bypasses the
-    pooled websocket path so the 30s budget is honored end to end."""
+    """Re-inject the idempotent helper after navigation using the existing target connection."""
     inject = _load_inject_js()
     expr = f"{inject}\n;(window.__ab_simphtml && window.__ab_simphtml({json.dumps(opts)})) || JSON.stringify({{ok:false,error:'inject_failed',refs:[]}})"
-    tab = next((t for t in cdp.tabs(port) if t.get("id") == target_id), None)
-    if not tab or not tab.get("webSocketDebuggerUrl"):
-        return {"ok": False, "error": "tab_not_found", "targetId": target_id}
-    res = cdp.node_cdp_call(
-        tab["webSocketDebuggerUrl"],
-        "Runtime.evaluate",
-        {"expression": expr, "awaitPromise": True, "returnByValue": True},
-        timeout=timeout,
-    )
+    res = cdp.eval_tab(port, target_id, expr, timeout=timeout)
     if not res.get("ok"):
         return {"ok": False, "error": res.get("error") or "cdp eval failed", "raw": res}
     rr = res.get("response", {}).get("result", {})
@@ -86,7 +73,10 @@ def _eval_simphtml(port: int, target_id: str, opts: dict[str, Any], *, timeout: 
 def _clean_attrs(tag: str, attrs: list[tuple[str, str | None]]) -> list[tuple[str, str]]:
     """Apply GA's attribute whitelist + URL/value truncation to one element."""
     out: list[tuple[str, str]] = []
+    sensitive = tag == "input" and (dict(attrs).get("type") or "").lower() in {"password", "hidden"}
     for name, raw in attrs:
+        if sensitive and name == "value":
+            continue
         val = raw if raw is not None else ""
         if name == "src":
             if val.startswith("data:"):
@@ -211,6 +201,7 @@ def simphtml_snapshot(
     limit: int = 200,
     max_html_chars: int = 35000,
     text_only: bool = False,
+    refs_only: bool = False,
     timeout: float = SIMPHTML_TIMEOUT,
 ) -> dict[str, Any]:
     """Capture a simphtml snapshot: simplified DOM + interactive refs.
@@ -218,14 +209,15 @@ def simphtml_snapshot(
     Returns {ok, snapshot: {url, title, refs, html, text, counts}} where refs
     carry cssSelector for precise `do` targeting. On failure returns
     {ok: False, error, ...} — never a fake-success empty snapshot."""
-    res = _eval_simphtml(port, target_id, {"limit": limit, "text_only": text_only}, timeout=timeout)
+    opts = {"limit": limit, "text_only": text_only, "refs_only": refs_only}
+    res = _eval_simphtml(port, target_id, opts, timeout=timeout)
     if not res.get("ok"):
         # First injection failure can be CSP blocking the inline script — disable
         # CSP best-effort and retry once before reporting an honest failure.
         from agent_browser.auto_recover import _bypass_csp
 
         _bypass_csp(port, target_id)
-        res = _eval_simphtml(port, target_id, {"limit": limit, "text_only": text_only}, timeout=timeout)
+        res = _eval_simphtml(port, target_id, opts, timeout=timeout)
     if not res.get("ok"):
         return res
     snap = res["snapshot"]
@@ -253,6 +245,10 @@ def simphtml_snapshot(
     }
     # Surface in-page collection errors so callers can tell a crash apart from a
     # genuinely empty page instead of treating empty refs/html as clean success.
+    if refs_only:
+        out["counts"] = {"refs": len(refs)}
+        if snap.get("refsError"):
+            return {"ok": False, "error": "refs_collection_failed"}
     if snap.get("refsError"):
         out["refsError"] = snap["refsError"]
     if snap.get("htmlError"):

@@ -142,7 +142,7 @@ def _snapshot_script() -> str:
   };
   const visible = (e) => { const s=getComputedStyle(e), r=e.getBoundingClientRect(); return s.visibility!=='hidden' && s.display!=='none' && r.width>0 && r.height>0; };
   const nodes = Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick],[tabindex]')).filter(visible).slice(0, 160);
-  const refs = nodes.map((e,i) => ({ref:'@e'+(i+1), tag:e.tagName.toLowerCase(), text:(e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || '').trim().replace(/\s+/g,' ').slice(0,160), href:e.href || null, name:e.name || null, type:e.type || null, id:e.id || null, className:String(e.className||'').slice(0,120), rect:(()=>{const r=e.getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}})() }));
+  const refs = nodes.map((e,i) => ({ref:'@e'+(i+1), tag:e.tagName.toLowerCase(), text:(e.innerText || (!['password', 'hidden'].includes(e.type) && e.value) || e.getAttribute('aria-label') || e.getAttribute('title') || '').trim().replace(/\s+/g,' ').slice(0,160), href:e.href || null, name:e.name || null, type:e.type || null, id:e.id || null, className:String(e.className||'').slice(0,120), rect:(()=>{const r=e.getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}})() }));
   const links = Array.from(document.links || []).slice(0, 200).map(a => ({text:(a.innerText||'').trim().replace(/\s+/g,' ').slice(0,160), href:a.href}));
   const images = Array.from(document.images || []).slice(0, 120).map(img => ({alt:img.alt||'', src:img.currentSrc || img.src}));
   const text = (document.body?.innerText || '').trim().replace(/\n{3,}/g,'\n\n');

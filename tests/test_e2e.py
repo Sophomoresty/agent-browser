@@ -21,11 +21,16 @@ _RUNNER = """
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
-from agent_browser import auto_recover, cdp, config, node_runtime
+from agent_browser import auto_recover, cdp, config, instances, node_runtime
 from agent_browser._entry import main
 
+instances.HOME = config.STATE_DIR.parent
+instances.INSTANCE_PORT_BASE = 19460
+
 def existing_only(port):
-    if port == config.BRIDGE_PORT and cdp.version(port):
+    named = any(row.get("port") == port and row.get("headless") and
+                Path(row["profile"]).is_relative_to(instances.HOME) for row in instances.load_instances().values())
+    if (port == config.BRIDGE_PORT or named) and cdp.version(port):
         return {"ok": True, "source": "existing"}
     return {"ok": False, "error": "bridge_not_ready"}
 
@@ -220,3 +225,192 @@ def test_enter_submits_in_background(ab, managed):
     ab("do", ids["u"], "fill", "--value", "local", "--tab", target)
     ab("do", ids["p"], "press", "Enter", "--tab", target)
     assert ab("eval", "document.getElementById('welcome').textContent", "--tab", target)["data"]["value"] == "Welcome local"
+
+
+@pytest.fixture
+def local_site():
+    """Synthetic origin. A unique marker avoids reading or changing unrelated site state."""
+    import http.server
+    import threading
+
+    key = "ab_e2e_" + uuid.uuid4().hex
+
+    class Local(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            if self.path == "/download":
+                # Only return our synthetic cookie, never other cookies on the origin.
+                found = next((v.split("=", 1)[1] for v in self.headers.get("Cookie", "").split("; ")
+                              if v.startswith(key + "=")), "empty")
+                body = found.encode() + bytes(range(256)) * 1400
+                self.send_header("Content-Type", "application/octet-stream")
+            else:
+                self.send_header("Content-Type", "text/html")
+                body = (b"<title>Temporary test</title><button id=inc onclick='window.n=(window.n||0)+1'>"
+                        b"Add</button><input id=secret type=password value=synthetic-value><input id=user>"
+                        b"""<button id=popup onclick="window.open('/popup','_blank')">Popup</button>"""
+                        b"<a id=detached href=/detached target=_blank rel=noopener>Open</a>")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Local) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/", key
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
+
+
+def test_context_routes_and_download(ab, managed, local_site, tmp_path):
+    import hashlib
+
+    url, key = local_site
+    shared = ab("go", url)["data"]
+    t = shared["targetId"]
+    private = ab("go", url, "--context", "new", "--limit", "2")["data"]
+    cid, tid = private["contextId"], private["targetId"]
+    assert shared["scope"] == "tab" and private["scope"] == "context"
+    assert private["contextTtlSec"] == private["lease"]["ttlSec"] == 1800
+    assert len(private["refs"]) == 2 and "synthetic-value" not in json.dumps(private)
+    assert "synthetic-value" not in ab("look", "--simplified", "--tab", tid)["data"]["simplified"]
+    assert "rect" not in private["refs"][0] and "rect" in ab("look", "--tab", tid)["data"]["refs"][0]
+    ab("do", "@e1", "click", "--tab", tid)
+    assert ab("eval", "window.n", "--tab", tid)["data"]["value"] == 1
+    read = f"localStorage.getItem('{key}')||'empty'"
+    write = f"document.cookie='{key}=private; path=/';localStorage.setItem('{key}','private');return true"
+    assert ab("eval", write, "--tab", tid)["data"]["value"]
+    assert ab("eval", read, "--tab", t)["data"]["value"] == "empty"
+    second = ab("go", url, "--context", cid, "--new-tab")["data"]["targetId"]
+    assert ab("eval", read, "--tab", second)["data"]["value"] == "private"
+    assert ab("go", url, "--context", cid)["data"]["targetId"] == tid
+    assert ab("go", url, "--context", "default")["data"]["targetId"] == t
+    assert ab("go", url, code=1)["failure"]["error_class"] == "context_required"
+    assert ab("go", url, "--tab", tid)["data"]["contextId"] == cid
+    for page, value in [(tid, b"private"), (t, b"empty")]:
+        out = ab("task", "download", url + "download", "--tab", page, "--out-dir", str(tmp_path),
+                 "--filename", "result.bin")["data"]
+        expected = value + bytes(range(256)) * 1400
+        assert Path(out["path"]).read_bytes() == expected
+        assert out["size"] == len(expected) and out["sha256"] == hashlib.sha256(expected).hexdigest()
+    assert not ab("close-tab", second)["data"]["context"]["disposed"]
+    assert ab("close-tab", tid)["data"]["context"]["disposed"]
+    assert ab("eval", "1", code=1)["failure"]["error_class"] == "context_gone"
+    assert ab("go", url, "--context", cid, code=1)["failure"]["error_class"] == "context_lease_mismatch"
+    assert ab("eval", read, "--tab", t)["data"]["value"] == "empty"
+
+
+def test_context_concurrency(ab, managed, local_site):
+    from concurrent.futures import ThreadPoolExecutor
+
+    url, key = local_site
+    foreign = "e2e-" + uuid.uuid4().hex
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            other = pool.submit(ab, "go", url, "--context", "new", session=foreign)
+            mine = ab("go", url, "--context", "new")["data"]
+            theirs = other.result()["data"]
+        tid, cid = mine["targetId"], mine["contextId"]
+        assert cid != theirs["contextId"]
+        ab("eval", f"localStorage.setItem('{key}', 'mine');return true", "--tab", tid)
+        sibling = ab("go", url + "sibling", "--context", cid, "--new-tab")["data"]
+        tabs = ab("tabs")["data"]
+        assert [row["contextId"] for row in tabs["contexts"]] == [cid]
+        assert sibling["lease"]["contextId"] == cid
+        assert ab("eval", f"localStorage.{key}", "--tab", sibling["targetId"])["data"]["value"] == "mine"
+        foreign_tabs = ab("tabs", session=foreign)["data"]["tabs"]
+        assert {tid, sibling["targetId"]}.isdisjoint(t["id"] for t in foreign_tabs)
+        for args in [
+            ("eval", "1", "--tab", tid), ("go", url, "--context", cid),
+            ("target", "adopt", "--target-id", tid), ("close-tab", tid),
+            ("session", "close-context", cid), ("session", "destroy", mine["lease"]["sessionId"], "--force"),
+        ]:
+            assert not ab(*args, code=1, session=foreign)["ok"]
+        clean = ab("session", "close-context", cid)["data"]
+        assert clean["disposed"] and set(clean["closedTabs"]) == {tid, sibling["targetId"]}
+        assert ab("eval", f"!localStorage.{key}", "--tab", theirs["targetId"], session=foreign)["data"]["value"]
+    finally:
+        ab("session", "destroy", foreign, "--force", session=foreign)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="context locking requires POSIX")
+def test_background_expiry_without_a_follow_up_command(ab, managed, local_site, tmp_path):
+    import sqlite3
+    import time
+
+    url, _ = local_site
+    data = ab("go", url, "--context", "new", "--context-ttl", "2")["data"]
+    cid, tid = data["contextId"], data["targetId"]
+    assert data["lease"]["ttlSec"] == 2
+    assert ab("eval", "await new Promise(r=>setTimeout(r,2200));return true", "--tab", tid)["data"]["value"]
+    with sqlite3.connect(tmp_path / "state" / "state.sqlite3") as conn:
+        def updated():
+            return conn.execute("SELECT updated_at FROM context_leases WHERE context_id=?", (cid,)).fetchone()
+
+        renewed = updated()
+        assert renewed
+        assert ab("session", "current")["data"]["targetId"] == tid
+        assert ab("target", "current")["data"]["targetId"] == tid
+        assert ab("tabs")["data"]["contexts"][0]["contextId"] == cid
+        assert updated() == renewed
+        deadline = time.monotonic() + 6
+        while updated() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not updated()
+        assert not conn.execute("SELECT 1 FROM leases WHERE target_id=?", (tid,)).fetchone()
+    assert ab("eval", "1", "--tab", tid, code=1)["failure"]["error_class"] == "target_lease_mismatch"
+    assert not ab("tabs")["data"].get("contexts")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin Agent Chrome required")
+def test_headless_popup_and_teardown(ab, managed, local_site, tmp_path):
+    # Exercise a real click. A synthetic window.open without a user gesture can
+    # be blocked. Headless prevents the fixture's popup taking the user's focus.
+    name = "e2e-" + uuid.uuid4().hex[:12]
+    label = ("--label", name)
+    url, _ = local_site
+    result = ab("instance-up", "--name", name, "--headless")["data"]
+    assert Path(result["profile"]).is_relative_to(tmp_path)
+    try:
+        assert result["headless"] and any(item["ok"] for item in result["loaded"])
+        entry = ab("instance-list")["data"]["instances"][0]
+        assert entry["headless"] and not entry["visible"]
+        assert ab("chrome-show", *label, code=1)["failure"]["error_class"] == "headless_instance"
+        data = ab("go", url, "--context", "new", *label)["data"]
+        tid, cid = data["targetId"], data["contextId"]
+        ref = next(item["ref"] for item in data["refs"] if item.get("id") == "popup")
+        ab("do", ref, "click", "--tab", tid, *label)
+        for _ in range(8):
+            listing = ab("tabs", *label)["data"]
+            child = next((t for t in listing["tabs"] if t.get("owned") and t["url"] == url + "popup"), None)
+            if child:
+                break
+        assert child and child["lease"]["contextId"] == cid and child["lease"]["policy"] == "opener-owned"
+        shot = tmp_path / "popup.png"
+        ab("screenshot", "--tab", child["id"], *label, "--output", str(shot))
+        assert shot.read_bytes().startswith(b"\x89PNG")
+        assert ab("instance-down", "--name", name, code=1)["data"]["error"] == "instance_has_context_leases"
+        assert ab("instance-gc", "--dry-run", "--idle-min", "0")["data"]["kept"][0]["reason"] == "context_leased"
+        closed = ab("session", *label, "close-context", cid)["data"]
+        assert set(closed["closedTabs"]) == {tid, child["id"]}
+        # A site can leave only a detached popup after the parent is gone.
+        data = ab("go", url, "--context", "new", *label)["data"]
+        tid, cid = data["targetId"], data["contextId"]
+        ref = next(item["ref"] for item in data["refs"] if item.get("id") == "detached")
+        ab("do", ref, "click", "--tab", tid, *label)
+        assert not ab("close-tab", tid, *label)["data"]["context"]["disposed"]
+        listing = ab("tabs", *label)["data"]
+        detached = next(t for t in listing["tabs"] if t["url"] == url + "detached")
+        assert detached["lease"]["contextId"] == cid and detached["lease"]["policy"] == "context-owned"
+        assert ab("close-tab", detached["id"], *label)["data"]["context"]["disposed"]
+        assert not ab("tabs", *label)["data"].get("contexts")
+    finally:
+        for row in ab("tabs", *label)["data"].get("contexts", []):
+            ab("session", *label, "close-context", row["contextId"])
+        ab("instance-down", "--name", name)
+        assert not ab("instance-list")["data"]["instances"]

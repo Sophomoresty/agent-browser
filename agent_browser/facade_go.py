@@ -20,7 +20,7 @@ def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
     page_snapshot fallback so a simphtml failure still yields usable refs."""
     from agent_browser.simphtml import simphtml_snapshot
 
-    result = simphtml_snapshot(port, target_id, limit=limit)
+    result = simphtml_snapshot(port, target_id, limit=limit, refs_only=True)
     if result.get("ok"):
         return result["snapshot"]
     filter_opts = {"interactive_only": True, "compact": True, "max_depth": 0, "selector": "", "include_urls": True}
@@ -56,23 +56,53 @@ def cmd_go(args: argparse.Namespace) -> int:
     }
 
     pin = {"target_id": args.tab} if getattr(args, "tab", None) else {}
+    context = getattr(args, "context_lease", None)
+    if context is not None and not pin:
+        pin["context_id"] = context["context_id"]
     tab_result = ensure_tab(port, url=url, new_tab=bool(getattr(args, "new_tab", False)), **pin)
     if not tab_result["ok"]:
-        return emit(make(False, "go", "failed to open page", data=tab_result))
+        if context is not None:
+            from agent_browser.browser_context import after_close
+
+            tab_result["contextId"] = context["context_id"]
+            if getattr(args, "context", None) == "new":
+                tab_result["cleanup"] = after_close(context)
+        return emit(make(False, "go", "failed to open page", data=tab_result, failure={
+            "stage": "open", "error_class": tab_result.get("error", "tab_open_failed"),
+            "recovery": {"command": f"agent-browser-cli tabs --port {port}"},
+        }))
 
     target_id = tab_result["tab"]["id"]
     ready = wait_ready(port, target_id, timeout=8.0, expected_url=url)
-    data = {"targetId": target_id, "ready": ready}
+    label = getattr(args, "label", None)
+    scope = "context" if context is not None else "instance" if label and label != "managed" else "tab"
+    data = {"targetId": target_id, "ready": ready, "scope": scope}
+    if context is not None:
+        data.update(contextId=context["context_id"], contextTtlSec=int(context["ttl_sec"]))
+    if label:
+        data["label"] = label
     if tab_result.get("lease"):
-        data["lease"] = tab_result["lease"]
+        lease = tab_result["lease"]
+        data["lease"] = {k: lease[k] for k in (
+            "leaseId", "sessionId", "targetId", "port", "contextId", "role", "policy", "protected", "ttlSec"
+        ) if k in lease}
     if tab_result.get("source"):
         data["tabSource"] = tab_result["source"]
+
+    limit = getattr(args, "limit", 80)
 
     def finish(snap, summary, stage="", error=""):
         refs = snap.get("refs", [])
         write_refs({"targetId": target_id, "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
         data.update({k: snap[k] for k in ("url", "title", "counts") if k in snap})
-        data["refs"] = refs
+        # Keep full dispatch metadata in SQLite. A pinned look returns geometry.
+        data["refs"] = [
+            {k: v for k, v in ref.items() if k != "rect" and not (
+                (k == "occluded" and v is False) or
+                (k == "currentValue" and ref.get("tag") == "button" and v == "")
+            )}
+            for ref in refs
+        ]
         failure = {"stage": stage, "error_class": error, "symptoms": [summary]} if stage else None
         return emit(make(not stage, "go", summary, data=data, failure=failure))
 
@@ -88,20 +118,20 @@ def cmd_go(args: argparse.Namespace) -> int:
     action = getattr(args, "do", None)
     condition = getattr(args, "wait_for", None)
     if action:
-        before = _snapshot_refs(port, target_id)
+        before = _snapshot_refs(port, target_id, limit)
         mismatch = _binding_error(port, tab_result)
         if mismatch:
             return emit(make(False, "go", mismatch, data=data, failure={"stage": "binding", "error_class": mismatch}))
         data["do"] = _execute_do_dispatch(port, target_id, action, before.get("refs", []))
         if not data["do"].get("ok"):
-            return finish(_snapshot_refs(port, target_id), "page loaded but action failed", "do", "action_failed")
+            return finish(_snapshot_refs(port, target_id, limit), "page loaded but action failed", "do", "action_failed")
     if condition:
         satisfied = _execute_wait(port, target_id, condition, timeout=10.0)
         data["wait"] = {"condition": condition, "satisfied": satisfied}
         if not satisfied:
             summary = "action completed but wait timed out" if action else "page loaded but wait timed out"
-            return finish(_snapshot_refs(port, target_id), summary, "wait", "wait_timeout")
-    snap = _snapshot_refs(port, target_id)
+            return finish(_snapshot_refs(port, target_id, limit), summary, "wait", "wait_timeout")
+    snap = _snapshot_refs(port, target_id, limit)
     if not snap:
         return finish({}, "page snapshot failed", "snapshot", "snapshot_failed")
     return finish(snap, "page loaded")

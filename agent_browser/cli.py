@@ -56,7 +56,17 @@ def main(argv: list[str] | None = None) -> int:
             exit_code=2,
         )
     args = parser.parse_args(cleaned)
-    for selector in ("tab", "label", "target_id"):
+    if command == "session" and args.session_command == "destroy":
+        args.scoped_destroy = bool(args.label or args.port is not None)
+    if command in {"go", "look"} and args.limit < 1:
+        return fail("args", "--limit must be positive", error_class="invalid_args", exit_code=2)
+    context = getattr(args, "context", None)
+    ttl = getattr(args, "context_ttl", None)
+    if (context is not None and (args.tab or args.active or args.reuse or (context == "new" and args.new_tab))
+            or ttl is not None and (context != "new" or not 1 <= ttl <= 86400)):
+        return fail("args", "conflicting --context selector or invalid idle seconds (1-86400 with new)",
+                    error_class="invalid_args", exit_code=2)
+    for selector in ("tab", "label", "target_id", "context", "context_id"):
         value = getattr(args, selector, None)
         if value is not None and not str(value).strip():
             return fail("args", "empty target selector", error_class="invalid_args", exit_code=2)
@@ -66,12 +76,12 @@ def main(argv: list[str] | None = None) -> int:
         if command not in {"go", "do", "look", "eval", "fetch"} or getattr(args, "label", None) not in LIVE_LABELS:
             return fail("args", "--active requires a supported live page command", error_class="invalid_args", exit_code=2)
     if getattr(args, "tab", None) and (
-        command not in {"go", "do", "look", "eval", "fetch", "wait", "screenshot", "browser-cdp-command"}
+        command not in {"go", "do", "look", "eval", "fetch", "wait", "screenshot", "browser-cdp-command", "task"}
         or getattr(args, "new_tab", False) or getattr(args, "active", False)
         or getattr(args, "target_id", None) not in (None, args.tab)
     ):
         return fail("args", "conflicting or unsupported --tab selector", error_class="invalid_args", exit_code=2)
-    if getattr(args, "label", None) and command in {"open-new-tab", "new-tab", "close-tab", "target"}:
+    if getattr(args, "label", None) and command in {"open-new-tab", "new-tab", "close-tab", "target", "task", "session"}:
         from agent_browser.facade_common import emit_route_failure, reject_live_label, resolve_command_port
 
         route = resolve_command_port(args)
@@ -80,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         if route.get("live_label"):
             return reject_live_label(command, args)
         args.port = route["port"]
+        args.resolved_route = route
     elif getattr(args, "label", None) and command not in {
         "go", "do", "look", "eval", "fetch", "wait", "tabs", "list-tabs", "screenshot",
         "browser-cdp-command", "chrome-show", "chrome-hide",
@@ -114,6 +125,13 @@ def main(argv: list[str] | None = None) -> int:
             from agent_browser.state import migrate_legacy_state
 
             migrate_legacy_state()
+            from agent_browser.context_route import dispatch
+            from agent_browser.transport import close_pages
+
+            try:
+                return dispatch(args)
+            finally:
+                close_pages()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
         return 130

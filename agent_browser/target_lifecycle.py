@@ -23,7 +23,6 @@ from agent_browser.process_fingerprint import (
 from agent_browser.state import (
     add_owned_tabs,
     append_event,
-    prune_expired_leases,
     read_leases,
     read_owned_tabs,
     remove_lease,
@@ -69,54 +68,23 @@ def _session_id_for_owner(owner: str) -> str:
     return owner.removeprefix("session-") or SESSION_ID
 
 
-def _owned_live_target_ids(port: int, owner: str) -> set[str]:
-    live = live_tab_ids(port)
-    ids: set[str] = set()
-    if not owner:
-        return ids
-    for item in read_leases().get("leases", []):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("owner") or "") != owner:
-            continue
-        if int(item.get("port") or BRIDGE_PORT) != port:
-            continue
-        tid = str(item.get("targetId") or "")
-        if tid and tid in live:
-            ids.add(tid)
-    return ids
-
-
 def matching_tab(port: int, target: str, owner: str | None = None) -> dict[str, Any] | None:
+    """Only shared pages may be matched without an explicit context lease."""
     if not owner:
         return None
-    if not target or target in {"current", "about:blank"}:
-        current = current_session_lease(port) if owner == session_owner_str() else None
-        if current is None:
-            candidates = [
-                item
-                for item in read_leases().get("leases", [])
-                if isinstance(item, dict) and str(item.get("owner") or "") == owner
-                and int(item.get("port") or BRIDGE_PORT) == int(port)
-            ]
-            candidates.sort(key=lambda item: float(item.get("updatedAt") or 0), reverse=True)
-            current = candidates[0] if candidates else None
-        current_id = str((current or {}).get("targetId") or "")
-        return next((tab for tab in page_tabs(port) if tab_id(tab) == current_id), None)
-    allowed_ids = _owned_live_target_ids(port, owner)
-    if not allowed_ids:
+    leases = {
+        item["targetId"]: item
+        for item in read_leases(owner=owner, port=port)["leases"]
+        if item.get("targetId") and item.get("owner") == owner and item.get("port") == port
+        and not item.get("contextId")
+    }
+    if not leases:
         return None
-    for tab in page_tabs(port):
-        if tab_id(tab) not in allowed_ids:
-            continue
-        if tab_id(tab) == target:
-            return tab
-    for tab in page_tabs(port):
-        if tab_id(tab) not in allowed_ids:
-            continue
-        if urls_match(target, str(tab.get("url") or "")):
-            return tab
-    return None
+    available = [tab for tab in page_tabs(port) if tab_id(tab) in leases]
+    if not target or target in {"current", "about:blank"}:
+        return max(available, key=lambda t: leases[tab_id(t)].get("updatedAt", 0), default=None)
+    exact = next((tab for tab in available if tab_id(tab) == target), None)
+    return exact or next((tab for tab in available if urls_match(target, str(tab.get("url") or ""))), None)
 
 
 def lease_for_target(
@@ -180,7 +148,7 @@ def gc_orphan_leases(port: int = BRIDGE_PORT, *, owner: str | None = None) -> di
     # cannot be mistaken for stale leases by this collection pass.
     candidates = [
         item for item in read_leases(owner=owner, port=port).get("leases", [])
-        if isinstance(item, dict) and item.get("leaseId") and item.get("targetId")
+        if isinstance(item, dict) and item.get("leaseId") and item.get("targetId") and not item.get("contextId")
         and (owner is None or item.get("owner") == owner)
         and int(item.get("port") or BRIDGE_PORT) == int(port)
     ]
@@ -214,8 +182,12 @@ def gc_orphan_leases(port: int = BRIDGE_PORT, *, owner: str | None = None) -> di
     return result
 
 
-def current_session_lease(port: int = BRIDGE_PORT, *, role: str | None = None) -> dict[str, Any] | None:
-    """Most-recently-updated lease owned by the current session whose tab is alive."""
+def current_session_lease(
+    port: int = BRIDGE_PORT, *, role: str | None = None, context_id: str | None = None
+) -> dict[str, Any] | None:
+    """Most recent live page, with primary selection scoped to a single profile or context."""
+    if role == "primary" and context_id is None:
+        context_id = ""
     me = session_owner_str()
     candidates = [
         item
@@ -224,6 +196,7 @@ def current_session_lease(port: int = BRIDGE_PORT, *, role: str | None = None) -
         and str(item.get("owner") or "") == me
         and int(item.get("port") or BRIDGE_PORT) == int(port)
         and (role is None or str(item.get("role") or "secondary") == role)
+        and (context_id is None or item.get("contextId", "") == context_id)
     ]
     if not candidates:
         return None
@@ -246,65 +219,14 @@ def active_protected_target_ids(
     }
 
 
-def lease_expiry_and_protection(
-    *, prune_expired: bool = True, owner: str | None = None, port: int | None = None
-) -> tuple[set[str], set[str]]:
-    now = now_ts()
-    expired: set[str] = set()
-    protected: set[str] = set()
-    if prune_expired:
-        return prune_expired_leases(now, owner, port)
-    for item in read_leases(owner=owner, port=port).get("leases", []):
-        if not isinstance(item, dict):
-            continue
-        if owner is not None and str(item.get("owner") or "") != owner:
-            continue
-        if port is not None and int(item.get("port") or BRIDGE_PORT) != int(port):
-            continue
-        ttl = float(item.get("ttlSec") or 0)
-        updated = float(item.get("updatedAt") or 0)
-        tid = str(item.get("targetId") or "")
-        if ttl > 0 and updated > 0 and now - updated > ttl:
-            expired.add(tid)
-        elif tid and item.get("protected"):
-            protected.add(tid)
-    return expired, protected
-
-
-def owned_view(port: int = BRIDGE_PORT, *, owner: str | None = None) -> dict[str, Any]:
-    resolved_owner = owner or session_owner_str()
-    session_id = _session_id_for_owner(resolved_owner)
-    live = live_tab_ids(port)
-    indexed = [str(tid) for tid in read_owned_tabs(session_id) if str(tid)]
-    all_leases = [item for item in read_leases().get("leases", []) if isinstance(item, dict)]
-    leases = [
-        item
-        for item in all_leases
-        if str(item.get("owner") or "") == resolved_owner
-        and int(item.get("port") or BRIDGE_PORT) == int(port)
-    ]
-    current_lease_ids = {str(item.get("targetId") or "") for item in leases}
-    raw_owned = [target_id for target_id in indexed if target_id in current_lease_ids]
-    lease_owned = [str(item.get("targetId") or "") for item in leases if str(item.get("targetId") or "") in live]
-    owned = list(dict.fromkeys(lease_owned))
-    expired, protected = lease_expiry_and_protection(
-        prune_expired=False, owner=resolved_owner, port=port
-    )
-    return {
-        "live": live,
-        "rawOwned": raw_owned,
-        "owned": owned,
-        "staleOwned": [tid for tid in raw_owned if tid not in live],
-        "leases": leases,
-        "foreignOwned": {
-            str(item.get("targetId") or "")
-            for item in all_leases
-            if str(item.get("owner") or "") != resolved_owner
-            and int(item.get("port") or BRIDGE_PORT) == int(port)
-        },
-        "expired": expired,
-        "protected": protected,
-    }
+def owned_view(
+    port: int = BRIDGE_PORT, *, owner: str | None = None, tabs: list[dict] | None = None
+) -> dict[str, Any]:
+    """Scope the indexed read to this owner. Use the caller's exact page snapshot."""
+    live = live_tab_ids(port) if tabs is None else {tab_id(t) for t in tabs if t.get("type") == "page"}
+    leases = read_leases(owner=owner or session_owner_str(), port=port)["leases"]
+    owned = [row["targetId"] for row in leases if row["targetId"] in live]
+    return {"owned": owned, "leases": leases}
 
 
 def sync_owned_state(port: int = BRIDGE_PORT, *, owner: str | None = None) -> list[str]:
@@ -336,25 +258,24 @@ def _pick_eviction_candidates(
     owned: list[str], protected: set[str], max_owned: int, port: int = BRIDGE_PORT
 ) -> list[str]:
     """Evict only secondary/temp tabs, oldest first; primary tabs are stable."""
-    leases = {
-        str(item.get("targetId") or ""): item
-        for item in read_leases().get("leases", [])
-        if isinstance(item, dict)
-    }
+    overflow = max(len(owned) - int(max_owned), 0)
+    if not overflow:
+        return []
+    leases = {item["targetId"]: item for item in read_leases(owner=session_owner_str(), port=port)["leases"]}
     by_owner: dict[str, list[tuple[str, float]]] = {}
     for tid in owned:
         if tid in protected:
             continue
         lease = leases.get(tid)
-        owner = str(lease.get("owner") or "unknown") if lease else "unknown"
-        updated = float(lease.get("updatedAt") or 0) if lease else 0.0
-        role = str(lease.get("role") or "secondary") if lease else "secondary"
-        if role == "primary":
+        if not lease or lease.get("protected"):
+            continue
+        owner = str(lease.get("owner") or "unknown")
+        updated = float(lease.get("updatedAt") or 0)
+        if lease.get("role") == "primary" or lease.get("contextId"):
             continue
         by_owner.setdefault(owner, []).append((tid, updated))
     evictable = [item for owner_tids in by_owner.values() for item in owner_tids]
     evictable.sort(key=lambda x: x[1])
-    overflow = max(len(owned) - int(max_owned), 0)
     candidates = [tid for tid, _ in evictable[:overflow]]
     if len(candidates) < overflow:
         append_event("tab.cap_pressure", {"overflow": overflow, "evictable": len(evictable)})
@@ -393,6 +314,7 @@ def register_target_lease(
     ttl_sec: float = 0,
     protected: bool = False,
     role: str = "secondary",
+    context_id: str = "",
     port: int = BRIDGE_PORT,
 ) -> dict[str, Any]:
     tid = tab_id(target)
@@ -412,21 +334,11 @@ def register_target_lease(
     ]
     if existing is None and len(owner_leases) >= MAX_OWNED_TABS:
         raise RuntimeError(f"tab_capacity_exhausted:{MAX_OWNED_TABS}")
-    if role == "primary":
-        for item in owner_leases:
-            if (
-                str(item.get("role") or "") == "primary"
-                and str(item.get("targetId") or "") != tid
-            ):
-                upsert_lease(
-                    {
-                        **item,
-                        "role": "secondary",
-                        "policy": "primary-demoted",
-                        "updatedAt": now_ts(),
-                        "ttlSec": AB_SECONDARY_LEASE_TTL,
-                    }
-                )
+    if context_id:
+        from agent_browser import context_store
+
+        ttl_sec = context_store.require(context_id, int(port), session=session_id)["ttl_sec"]
+    # Primary demotion is atomic with the upsert, scoped by session, port and context.
     same_owner = bool(existing) and str(existing.get("owner") or "") == resolved_owner
     lease = {
         "leaseId": str(existing.get("leaseId") if existing else uuid.uuid4().hex),
@@ -434,8 +346,9 @@ def register_target_lease(
         "owner": resolved_owner,
         "sessionId": session_id,
         "port": int(port),
-        "ownerPpid": int(existing.get("ownerPpid") if same_owner and existing else ppid),
-        "ownerPpidStart": int(existing.get("ownerPpidStart") if same_owner and existing else ppid_start),
+        **({"contextId": context_id} if context_id else {}),
+        "ownerPpid": int(existing.get("ownerPpid", ppid) if same_owner and existing else ppid),
+        "ownerPpidStart": int(existing.get("ownerPpidStart", ppid_start) if same_owner and existing else ppid_start),
         "purpose": purpose or "general",
         "role": role,
         "policy": policy,
@@ -472,6 +385,7 @@ def resolve_target(
     ttl_sec: float = 0,
     protected: bool = False,
     role: str = "secondary",
+    context_id: str = "",
 ) -> dict[str, Any]:
     target = target or "current"
     open_policy = open_policy or "reuse"
@@ -479,6 +393,8 @@ def resolve_target(
     matched = "none"
     tab: dict[str, Any] | None = None
     resolved_owner = owner or session_owner_str()
+    if context_id and open_policy != "new":
+        raise ValueError("isolated_page_requires_exact_context")
     if open_policy in {"reuse", "reuse-or-new"}:
         tab = matching_tab(port, target, owner=resolved_owner)
         matched = "existing" if tab else "none"
@@ -493,7 +409,12 @@ def resolve_target(
                 "recovery": "close or release a secondary target owned by this session",
             }
         new_url = target if target and target not in {"current"} else "about:blank"
-        created_result = cdp.new_tab(port, new_url)
+        if context_id:
+            from agent_browser.browser_context import new_page
+
+            created_result = new_page(port, context_id)
+        else:
+            created_result = cdp.new_tab(port, new_url)
         if not created_result.get("ok"):
             return {"ok": False, "error": created_result.get("error") or "tab_open_failed"}
         tab = created_result.get("tab") if isinstance(created_result.get("tab"), dict) else {}
@@ -512,12 +433,19 @@ def resolve_target(
             ttl_sec=effective_ttl,
             protected=protected,
             role=role,
+            context_id=context_id,
             port=port,
         )
     except RuntimeError as exc:
         if created and tid:
             cdp.close_tab(port, tid)
         return {"ok": False, "error": str(exc).split(":", 1)[0], "detail": str(exc), "targetId": tid}
+    if created and context_id and new_url != "about:blank":
+        navigation = cdp.navigate_tab(port, tid, new_url)
+        if not navigation.get("ok"):
+            return {"ok": False, "error": "navigation_failed", "targetId": tid,
+                    "contextId": context_id, "detail": navigation, "lease": lease}
+        tab = {**tab, "url": new_url}
     owned_after = sync_owned_state(port, owner=resolved_owner)
     return {
         "ok": True,

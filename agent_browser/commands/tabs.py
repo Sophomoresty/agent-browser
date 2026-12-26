@@ -18,6 +18,7 @@ from agent_browser.state import (
 )
 from agent_browser.target_lifecycle import (
     current_session_lease,
+    lease_for_target,
     owned_view,
     register_target_lease,
     release_target,
@@ -66,7 +67,9 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
     tabs = cdp.tab_snapshot(route["port"])
     if tabs is None:
         return fail("list-tabs", "tab list unavailable", error_class="tab_list_unavailable")
-    view = owned_view(route["port"])
+    if hasattr(args, "visible_targets"):
+        tabs = [tab for tab in tabs if tab["id"] in args.visible_targets]
+    view = owned_view(route["port"], tabs=tabs)
     owned = set(view["owned"])
     leases = {str(item.get("targetId") or ""): item for item in view["leases"] if isinstance(item, dict)}
     compact_tabs = []
@@ -89,10 +92,13 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
                     "ttlSec",
                 )
             }
+            if leases[tid].get("contextId"):
+                item["lease"]["contextId"] = leases[tid]["contextId"]
         compact_tabs.append(item)
     return emit(
         make(
-            True, "list-tabs", "tabs listed", data={"count": len(tabs), "ownedCount": len(owned), "tabs": compact_tabs}
+            True, "list-tabs", "tabs listed", data={"count": len(tabs), "ownedCount": len(owned), "tabs": compact_tabs,
+                                 **({"contexts": args.contexts} if getattr(args, "contexts", None) else {})}
         ),
     )
 
@@ -149,6 +155,15 @@ def cmd_close_tab(args: argparse.Namespace) -> int:
         owner=session_owner_str(),
     )
     ok = bool(result.get("ok"))
+    if ok and getattr(args, "context_lease", None) is not None:
+        from agent_browser.browser_context import after_close
+        from agent_browser.context_store import ContextError
+
+        try:
+            result["context"] = after_close(args.context_lease)
+        except ContextError as exc:
+            ok = False
+            result.update(ok=False, error=exc.code, contextId=args.context_lease["context_id"])
     return emit(
         make(
             ok, "close-tab", "tab closed" if ok else "tab cleanup failed",
@@ -176,7 +191,7 @@ def cmd_target(args: argparse.Namespace) -> int:
         else:
             lease = current_session_lease(port)
         target_id = str((lease or {}).get("targetId") or "")
-        if lease:
+        if lease and not lease.get("contextId"):
             lease = touch_lease(str(lease.get("leaseId") or ""), session_owner_str())
             if not lease or lease.get("targetId") != target_id or int(lease.get("port") or BRIDGE_PORT) != port:
                 return fail("target.current", "target lease changed", error_class="stale_target_lease",
@@ -193,7 +208,10 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "owner": session_owner_str(),
                     "target": _tab_summary(tab or {}),
                     "targetId": target_id,
-                    "lease": lease,
+                    "lease": {k: v for k, v in (lease or {}).items() if k in {
+                        "leaseId", "owner", "sessionId", "port", "targetId", "contextId",
+                        "purpose", "role", "policy", "protected", "ttlSec"
+                    }},
                     "port": port,
                 },
                 failure=None if ok else {"error_class": "session_has_no_tab_lease", "symptoms": [session_owner_str()]},
@@ -206,10 +224,7 @@ def cmd_target(args: argparse.Namespace) -> int:
         if not tab:
             result = {"ok": False, "error": "tab_no_match", "targetId": target_id}
         else:
-            existing = next(
-                (item for item in read_leases().get("leases", []) if str(item.get("targetId") or "") == target_id),
-                None,
-            )
+            existing = lease_for_target(target_id)
             if existing and str(existing.get("owner") or "") != session_owner_str():
                 result = {
                     "ok": False,
@@ -225,6 +240,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         owner=session_owner_str(),
                         purpose="adopt",
                         policy="explicit-adopt",
+                        protected=True,
                         role=role,
                         port=port,
                     )
@@ -267,32 +283,66 @@ def cmd_session(args: argparse.Namespace) -> int:
     if action == "current":
         args.target_command = "current"
         return cmd_target(args)
+    from agent_browser import browser_context, context_store
+
+    if action == "close-context":
+        row = context_store.require(args.context_id, port)
+        result = browser_context.dispose(row)
+        return emit(make(True, "session.close-context", "temporary context disposed", data=result))
     if action == "destroy":
         target_session = str(getattr(args, "name", "") or "")
         target_owner = f"session-{target_session}"
-        if target_owner == session_owner_str() and not bool(getattr(args, "force", False)):
+        if target_owner != session_owner_str():
+            return fail("session.destroy", "session owner mismatch", error_class="foreign_session")
+        if not bool(getattr(args, "force", False)):
             return emit(
                 make(False, "session.destroy", "refusing to destroy current session without --force", data={"sessionId": target_session}),
             )
         leases = [
             item for item in read_leases(owner=target_owner).get("leases", [])
-            if isinstance(item, dict) and str(item.get("owner") or "") == target_owner
+            if isinstance(item, dict) and str(item.get("owner") or "") == target_owner and not item.get("contextId")
         ]
+        scopes = context_store.owned(session=target_session)
+        if getattr(args, "scoped_destroy", False) and (
+            any(item["port"] != port for item in leases) or any(row["port"] != port for row in scopes)
+        ):
+            return fail("session.destroy", "session spans other ports", error_class="session_scope_mismatch",
+                        recovery=f"agent-browser-cli tabs --port {port}")
         closed: list[str] = []
+        released: list[str] = []
         failed = []
         removed = 0
+        disposed, pending = [], []
+        for row in scopes:
+            try:
+                result = browser_context.dispose(row, reason="session_destroy")
+            except context_store.ContextError as exc:
+                pending.append({"contextId": row["context_id"], "port": row["port"], "error": exc.code})
+                continue
+            disposed.append(result["contextId"])
+            closed.extend(result["closedTabs"])
+            removed += result["leasesRemoved"]
         for item in leases:
+            borrowed = item.get("purpose") == "adopt" or bool(item.get("protected"))
             result = release_target(
                 lease_id=item["leaseId"], target_id=item["targetId"], owner=target_owner,
-                port=int(item.get("port") or port), close=True,
+                port=int(item.get("port") or port), close=not borrowed,
             )
+            if borrowed and result["ok"]:
+                released.append(item["targetId"])
             closed.extend(result["closed"])
             removed += len(result["removed"])
             if not result["ok"]:
                 failed.append({"targetId": item["targetId"], "error": result["error"]})
         data = {"sessionId": target_session, "closedTabs": closed, "leasesRemoved": removed}
-        if failed or not delete_session(target_session, if_empty=True):
-            error = "session_cleanup_failed" if failed else "session_changed"
+        if released:
+            data["releasedTabs"] = released
+        if disposed:
+            data["disposedContexts"] = disposed
+        if pending:
+            data["failedContexts"] = pending
+        if failed or pending or not delete_session(target_session, if_empty=True):
+            error = "session_cleanup_failed" if failed or pending else "session_changed"
             if failed:
                 data["failedTargets"] = failed
             return emit(make(False, "session.destroy", "session cleanup incomplete", data=data,

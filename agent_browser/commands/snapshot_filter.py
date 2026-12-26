@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 
-
 def build_filter_script(
     *,
     interactive_only: bool = False,
@@ -60,7 +59,7 @@ def build_filter_script(
     const base = {{
       ref: '@e' + (i + 1),
       tag: e.tagName.toLowerCase(),
-      text: norm(e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || '').slice(0, 160),
+      text: norm(e.innerText || (!['password', 'hidden'].includes(e.type) && e.value) || e.getAttribute('aria-label') || e.getAttribute('title') || '').slice(0, 160),
     }};
     if (opts.compact) {{
       base.role = e.getAttribute('role') || '';

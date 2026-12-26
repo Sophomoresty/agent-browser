@@ -12,7 +12,7 @@
 // harmlessly, which keeps it navigation-safe under stateless CDP eval.
 
 (function () {
-  if (window.__ab_simphtml && window.__ab_simphtml.__v === 1) return;
+  if (window.__ab_simphtml && window.__ab_simphtml.__v === 3) return;
 
   // ---- optHTML: GA's token-optimized simplified-DOM builder --------------
   function optHTML(text_only) {
@@ -29,7 +29,11 @@
         }
         if (sourceNode.nodeType === 3) return sourceNode.cloneNode(false);
         const clone = sourceNode.cloneNode(false);
-        if ((sourceNode.tagName === 'INPUT' || sourceNode.tagName === 'TEXTAREA') && sourceNode.value) clone.setAttribute('value', sourceNode.value);
+        if (sourceNode.tagName === 'INPUT' && ['password', 'hidden'].includes(sourceNode.type)) {
+          clone.removeAttribute('value');
+        } else if ((sourceNode.tagName === 'INPUT' || sourceNode.tagName === 'TEXTAREA') && sourceNode.value) {
+          clone.setAttribute('value', sourceNode.value);
+        }
         if (sourceNode.tagName === 'INPUT' && (sourceNode.type === 'radio' || sourceNode.type === 'checkbox') && sourceNode.checked) clone.setAttribute('checked', '');
         else if (sourceNode.tagName === 'SELECT' && sourceNode.value) clone.setAttribute('data-selected', sourceNode.value);
 
@@ -249,7 +253,6 @@
     return root.outerHTML;
   }
 
-  // PLACEHOLDER_REST
   // ---- collectRefs: interactive-element refs with cssSelector targeting ---
   const INTERACTIVE_SEL = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[onclick],[tabindex]';
 
@@ -301,20 +304,25 @@
   }
 
   function collectRefs(limit) {
-    const nodes = Array.from(document.querySelectorAll(INTERACTIVE_SEL)).filter(isVisibleEl).slice(0, limit || 200);
+    const nodes = [];
+    for (const el of document.querySelectorAll(INTERACTIVE_SEL)) {
+      if (isVisibleEl(el)) nodes.push(el);
+      if (nodes.length >= limit) break;
+    }
     return nodes.map((e, i) => {
       const r = e.getBoundingClientRect();
       const tag = e.tagName.toLowerCase();
+      const sensitive = tag === 'input' && ['password', 'hidden'].includes(e.type);
       const ref = {
         ref: '@e' + (i + 1),
         id: e.id || null,
         tag: tag,
-        text: (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 160),
+        text: (e.innerText || (!sensitive && e.value) || e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 160),
         href: e.href || null,
         name: e.getAttribute('name') || null,
         type: e.getAttribute('type') || null,
         rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
-        currentValue: ('value' in e) ? (e.value != null ? String(e.value).slice(0, 200) : '') : null,
+        currentValue: !sensitive && ('value' in e) ? (e.value != null ? String(e.value).slice(0, 200) : '') : null,
         checked: (e.type === 'checkbox' || e.type === 'radio') ? !!e.checked : null,
         selectedOption: tag === 'select' ? (e.options && e.selectedIndex >= 0 ? (e.options[e.selectedIndex].textContent || '').trim().slice(0, 120) : '') : null,
         occluded: isOccluded(e, r),
@@ -332,8 +340,10 @@
     let htmlError = null;
     let refsError = null;
     try {
-      if (opts.text_only) { text = optHTML(true); }
-      else { html = optHTML(false); }
+      if (!opts.refs_only) {
+        if (opts.text_only) text = optHTML(true);
+        else html = optHTML(false);
+      }
     } catch (err) {
       // Surface the error instead of silently returning empty html — the Python
       // layer can then tell a crash apart from a genuinely empty simplification.
@@ -356,5 +366,5 @@
   }
 
   window.__ab_simphtml = run;
-  window.__ab_simphtml.__v = 1;
+  window.__ab_simphtml.__v = 3;
 })();

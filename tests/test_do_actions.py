@@ -152,23 +152,20 @@ def test_dispatch_routes_select(monkeypatch):
 def test_oopif_frame_uses_iframe_cdp_target(monkeypatch):
     evals = []
 
+    from contextlib import nullcontext
+
+    class Frame:
+        def call(self, method, **kwargs):
+            return {
+                "DOM.getDocument": {"root": {"nodeId": 1}},
+                "DOM.querySelector": {"nodeId": 2},
+                "DOM.describeNode": {"node": {"frameId": "IFRAME"}},
+            }[method]
+
+    monkeypatch.setattr(do_actions.cdp, "page_connection", lambda port, tid: nullcontext(Frame()))
+
     def fake_eval(port, tid, expr, timeout=10):
         evals.append((tid, expr[:80]))
-        if "document.querySelector" in expr and "src" in expr:
-            return {
-                "ok": True,
-                "response": {
-                    "result": {
-                        "result": {
-                            "value": {
-                                "src": "https://js.stripe.com/v3/pay.html",
-                                "title": "安全支付输入框",
-                                "name": "__privateStripeFrame1",
-                            }
-                        }
-                    }
-                },
-            }
         return {
             "ok": True,
             "response": {"result": {"result": {"value": {"ok": True, "action": "fill", "tag": "input"}}}},
@@ -180,6 +177,10 @@ def test_oopif_frame_uses_iframe_cdp_target(monkeypatch):
         "tabs",
         lambda port: [
             {"id": "PARENT", "type": "page", "url": "https://grok.com/plans"},
+            {
+                "id": "OTHER", "type": "iframe",
+                "url": "https://js.stripe.com/v3/pay.html#hash",
+            },
             {
                 "id": "IFRAME",
                 "type": "iframe",

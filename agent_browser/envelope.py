@@ -98,11 +98,13 @@ def emit(
 
 
 def _bounded_payload(payload: dict[str, Any], budget: int) -> dict[str, Any]:
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = {}
     retained = {
         key: value
         for key, value in data.items()
-        if key in {"sessionId", "targetId", "leaseId", "counts", "artifact", "artifacts", "error"}
+        if key in {"sessionId", "targetId", "contextId", "scope", "leaseId", "counts", "artifact", "artifacts", "error"}
     }
     truncated = _truncate_data(retained or data, max(budget - 300, 50))
     return {

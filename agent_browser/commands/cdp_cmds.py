@@ -59,6 +59,11 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
             error_class='invalid_args',
             recovery='agent-browser-cli browser-cdp-command <method> --params-json <json-object-or-file>',
         )
+    if method in {
+        "Browser.close", "Browser.setDownloadBehavior", "Page.setDownloadBehavior", "Page.close", "Page.bringToFront",
+    } or method.startswith("Target.") or "browserContextId" in params:
+        return fail(COMMAND, "managed lifecycle requires exact leases", error_class="managed_lifecycle_required",
+                    recovery="agent-browser-cli tabs")
     route = resolve_command_port(args)
     if not route.get('ok'):
         return emit_route_failure(COMMAND, route, args)
@@ -70,7 +75,7 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
         if getattr(args, "tab", None):
             return fail(COMMAND, "browser-scoped method cannot target a tab", error_class="invalid_args")
         scope = 'browser'
-        # The facade shim has no browser endpoint; talk to Chrome directly.
+        # Keep browser-scoped diagnostics on the direct managed endpoint.
         if port == BRIDGE_PORT:
             port = CHROME_PORT
         info = cdp.version(port)

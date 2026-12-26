@@ -6,17 +6,24 @@ import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Any
 
+from .context_store import ContextError
 from .node_runtime import node_env
+from .transport import Connection as Connection
+from .transport import open_page
 
-_POOL_BYPASS_METHOD_PREFIXES = (
-    "Input.",
-)
-_POOL_BYPASS_METHODS = {
-    "Page.bringToFront",
-}
-# Methods above bypass the persistent connection pool to avoid focus/input races.
+
+@contextmanager
+def page_connection(port: int, target_id: str):
+    if not target_id or not any(t.get("id") == target_id and t.get("type") == "page" for t in tabs(port)):
+        raise ContextError("tab_not_found")
+    client = open_page(port, target_id)
+    try:
+        yield client
+    finally:
+        client.close()
 
 
 def http_json(port: int, path: str, timeout: float = 3.0) -> Any:
@@ -51,26 +58,19 @@ def tabs(port: int) -> list[dict[str, Any]]:
 
 def new_tab(port: int, url: str = "about:blank", *, background: bool = True) -> dict[str, Any]:
     """Create exactly one target. Never open a foreground tab after an uncertain reply."""
-    info = version(port)
-    browser_ws = info.get("webSocketDebuggerUrl") if info else None
-    if browser_ws:
-        resp = node_cdp_call(
-            browser_ws,
-            "Target.createTarget",
-            {"url": url, "background": bool(background)},
-            timeout=8.0,
-        )
-        if resp.get("ok"):
-            target_id = ((resp.get("response") or {}).get("result") or {}).get("targetId")
-            if target_id:
-                # Resolve the new target back to the /json/list shape so callers
-                # keep getting webSocketDebuggerUrl, type, title, url.
-                for tab in tabs(port):
-                    if tab.get("id") == target_id:
-                        return {"ok": True, "tab": tab}
-                return {"ok": True, "tab": {"id": target_id, "url": url, "type": "page", "title": ""}}
-        return {"ok": False, "error": resp.get("error") or "target_creation_unconfirmed"}
-    return {"ok": False, "error": "browser_endpoint_unavailable"}
+    from agent_browser.browser_context import browser
+
+    try:
+        with browser(port) as client:
+            target_id = client.call(
+                "Target.createTarget", url=url, background=bool(background), focus=False, _timeout=8
+            ).get("targetId")
+    except ContextError as exc:
+        return {"ok": False, "error": exc.code}
+    if not isinstance(target_id, str) or not target_id:
+        return {"ok": False, "error": "target_creation_unconfirmed"}
+    tab = next((t for t in tabs(port) if t["id"] == target_id), None)
+    return {"ok": True, "tab": tab or {"id": target_id, "url": url, "type": "page", "title": ""}}
 
 
 def close_tab(port: int, target_id: str) -> bool:
@@ -98,72 +98,47 @@ def close_tab(port: int, target_id: str) -> bool:
 def tab_cdp_call(
     port: int, target_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0
 ) -> dict[str, Any]:
-    # Fast path: use python websockets persistent connection pool (no per-call node spawn).
-    # Falls back to node subprocess on connection errors or non-default ports.
-    from agent_browser.config import BRIDGE_PORT
+    # The pool is keyed by (port, target), including registered named instances.
     from agent_browser.transport import ws_cdp_call
 
-    if port == BRIDGE_PORT or port == BRIDGE_PORT - 1:
-        # Input.* methods need page focus, bringToFront can race with pool reconnect
-        bypass_pool = method in _POOL_BYPASS_METHODS or any(
-            method.startswith(prefix) for prefix in _POOL_BYPASS_METHOD_PREFIXES
-        )
-        if not bypass_pool:
-            result = ws_cdp_call(target_id, method, params, chrome_port=port, timeout=timeout)
-            if result.get("ok"):
-                return result
-            # transport error (target not found / connection closed) -> fallback
-
-    tab = next((t for t in tabs(port) if t.get("id") == target_id), None)
-    if not tab or not tab.get("webSocketDebuggerUrl"):
-        return {"ok": False, "error": "tab_not_found", "targetId": target_id}
-    return node_cdp_call(tab["webSocketDebuggerUrl"], method, params or {}, timeout=timeout)
+    result = ws_cdp_call(target_id, method, params, chrome_port=port, timeout=timeout)
+    if result.get("ok") or result.get("response"):
+        return result
+    targets = tab_snapshot(port)
+    if targets is not None and not any(t.get("id") == target_id for t in targets):
+        return {"ok": False, "error": "tab_not_found", "targetId": target_id, "outcome": "unknown"}
+    return {**result, "outcome": "unknown"}
 
 
 def dispatch_input(
     port: int, target_id: str, prepare: str, method: str, events: Callable[[dict], list[dict]]
 ) -> dict[str, Any]:
     """Measure the element after focusing the renderer. No OS activation or input replay."""
-    from websockets.exceptions import WebSocketException
-    from websockets.sync.client import connect
-
-    ws = next((t.get("webSocketDebuggerUrl") for t in tabs(port) if t.get("id") == target_id), None)
-    if not ws:
-        return {"ok": False, "error": "tab_not_found"}
     attempted = False
     stage = "focus"
     try:
-        with connect(ws, open_timeout=5, close_timeout=1) as socket:
-            def send(seq, command, params):
-                socket.send(json.dumps({"id": seq, "method": command, "params": params}))
-                deadline = time.monotonic() + 8
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(stage)
-                    reply = json.loads(socket.recv(timeout=remaining))
-                    if reply.get("id") == seq:
-                        if "error" in reply or "result" not in reply:
-                            raise ValueError("CDP rejected input")
-                        return reply["result"]
-
-            send(1, "Emulation.setFocusEmulationEnabled", {"enabled": True})
+        # Focus emulation is socket-scoped. Closing this one connection resets
+        # it without disturbing another client, even on partial input failure.
+        with page_connection(port, target_id) as client:
+            client.call("Emulation.setFocusEmulationEnabled", enabled=True, _timeout=8)
             stage = "prepare"
-            response = send(2, "Runtime.evaluate", {"expression": prepare, "returnByValue": True, "awaitPromise": True})
+            response = client.call(
+                "Runtime.evaluate", expression=prepare, returnByValue=True, awaitPromise=True, _timeout=8
+            )
             value = response.get("result", {}).get("value")
             if not isinstance(value, dict) or "exceptionDetails" in response:
                 return {"ok": False, "error": "input_prepare_failed"}
             if not value.get("ok"):
                 return value
-            for seq, event in enumerate(events(value), 3):
+            for event in events(value):
                 stage = event["type"]
                 if stage != "mouseMoved":
                     attempted = True
-                send(seq, method, event)
+                client.call(method, _timeout=8, **event)
             return value
-    except (WebSocketException, OSError, ValueError, EOFError) as exc:
-        return {"ok": False, "error": "input_unconfirmed", "event": stage,
-                "dispatchAttempted": attempted, "detail": type(exc).__name__}
+    except ContextError as exc:
+        return {"ok": False, "error": "input_unconfirmed" if attempted else exc.code, "event": stage,
+                "dispatchAttempted": attempted, "detail": exc.code}
 
 
 def eval_tab(

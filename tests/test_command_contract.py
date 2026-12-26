@@ -1,4 +1,5 @@
 """Public discovery, explicit selection and visibility are operational contracts."""
+import argparse
 import json
 
 import pytest
@@ -138,13 +139,21 @@ def test_default_reuse_does_not_unhide_existing_chrome(monkeypatch):
 
 
 def test_no_foreground_fallback_after_unconfirmed_create(monkeypatch):
+    from agent_browser import browser_context
+
     seen = []
-    monkeypatch.setattr(cdp, "version", lambda port: {"webSocketDebuggerUrl": "ws://local"})
-    monkeypatch.setattr(cdp, "node_cdp_call", lambda ws, method, params, timeout:
-                        seen.append((method, params)) or {"ok": False, "error": "timeout"})
+
+    def unconfirmed(self, method, **params):
+        seen.append((method, params))
+        raise browser_context.ContextError("context_cdp_unconfirmed")
+
+    monkeypatch.setattr(browser_context, "endpoint", lambda port: "/devtools/browser/lab")
+    monkeypatch.setattr(browser_context.Browser, "__init__", lambda *a: None)
+    monkeypatch.setattr(browser_context.Browser, "call", unconfirmed)
+    monkeypatch.setattr(browser_context.Browser, "close", lambda self: None)
     monkeypatch.setattr(cdp.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("foreground fallback"))
     assert not cdp.new_tab(1)["ok"]
-    assert seen == [("Target.createTarget", {"url": "about:blank", "background": True})]
+    assert seen == [("Target.createTarget", {"url": "about:blank", "background": True, "focus": False, "_timeout": 8})]
 
 
 def test_instance_launch_has_no_status_page_or_proxy_in_url(monkeypatch, tmp_path):
@@ -155,7 +164,9 @@ def test_instance_launch_has_no_status_page_or_proxy_in_url(monkeypatch, tmp_pat
     monkeypatch.setattr(bridge, "extra_extension_paths", lambda: [])
     argv = []
     monkeypatch.setattr(bridge, "posix_spawn_chrome", lambda app, args: argv.extend(args))
-    monkeypatch.setattr(cdp, "wait_version", lambda *a, **kw: {"Browser": "mock"})
+    monkeypatch.setattr(cdp, "wait_version", lambda *a, **kw: {
+        "Browser": "mock", "webSocketDebuggerUrl": "ws://127.0.0.1:19231/devtools/browser/new",
+    })
     monkeypatch.setattr(bridge, "_load_unpacked_via_cdp", lambda *a, **kw: [{"ok": True}])
     monkeypatch.setattr(bridge, "set_extension_health", lambda *a, **kw: None)
     monkeypatch.setattr(instances, "save_instances", lambda entries: None)
@@ -198,6 +209,29 @@ def test_broken_registry_is_not_overwritten(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         instances.instance_up("sample")
     assert path.read_text() == "{"
+
+
+def test_instance_route_rejects_a_reused_port_and_checks_legacy_profile(monkeypatch):
+    from agent_browser.facade_common import resolve_command_port
+
+    entry = {"port": 19233, "profile": "alpha", "browser_id": "/devtools/browser/original"}
+    monkeypatch.setattr(instances, "IS_DARWIN", True)
+    monkeypatch.setattr(instances, "load_instances", lambda: {"alpha": entry})
+    monkeypatch.setattr(instances.cdp, "version", lambda port: {
+        "Browser": "Chrome", "webSocketDebuggerUrl": "ws://127.0.0.1:19233/devtools/browser/replaced",
+    })
+    monkeypatch.setattr(instances.bridge, "chrome_launch_diagnostics", lambda p: {"commandLine": "--user-data-dir=alpha"})
+    monkeypatch.setattr(instances, "_has_context_lease", lambda p: False)
+    monkeypatch.setattr(instances.bridge, "_terminate_stale_managed_chrome", lambda p: pytest.fail("wrong process"))
+    assert resolve_command_port(argparse.Namespace(label="alpha"))["error_class"] == "instance_not_running"
+    assert instances.instance_down("alpha")["error"] == "instance_profile_mismatch"
+    assert not instances.instance_list()["instances"][0]["alive"]
+    entry["browser_id"] = "/devtools/browser/replaced"
+    assert instances.running_port_for_label("alpha") == 19233
+    del entry["browser_id"]
+    assert instances.running_port_for_label("alpha") == 19233
+    entry["profile"] = "alp"
+    assert instances.running_port_for_label("alpha") is None
 
 
 def test_instance_down_does_not_stop_a_reassigned_port(monkeypatch):

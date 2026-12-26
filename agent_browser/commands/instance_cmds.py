@@ -14,6 +14,7 @@ def cmd_instance_up(args: argparse.Namespace) -> int:
         name=args.name,
         proxy=getattr(args, "proxy", None),
         visible=visible,
+        headless=bool(getattr(args, "headless", False)),
         stealth=bool(getattr(args, "stealth", False)),
     )
     msg = f"instance '{args.name}' started (port {result.get('port')})" if result.get("ok") else result.get("error", "failed")

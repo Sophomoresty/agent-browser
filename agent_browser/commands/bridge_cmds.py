@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import argparse
 
-from agent_browser import bridge, cdp, cdp_session, live
+from agent_browser import bridge, browser_context, cdp, cdp_session, live
 from agent_browser.config import CHROME_PORT
 from agent_browser.envelope import emit, fail, make
 from agent_browser.target_lifecycle import owned_view
+
+
+def _fields(data: dict, *keys: str) -> dict:
+    return {k: data[k] for k in keys if k in data and data[k] is not None}
+
+
+def _session_status(data: dict) -> dict:
+    return _fields(data, "ok", "port", "targetPort", "target_port", "sessionCount", "error")
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
@@ -18,6 +26,8 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
         visible=visible if getattr(args, "visible", False) or not visible else None,
         stealth=stealth_requested,
     )
+    if state.get("error") == "browser_has_context_leases":
+        return fail("bridge-up", state["error"], error_class=state["error"], recovery="agent-browser-cli tabs")
     live_state = live.start_live_bridge(args.live_port)
     state["live"] = live_state
     session_state = cdp_session.ensure_session(
@@ -25,9 +35,9 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
         target_port=args.port,
         force_restart=bool(getattr(args, "force_restart", False)),
     )
-    state["cdpSession"] = session_state
+    state["cdpSession"] = _session_status(session_state)
     launch = bridge.chrome_launch_diagnostics(args.chrome_port)
-    state["launchDiagnostics"] = launch
+    state["launchDiagnostics"] = _fields(launch, "ok", "agentReady", "port", "missingAgentFlags", "visibleMode")
     agent_ready = bool(launch.get("agentReady", launch.get("ok")))
     stealth_ready = bool(launch.get("stealthReady"))
     window = state.get("show" if visible else "hide", {})
@@ -82,20 +92,19 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
     chrome_info = cdp.version(CHROME_PORT)
     ext = bridge._windows_extension_dir()
     launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
-    owned = owned_view(args.port)["owned"] if info else []
-    target_info = None
-    ext_targets = []
-    if info and info.get("webSocketDebuggerUrl"):
-        target_info = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.getTargets", {}, timeout=10)
-        target_infos = (
-            target_info.get("response", {}).get("result", {}).get("targetInfos", []) if target_info.get("ok") else []
-        )
-        ext_targets = [
-            t
-            for t in target_infos
-            if t.get("url", "").startswith("chrome-extension://")
-            or t.get("type") in {"service_worker", "background_page"}
-        ]
+    owned = owned_view(args.port, tabs=tabs)["owned"] if info else []
+    probe_ok = False
+    extension_count = 0
+    same_browser = False
+    if info and chrome_info:
+        try:
+            same_browser = browser_context.endpoint(args.port) == browser_context.endpoint(CHROME_PORT)
+            with browser_context.browser(args.port) as client:
+                targets = client.targets()
+            extension_count = sum(1 for t in targets.values() if t.get("url", "").startswith("chrome-extension://"))
+            probe_ok = True
+        except browser_context.ContextError:
+            pass
     agent_ready = bool(launch.get("agentReady", launch.get("ok")))
     session_target_port = (
         int(session_state.get("targetPort") or session_state.get("target_port") or 0) if session_state.get("ok") else 0
@@ -107,26 +116,24 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         and bool(ext.get("ok"))
         and bool(launch.get("ok"))
         and agent_ready
-        and session_port_ok
+        and session_port_ok and same_browser and probe_ok
     )
     data = {
         "port": args.port,
         "chrome_port": CHROME_PORT,
         "devtools_reachable": bool(info),
         "target_devtools_reachable": bool(chrome_info),
-        "proxy_matches_target": bool(info and chrome_info and info.get("Browser") == chrome_info.get("Browser")),
-        "tab_count": len(tabs),
+        "proxy_matches_target": same_browser,
+        "tab_count": sum(1 for t in tabs if t.get("type") == "page"),
         "owned_tab_count": len(owned),
-        "version_info": info,
-        "target_version_info": chrome_info,
-        "managedExtension": ext,
-        "launch": launch,
-        "extension_target_count": len(ext_targets),
-        "extension_targets": ext_targets[:5],
-        "target_probe": target_info,
-        "live": live_state,
-        "live_link": live_link,
-        "cdpSession": session_state,
+        "version_info": _fields(info or {}, "Browser", "Protocol-Version"),
+        "managedExtension": _fields(ext, "ok", "error"),
+        "launch": _fields(launch, "ok", "agentReady", "port", "missingAgentFlags", "visibleMode", "headless"),
+        "extension_target_count": extension_count,
+        "target_probe": {"ok": probe_ok},
+        "live": _fields(live_state, "ok", "port", "status"),
+        "live_link": _fields(live_link, "ok", "port", "session_count"),
+        "cdpSession": _session_status(session_state),
         "cdpSessionTargetPortOk": session_port_ok,
     }
     recovery = (
@@ -137,6 +144,9 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
     if session_state.get("ok") and not session_port_ok:
         error_class = "cdp_session_target_port_mismatch"
         symptoms = [f"cdp session targetPort={session_target_port} expected={int(args.port)}"]
+    elif info and chrome_info and not (same_browser and probe_ok):
+        error_class = "browser_endpoint_mismatch" if not same_browser else "target_probe_failed"
+        symptoms = ["verify managed bridge and browser identity before acting"]
     else:
         error_class = "stale_launch_flags" if launch.get("ok") and not agent_ready else "bridge_not_ready"
         symptoms = launch.get("missingAgentFlags") or ["bridge, target Chrome, extension, or live link is not ready"]
@@ -158,10 +168,13 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
     label = getattr(args, "label", None)
     port = CHROME_PORT
     if label:
-        from agent_browser.instances import running_port_for_label
+        from agent_browser.instances import load_instances, running_port_for_label
 
         instance_port = running_port_for_label(label)
         if instance_port:
+            if load_instances().get(label, {}).get("headless"):
+                return fail(command, "headless instance has no window", error_class="headless_instance",
+                            recovery="agent-browser-cli instance-list")
             port = instance_port
         elif label != "managed":
             return fail(

@@ -18,16 +18,14 @@ def test_uploads_darwin_uses_posix_path(monkeypatch, tmp_path):
     assert "AppData" not in result["windowsPaths"][0]
 
 
-def test_downloads_darwin_uses_posix_path(monkeypatch, tmp_path):
+def test_downloads_darwin_uses_posix_path(tmp_path):
     from agent_browser import downloads
 
-    monkeypatch.setattr(downloads, "IS_DARWIN", True)
     output = tmp_path / "out" / "file.bin"
-    paths = downloads._prepare_download_paths(output)
-    assert paths["copy_back"] is False
-    assert paths["expected"] == output
-    assert paths["download_dir_win"] == str(output.parent)
-    assert "AppData" not in str(paths["download_dir_win"])
+    result = downloads.browser_download("data:,local", output)
+    assert result["ok"] and result["path"] == str(output)
+    assert output.read_bytes() == b"local"
+    assert "AppData" not in result["path"]
 
 
 def test_derive_session_id_prefers_codex_env(monkeypatch):
@@ -182,7 +180,8 @@ def test_terminate_reports_failure_if_port_stays_up(monkeypatch):
 def test_instance_down_keeps_registry_if_chrome_alive(monkeypatch):
     from agent_browser import instances
 
-    store = {"e2eb": {"port": 19232}}
+    store = {"e2eb": {"port": 19232, "profile": "lab"}}
+    monkeypatch.setattr(instances.bridge, "chrome_launch_diagnostics", lambda p: {"commandLine": "--user-data-dir=lab"})
     monkeypatch.setattr(instances, "load_instances", lambda: store)
     saved = []
     monkeypatch.setattr(instances, "save_instances", lambda data: saved.append(dict(data)))
@@ -327,3 +326,33 @@ def test_posix_chrome_args_darwin_hidden_skips_minus_32000(monkeypatch, tmp_path
     )
     assert "--window-position=-32000,-32000" not in args
     assert "--window-position=200,100" in args
+
+
+def test_stopping_instance_does_not_signal_recycled_pid_or_zombie(monkeypatch):
+    import signal
+    from types import SimpleNamespace
+
+    from agent_browser import bridge_chrome as launch
+    from agent_browser.darwin_chrome import DST_APP
+
+    executable = str(DST_APP / "Contents/MacOS/Google Chrome")
+    args = f"{executable} --remote-debugging-port=19331 --no-startup-window"
+    before = f"Sat Dec 26 11:05:10 2026 {args}"
+    after = f"Sat Dec 26 11:05:12 2026 {args}"
+    lines = iter([before, before, after])
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "pgrep":
+            return SimpleNamespace(stdout="301 302 303 304")
+        return SimpleNamespace(stdout={
+            "302": before.replace("19331", "193310"),
+            "303": "Sat Dec 26 11:05:10 2026 <defunct>",
+            "304": before + " --type=renderer",
+        }.get(cmd[2]) or next(lines))
+    sent = []
+    monkeypatch.setattr(launch.subprocess, "run", fake_run)
+    monkeypatch.setattr(launch.time, "sleep", lambda _: None)
+    monkeypatch.setattr(launch.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(launch.cdp, "version", lambda port: None)
+    monkeypatch.setattr(launch, "set_extension_health", lambda *args, **kwargs: None)
+    assert launch._terminate_stale_chrome_posix(19331)["terminated"] == 1
+    assert sent == [(301, signal.SIGTERM)]

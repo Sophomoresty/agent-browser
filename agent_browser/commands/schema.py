@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as package_version
 from pathlib import Path
 
 from agent_browser import bridge, cdp
@@ -27,6 +25,7 @@ def cmd_schema_list() -> list[str]:
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
+    from agent_browser.context_store import DEFAULT_TTL
     from agent_browser.parser import command_surface
 
     commands, aliases = command_surface()
@@ -44,10 +43,22 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "targetLifecycle": {
             "leaseApi": ["target current", "target adopt"],
             "state": "SQLite WAL",
-            "primary": "one stable tab per session; normal go navigates it",
-            "secondary": "created only by --new-tab; idle TTL applies",
+            "primary": "one stable tab per session, port and context",
+            "isolation": {
+                "sharedLogin": "go URL [--new-tab]",
+                "temporary": "go URL --context new",
+                "sameContext": "go URL --context ID [--new-tab]",
+                "existingPage": "use --tab ID for every page action, including task download",
+                "persistentProfile": "instance-list, reuse a suitable --label, otherwise instance-up",
+                "release": "close-tab on the last page, session close-context ID, or idle expiry",
+                "idleSeconds": DEFAULT_TTL,
+            },
+            "secondary": "new tab, same-scope opener, or page inside this session's disposable context",
+            "background": "use go URL --new-tab for known links; only a dedicated --headless instance prevents site popups",
             "crossSessionFallback": False,
-            "legacyTabs": "preserved unowned until explicit target adopt",
+            "legacyTabs": "adopt borrows a shared tab; session destroy releases it without closing",
+            "observation": "go --limit N keeps refs compact, look --tab ID returns geometry",
+            "status": "tabs / target current / session current do not renew context idle time",
         },
     }
     return emit(make(True, "schema", "agent-browser command schema", data=data))
@@ -72,7 +83,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "launchAgentReady": launch_ready,
         "tabCount": len(cdp.tabs(BRIDGE_PORT)),
         "managedExtension": ext,
-        "launch": launch,
+        "launch": {k: launch[k] for k in ("ok", "agentReady", "port", "missingAgentFlags", "visibleMode", "headless")
+                   if k in launch},
         "maxOwnedTabs": MAX_OWNED_TABS,
         "stateDatabase": database,
     }
@@ -105,6 +117,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_self_test(args: argparse.Namespace) -> int:
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as package_version
+
     database = state_database_info()
     source_pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     try:

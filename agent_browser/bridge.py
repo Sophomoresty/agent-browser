@@ -224,6 +224,11 @@ def ensure_bridge(
 
     if info and not force_restart:
         return finish(state_payload())
+    if force_restart and (info or chrome_info):
+        from .browser_context import in_use
+
+        if any(in_use(p) for p in {port, chrome_port}):
+            return {"ok": False, "error": "browser_has_context_leases"}
     launched = None
     if force_restart or not chrome_info:
         launched = launch_chrome(chrome_port, force_restart=force_restart, visible=visible, stealth=stealth)

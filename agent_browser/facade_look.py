@@ -47,7 +47,7 @@ def _look_simphtml(args: argparse.Namespace, port: int, tab: dict) -> int:
     from agent_browser.simphtml import simphtml_snapshot
 
     limit = int(getattr(args, "limit", 80) or 80)
-    result = simphtml_snapshot(port, tab["id"], limit=limit)
+    result = simphtml_snapshot(port, tab["id"], limit=limit, refs_only=True)
     if not result.get("ok"):
         # Honest failure: surface the real error and point at the AX-tree fallback.
         return emit(make(False, "look", "simphtml snapshot failed", data=result))

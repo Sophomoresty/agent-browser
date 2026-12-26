@@ -21,7 +21,7 @@ agent-browser-cli schema
 - `--label <instance>` 走该实例 CDP; 未运行则硬失败, 不掉进 live-bridge / 主 Chrome.
 - `--label son|union` 才是用户主 Chrome live-bridge, 仅用户点名.
 - Chrome 142+ 忽略 `--load-extension`. 用 `--enable-unsafe-extension-debugging` + CDP `Extensions.loadUnpacked`. 全失败会杀该口 Chrome; 杀不掉则记 unhealthy, 下次不得把裸 Chrome 当成 `existing`.
-- 多实例: `instance-up --name us --proxy http://127.0.0.1:7890`, 然后 `go <url> --label us`.
+- 已知目标链接用 `go <url> --new-tab` 后台创建. 可见 Chrome 中网页自己发起的弹窗仍可能置前. 全程无窗口任务显式选用独立 `instance-up --name quiet --headless`, 后续带 `--label quiet`, 不继承日常登录态.
 
 ## 浏览器隔离与路径
 
@@ -33,7 +33,13 @@ agent-browser-cli schema
 
 ## Agent 主路径
 
-普通导航复用本会话主页, 新开页面才加 --new-tab. 用 go 返回的 data.targetId 固定后续 look 和 do 的 --tab. go 和 look 的默认引用省略值为 null 的可选属性, 保留 false, 0 和空字符串. 执行动作前先核对最新引用. 不跨实例或会话猜测页面.
+- 按任务选择范围. 同一登录态复用主页, 并排开页加 `--new-tab`. `go <url> --limit 20` 限制首屏引用数.
+- 同一进程中的临时独立登录用 `go <url> --context new`. 保存 `data.contextId`, 续用 `--context ID`, 同组加页用 `--context ID --new-tab`. 回共享主页用 `--context default`. 独立持久账号或独立进程配置才开命名实例.
+- 所有操作固定会话和路由, 用 `data.targetId` 指定 `--tab ID`. `tabs` 只读列出本会话上下文和剩余时间. 资源已失效时重新核验, 避免隐式回退到共享页.
+- 结束用 `session close-context ID`. 最后一个页面关闭或空闲 1800 秒后自动释放. 创建时可用 `--context-ttl` 指定 1 到 86400 秒. 正在执行的任务受租约保护. 按需启动的本机进程负责保活和回收, 全部释放后退出. 连接中断由 Chrome 的 `disposeOnDetach` 兜底.
+- 下载绑定 `task download URL --tab ID --output FILE`, 检查文件长度和摘要. 显式选择的页面决定登录态.
+
+ go 和 look 的默认引用省略值为 null 的可选属性, 保留 false, 0 和空字符串. 执行动作前先核对最新引用. 不跨实例或会话猜测页面.
 
 普通页面点击前检查可见性, 禁用状态和中心点遮挡. 目标失效时重新 look, 不按相邻元素位置补点.
 
@@ -43,7 +49,8 @@ schema 从解析器列出公开命令, self-test 做离线自检, bridge-health 
 
 ## 成功标准
 
-- `bridge-health.ok=true`.
+- `bridge-health.ok=true`. 核对转发端与目标浏览器的标识一致.
+- 离线用 `.venv/bin/python -m pytest -q`. 在独立测试状态和可用的 managed Chrome 上运行 `AB_E2E=1 .venv/bin/python -m pytest -q tests/test_e2e.py` 验证真实生命周期, 同源隔离和文件内容.
 - Darwin 进程二进制是 `Agent Chrome.app`, 不是 `/Applications/Google Chrome.app`.
 - `--label us` 的 go/look 打到实例 port (>=19231), 默认 go 打 managed 19222/19221.
 - 实例未运行时 `go --label us` 为 `instance_not_running` 或 `unknown_label`, 主 Chrome 无新导航.

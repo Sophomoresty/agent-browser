@@ -121,7 +121,7 @@ def input_socket(monkeypatch):
     socket = Mock()
     socket.__enter__ = Mock(return_value=socket)
     socket.__exit__ = Mock(return_value=False)
-    monkeypatch.setattr(do.cdp, "tabs", lambda p: [{"id": "T1", "webSocketDebuggerUrl": "ws://local"}])
+    monkeypatch.setattr(do.cdp, "tabs", lambda p: [{"id": "T1", "type": "page", "webSocketDebuggerUrl": "ws://local"}])
     monkeypatch.setattr(websockets.sync.client, "connect", Mock(return_value=socket))
     return socket
 

@@ -178,3 +178,14 @@ def test_inject_js_present_and_self_contained():
     assert "window.__ab_simphtml" in js
     assert "collectRefs" in js and "cssSelector" in js and "occluded" in js
     assert "no_body" in js # body guard
+
+
+def test_simplifiers_omit_sensitive_values_and_keep_normal_form_data():
+    from agent_browser.simphtml import _clean_attrs
+    from agent_browser.simplify import simplify_html
+
+    for kind in ["PASSWORD", "Hidden", "text"]:
+        attrs = [("value", "synthetic-value"), ("type", kind)]
+        assert ("value" in dict(_clean_attrs("input", attrs))) == (kind == "text")
+        html = f'<input value="synthetic-value" type="{kind}">'
+        assert ("synthetic-value" in simplify_html(html)) == (kind == "text")

@@ -157,35 +157,21 @@ def _eval_value(resp: dict[str, Any] | None) -> Any:
 
 
 def _oopif_tab(port: int, parent_tid: str, frame_selector: str) -> dict[str, Any] | None:
-    """Match a cross-origin iframe CDP target (Stripe/hCaptcha OOPIF).
+    """Only the frame id obtained from the exact parent DOM proves an OOPIF belongs to it."""
+    from agent_browser.context_store import ContextError
 
-    Same-origin frames stay on the isolated-world path. OOPIF has no
-    createIsolatedWorld on the parent session (No frame for given id found)."""
-    js = (
-        "(() => { const e = document.querySelector("
-        + json.dumps(frame_selector)
-        + "); if (!e) return null; return {src: e.src||'', title: e.title||'', name: e.name||''}; })()"
-    )
-    info = _eval_value(cdp.eval_tab(port, parent_tid, js))
-    if not isinstance(info, dict):
+    try:
+        with cdp.page_connection(port, parent_tid) as client:
+            root = client.call("DOM.getDocument", depth=0)["root"]["nodeId"]
+            node = client.call("DOM.querySelector", nodeId=root, selector=frame_selector).get("nodeId")
+            if not node:
+                return None
+            frame_id = client.call("DOM.describeNode", nodeId=node)["node"].get("frameId")
+    except (ContextError, KeyError):
         return None
-    src = str(info.get("src") or "").split("#")[0]
-    title = str(info.get("title") or "")
-    name = str(info.get("name") or "")
-    fallback = None
-    for tab in cdp.tabs(port):
-        if tab.get("type") not in ("iframe", "page") or tab.get("id") == parent_tid:
-            continue
-        url = str(tab.get("url") or "")
-        tab_title = str(tab.get("title") or "")
-        url_base = url.split("#")[0]
-        if src and (url.startswith(src) or src.startswith(url_base) or src in url or url_base in src):
-            return tab
-        if title and (title == tab_title or title in tab_title or title in url):
-            fallback = fallback or tab
-        if name and name in url:
-            fallback = fallback or tab
-    return fallback
+    if not frame_id:
+        return None
+    return next((tab for tab in cdp.tabs(port) if tab.get("type") == "iframe" and tab.get("id") == frame_id), None)
 
 
 def do_in_frame(
@@ -287,4 +273,3 @@ setTimeout(() => out({ok:false, error:'frame_timeout'}, 1), spec.timeoutMs + 300
         return json.loads(raw.splitlines()[-1]) if raw else {"ok": False, "error": "frame_no_output", "stderr": proc.stderr[:500]}
     except Exception as exc:
         return {"ok": False, "error": f"frame_non_json: {exc}", "stdout": raw[:500], "stderr": proc.stderr[:500]}
-

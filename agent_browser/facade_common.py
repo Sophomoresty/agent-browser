@@ -36,6 +36,8 @@ def resolve_command_port(args: argparse.Namespace) -> dict:
 
     Instance names never fall through to live-bridge. Only son/union do.
     """
+    if getattr(args, "resolved_route", None) is not None:
+        return args.resolved_route
     port = getattr(args, "port", None) or FACADE_PORT
     label = getattr(args, "label", None)
     if not label:

@@ -33,7 +33,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 value = json.loads(value)
             except json.JSONDecodeError:
                 pass
-        ok = isinstance(value, dict) and value.get("ok")
+        ok = isinstance(value, dict) and value.get("ok") is True
         return emit(
             make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}),
         )
@@ -54,7 +54,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     result = cdp.eval_tab(port, tab["id"], expr, timeout=20)
     value = result.get("response", {}).get("result", {}).get("result", {}).get("value") if result.get("ok") else None
 
-    ok = isinstance(value, dict) and value.get("ok")
+    ok = isinstance(value, dict) and value.get("ok") is True
     return emit(
         make(ok, "fetch", "fetch done" if ok else "fetch failed", data={"url": fetch_url, "response": value}),
     )

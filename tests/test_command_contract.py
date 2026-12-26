@@ -112,16 +112,15 @@ def test_gc_does_not_retarget_a_stale_action(monkeypatch):
 
 
 @pytest.mark.parametrize("sub", ["read", "release"])
-def test_web_failure_preserves_state(sub, monkeypatch, capsys):
-    from agent_browser import web_facade as web
+def test_web_failure_preserves_state(sub, user_browser):
+    from agent_browser import state_db
 
-    monkeypatch.setattr(web, "_profile", lambda: {"id": "test", "ok": True})
-    monkeypatch.setattr(web, "_state_load", lambda: {"tabId": 3})
-    monkeypatch.setattr(web, "_state_save", lambda _: pytest.fail("unexpected reset"))
-    monkeypatch.setattr(web, "_ctx", lambda *args: (3, "x"))
-    monkeypatch.setattr(web, "_op", lambda *args: {"isError": True})
-    assert web.cmd_web(build_parser().parse_args(["web", sub])) != 0
-    assert not json.loads(capsys.readouterr().out)["ok"]
+    client = user_browser
+    client.acquire()
+    client.replies["release" if sub == "release" else "snapshot"] = {"isError": True}
+    out = client.run("web", sub, code=1)
+    assert out["failure"]["error_class"] == "bridge_failed"
+    assert state_db.user_state()["profiles"]["p"]["7"]["created"]
 
 
 def test_default_reuse_does_not_unhide_existing_chrome(monkeypatch):

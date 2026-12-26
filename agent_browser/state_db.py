@@ -257,6 +257,17 @@ def read_session_state(kind: str, default: Any) -> Any:
     return _json_load(row[0], default) if row else default
 
 
+def user_state(session_id: str = SESSION_ID) -> dict:
+    """Inspect TMWD leases without creating a local DB or registering an observer."""
+    if not STATE_DB_FILE.is_file():
+        return {}
+    with inspection() as connection:
+        row = connection.execute(
+            "SELECT value_json FROM session_state WHERE session_id=? AND kind='tmwd'", (session_id,)
+        ).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
 def write_session_state(kind: str, value: Any) -> None:
     now = time.time()
     with transaction() as connection:
@@ -593,6 +604,11 @@ def list_sessions() -> list[dict[str, Any]]:
 
 def delete_session(session_id: str, *, if_empty: bool = False) -> bool:
     with transaction() as connection:
+        user = connection.execute(
+            "SELECT value_json FROM session_state WHERE session_id=? AND kind='tmwd'", (session_id,)
+        ).fetchone()
+        if user and any(json.loads(user[0]).get("profiles", {}).values()):
+            return False
         if connection.execute("SELECT 1 FROM context_leases WHERE session_id=?", (session_id,)).fetchone():
             return False
         if if_empty and connection.execute("SELECT 1 FROM leases WHERE session_id=?", (session_id,)).fetchone():
@@ -603,10 +619,38 @@ def delete_session(session_id: str, *, if_empty: bool = False) -> bool:
         return connection.execute("DELETE FROM sessions WHERE session_id=?", (session_id,)).rowcount == 1
 
 
-def database_info() -> dict[str, Any]:
-    with read_connection() as connection:
+@contextmanager
+def inspection() -> Iterator[sqlite3.Connection]:
+    """Read existing WAL state without bootstrap, migration or session registration."""
+    suffix = "?mode=ro" if Path(str(STATE_DB_FILE) + "-wal").exists() else "?mode=ro&immutable=1"
+    connection = sqlite3.connect(STATE_DB_FILE.resolve().as_uri() + suffix, uri=True, timeout=2)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def observed_tabs(port: int, tabs: list[dict]) -> int:
+    if not STATE_DB_FILE.exists():
+        return 0
+    ids = {t.get("id") or t.get("targetId") for t in tabs if t.get("type") == "page"}
+    with inspection() as conn:
+        rows = conn.execute("SELECT DISTINCT target_id FROM leases WHERE session_id=? AND port=?", (SESSION_ID, port))
+        return sum(row[0] in ids for row in rows)
+
+
+def database_info(*, readonly: bool = False) -> dict[str, Any]:
+    if readonly and not STATE_DB_FILE.exists():
+        return {"path": str(STATE_DB_FILE), "initialized": False}
+    with (inspection() if readonly else read_connection()) as connection:
         integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
         journal = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+        if readonly and journal == "delete":
+            # immutable readers report their own mode. SQLite's file-format read/write
+            # versions (offsets 18 and 19) identify a checkpointed WAL database.
+            with STATE_DB_FILE.open("rb") as source:
+                if source.read(20)[18:20] == b"\x02\x02":
+                    journal = "wal"
         tables = {
             name: int(connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
             for name in ("sessions", "leases", "context_leases", "owned_tabs", "events", "legacy_targets")

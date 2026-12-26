@@ -38,6 +38,12 @@ def set_proxy(proxy_url: str) -> dict[str, Any]:
     return {"ok": True, "proxy": proxy_url, "note": "Proxy will apply to new sessions. Existing sessions need restart."}
 
 
+def current_proxy() -> str:
+    """Effective proxy for an observation, without repairing or creating state."""
+    current = _load_state().get("current")
+    return current if current and not _is_forbidden_proxy(current) else DEFAULT_PROXY
+
+
 def get_proxy() -> str | None:
     state = _load_state()
     current = state.get("current")

@@ -2,18 +2,13 @@ from __future__ import annotations
 
 import argparse
 
-from agent_browser import bridge, browser_context, cdp, cdp_session, live
+from agent_browser import bridge, bridge_extension, browser_context, cdp, live, state_db
 from agent_browser.config import CHROME_PORT
 from agent_browser.envelope import emit, fail, make
-from agent_browser.target_lifecycle import owned_view
 
 
 def _fields(data: dict, *keys: str) -> dict:
     return {k: data[k] for k in keys if k in data and data[k] is not None}
-
-
-def _session_status(data: dict) -> dict:
-    return _fields(data, "ok", "port", "targetPort", "target_port", "sessionCount", "error")
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
@@ -28,14 +23,8 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     )
     if state.get("error") == "browser_has_context_leases":
         return fail("bridge-up", state["error"], error_class=state["error"], recovery="br tabs")
-    live_state = live.start_live_bridge(args.live_port)
-    state["live"] = live_state
-    session_state = cdp_session.ensure_session(
-        port=cdp_session.CDP_SESSION_PORT,
-        target_port=args.port,
-        force_restart=bool(getattr(args, "force_restart", False)),
-    )
-    state["cdpSession"] = _session_status(session_state)
+    if args.live_port is not None:
+        state["live"] = live.start_live_bridge(args.live_port)
     launch = bridge.chrome_launch_diagnostics(args.chrome_port)
     state["launchDiagnostics"] = _fields(launch, "ok", "agentReady", "port", "missingAgentFlags", "visibleMode")
     agent_ready = bool(launch.get("agentReady", launch.get("ok")))
@@ -44,7 +33,7 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     visibility_ok = not window or bool(window.get("ok"))
     ok = (
         bool(state.get("ok"))
-        and bool(session_state.get("ok"))
+        and bool(state.get("live", {}).get("ok", True))
         and agent_ready
         and (not stealth_requested or stealth_ready)
         and visibility_ok
@@ -69,7 +58,7 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     symptoms = (
         [str(window.get("error") or "managed Chrome visibility change failed")]
         if not visibility_ok
-        else (missing or [str(session_state.get("error") or "managed Chrome launch diagnostics not ready")])
+        else (missing or [str(state.get("error") or state.get("live", {}).get("error") or "managed Chrome launch diagnostics not ready")])
     )
     failure = None if ok else {"error_class": error_class, "symptoms": symptoms, "recovery": {"command": recovery}}
     return emit(
@@ -86,13 +75,10 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
 def cmd_bridge_health(args: argparse.Namespace) -> int:
     info = cdp.version(args.port)
     tabs = cdp.tabs(args.port)
-    live_state = live.live_status(args.live_port)
-    live_link = live.live_link_status(args.live_port)
-    session_state = cdp_session.status()
     chrome_info = cdp.version(CHROME_PORT)
-    ext = bridge._windows_extension_dir()
+    ext = bridge_extension.extension_status(CHROME_PORT)
     launch = bridge.chrome_launch_diagnostics(CHROME_PORT)
-    owned = owned_view(args.port, tabs=tabs)["owned"] if info else []
+    owned = state_db.observed_tabs(args.port, tabs) if info else 0
     probe_ok = False
     extension_count = 0
     same_browser = False
@@ -106,17 +92,13 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         except browser_context.ContextError:
             pass
     agent_ready = bool(launch.get("agentReady", launch.get("ok")))
-    session_target_port = (
-        int(session_state.get("targetPort") or session_state.get("target_port") or 0) if session_state.get("ok") else 0
-    )
-    session_port_ok = bool(session_state.get("ok")) and session_target_port == int(args.port)
     ok = (
         bool(info)
         and bool(chrome_info)
         and bool(ext.get("ok"))
         and bool(launch.get("ok"))
         and agent_ready
-        and session_port_ok and same_browser and probe_ok
+        and same_browser and probe_ok
     )
     data = {
         "port": args.port,
@@ -125,31 +107,27 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         "target_devtools_reachable": bool(chrome_info),
         "proxy_matches_target": same_browser,
         "tab_count": sum(1 for t in tabs if t.get("type") == "page"),
-        "owned_tab_count": len(owned),
+        "owned_tab_count": owned,
         "version_info": _fields(info or {}, "Browser", "Protocol-Version"),
-        "managedExtension": _fields(ext, "ok", "error"),
+        "managedExtension": ext,
         "launch": _fields(launch, "ok", "agentReady", "port", "missingAgentFlags", "visibleMode", "headless"),
         "extension_target_count": extension_count,
         "target_probe": {"ok": probe_ok},
-        "live": _fields(live_state, "ok", "port", "status"),
-        "live_link": _fields(live_link, "ok", "port", "session_count"),
-        "cdpSession": _session_status(session_state),
-        "cdpSessionTargetPortOk": session_port_ok,
+        "transport": "direct-cdp",
     }
-    recovery = (
-        "br bridge-up --force-restart"
-        if (session_state.get("ok") and not session_port_ok) or (launch.get("ok") and not agent_ready)
-        else "br bridge-up"
-    )
-    if session_state.get("ok") and not session_port_ok:
-        error_class = "cdp_session_target_port_mismatch"
-        symptoms = [f"cdp session targetPort={session_target_port} expected={int(args.port)}"]
-    elif info and chrome_info and not (same_browser and probe_ok):
+    if args.live_port is not None:
+        data["live"] = _fields(live.live_status(args.live_port), "ok", "port", "status")
+        data["live_link"] = _fields(live.live_link_status(args.live_port), "ok", "port", "session_count")
+    recovery = "br bridge-up --force-restart" if launch.get("ok") and not agent_ready else "br bridge-up"
+    if info and chrome_info and not (same_browser and probe_ok):
         error_class = "browser_endpoint_mismatch" if not same_browser else "target_probe_failed"
         symptoms = ["verify managed bridge and browser identity before acting"]
+    elif not ext.get("ok"):
+        error_class = ext["error"]
+        symptoms = ["check managed extension"]
     else:
         error_class = "stale_launch_flags" if launch.get("ok") and not agent_ready else "bridge_not_ready"
-        symptoms = launch.get("missingAgentFlags") or ["bridge, target Chrome, extension, or live link is not ready"]
+        symptoms = launch.get("missingAgentFlags") or ["managed Chrome or CDP endpoint unavailable"]
     failure = None if ok else {"error_class": error_class, "symptoms": symptoms, "recovery": {"command": recovery}}
     return emit(
         make(

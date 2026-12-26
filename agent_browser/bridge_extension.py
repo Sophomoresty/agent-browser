@@ -8,8 +8,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .config import EXTENSION_DIR, LIVE_PORT, STATE_DIR
 from .bridge_paths import IS_DARWIN, _windows_loadable_pair, _wsl_access_path, _wsl_to_windows_path
+from .config import CHROME_BINARY_ROOT, EXTENSION_DIR, LIVE_PORT, STATE_DIR
+
 
 def _health_file() -> Path:
     return STATE_DIR / "extension-health.json"
@@ -144,6 +145,23 @@ def _patch_extension_runtime_config(directory: Path, port: int = LIVE_PORT, labe
         return {"ok": True, "patched": patched, "port": port}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "patched": patched, "port": port}
+
+
+def extension_status(port: int) -> dict[str, Any]:
+    """Inspect only. Synchronizing or patching extension files belongs to bridge-up."""
+    mirror = STATE_DIR / "managed-extension"
+    installed = IS_DARWIN and mirror.exists()
+    directory = mirror if installed else EXTENSION_DIR
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        worker = manifest.get("background", {}).get("service_worker")
+        if not worker or not (directory / worker).is_file():
+            raise ValueError("missing extension worker")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {"ok": False, "installed": installed, "error": "extension_manifest_unavailable"}
+    if extension_port_unhealthy(port):
+        return {"ok": False, "installed": installed, "error": "extension_load_failed"}
+    return {"ok": True, "installed": installed, "source": "mirror" if installed else "package"}
 
 
 def _windows_extension_dir() -> dict[str, Any]:
@@ -292,7 +310,6 @@ def _sync_extension_dir(destination: Path | None, label: str = "managed") -> dic
             "error": str(exc),
             "source": str(EXTENSION_DIR),
             "destination": str(destination),
-            "identity": identity,
-            "config": config,
+            "copied": copied,
         }
 

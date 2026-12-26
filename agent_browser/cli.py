@@ -12,7 +12,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
     # Find command: skip flag values (args following --jq, --max-output, --allow-domains)
-    flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id"}
+    flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id", "--profile"}
     command = None
     skip_next = False
     for a in argv:
@@ -50,12 +50,31 @@ def main(argv: list[str] | None = None) -> int:
             exit_code=2,
         )
     args = parser.parse_args(argv)
-    for key in ("label", "tab"):
+    for key in ("label", "tab", "profile"):
         inner = vars(args).pop("inner_" + key, None)
         if inner is not None:
             if getattr(args, key, None) not in (None, inner):
                 return fail("args", f"conflicting --{key} selectors", error_class="invalid_args", exit_code=2)
             setattr(args, key, inner)
+    web_profile = getattr(args, "web_profile", None)
+    if web_profile is not None:
+        if args.profile is not None and args.profile != web_profile:
+            return fail("args", "conflicting --profile selectors", error_class="invalid_args", exit_code=2)
+        args.profile = web_profile
+    if args.label in {"son", "union"} and command in ACTIVE_COMMANDS | {"tabs", "list-tabs"}:
+        if args.user or args.profile is not None:
+            return fail("args", "conflicting Chrome routes", error_class="invalid_args", exit_code=2)
+        args.user, args.profile, args.label = True, args.label, None
+        args.legacy_user_label = True
+    if command == "web":
+        args.user = True
+    if args.user:
+        from agent_browser.web_facade import validate_user_args
+        invalid = validate_user_args(args, argv)
+        if invalid:
+            return fail("args", invalid, error_class="invalid_args", exit_code=2)
+    elif args.profile is not None or command == "release" or getattr(args, "allow_user_navigation", False):
+        return fail("args", "user profile operations require --user", error_class="invalid_args", exit_code=2)
     if command == "do" and args.frame and args.wait:
         return fail("args", "frame actions require a separate wait", error_class="invalid_args", exit_code=2)
     if command == "do" and args.batch is not None and any(
@@ -87,14 +106,14 @@ def main(argv: list[str] | None = None) -> int:
         value = getattr(args, selector, None)
         if value is not None and not str(value).strip():
             return fail("args", "empty target selector", error_class="invalid_args", exit_code=2)
-    if getattr(args, "active", False):
+    if getattr(args, "active", False) and not args.user:
         from agent_browser.facade_common import LIVE_LABELS
 
         if command not in ACTIVE_COMMANDS or getattr(args, "label", None) not in LIVE_LABELS:
             return fail("args", "--active requires a supported live page command", error_class="invalid_args", exit_code=2)
     if getattr(args, "tab", None) and (
-        command not in TAB_COMMANDS
-        or getattr(args, "new_tab", False) or getattr(args, "active", False)
+        (command not in TAB_COMMANDS and command != "release")
+        or getattr(args, "new_tab", False) or (getattr(args, "active", False) and not args.user)
         or getattr(args, "target_id", None) not in (None, args.tab)
     ):
         return fail("args", "conflicting or unsupported --tab selector", error_class="invalid_args", exit_code=2)
@@ -135,6 +154,12 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     try:
+        if args.user:
+            from agent_browser.web_facade import cmd_web
+            return cmd_web(args)
+        if command in {"doctor", "self-test", "bridge-health", "instance-list"} or (
+                command == "proxy" and args.proxy_command == "get"):
+            return int(args.func(args) or 0)
         if command not in {"schema", "help", "version"}:
             from agent_browser.state import migrate_legacy_state
 

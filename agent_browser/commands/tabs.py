@@ -298,6 +298,12 @@ def cmd_session(args: argparse.Namespace) -> int:
             return emit(
                 make(False, "session.destroy", "refusing to destroy current session without --force", data={"sessionId": target_session}),
             )
+        from agent_browser import state_db
+        user_leases = state_db.user_state(target_session).get("profiles", {})
+        if any(user_leases.values()):
+            return fail("session.destroy", "release user Chrome leases before destroying this session",
+                        error_class="user_leases_pending", recovery="br --user doctor",
+                        data={"userTabs": {pid: list(tabs) for pid, tabs in user_leases.items() if tabs}})
         leases = [
             item for item in read_leases(owner=target_owner).get("leases", [])
             if isinstance(item, dict) and str(item.get("owner") or "") == target_owner and not item.get("contextId")

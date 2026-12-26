@@ -85,13 +85,14 @@ class TestLabelTabPin:
         out = resolve_label_tab("son", prefer_tab="100")
         assert out["ok"] and out["pinned"] and out["tab"]["id"] == "100"
 
-    def test_without_pin_uses_last_registered(self, monkeypatch):
+    def test_without_pin_rejects_ambiguous_tabs(self, monkeypatch):
         self._mock(monkeypatch, [
             {"id": "100", "label": "son", "url": "https://a.example/1", "title": "A"},
             {"id": "200", "label": "son", "url": "https://b.example/2", "title": "B"},
         ])
         out = resolve_label_tab("son")
-        assert out["ok"] and not out["pinned"] and out["tab"]["id"] == "200"
+        assert not out["ok"] and out["error"] == "tab_required"
+        assert out["available_ids"] == ["100", "200"]
 
     def test_unknown_pin_reports_available_ids(self, monkeypatch):
         self._mock(monkeypatch, [

@@ -151,19 +151,16 @@ def test_blocked_click_never_dispatches_or_uses_dom_fallback(input_socket, reaso
 
 @pytest.mark.parametrize("action", ["click", "fill"])
 @pytest.mark.parametrize("reply", [{"isError": True, "code": "URL_CHANGED"}, {"structuredContent": {"ok": False}}])
-def test_web_uncertain_action_is_not_replayed(monkeypatch, capsys, action, reply):
-    from agent_browser import web_facade as web
+def test_web_uncertain_action_is_not_replayed(user_browser, action, reply):
+    client = user_browser
+    client.acquire()
+    client.replies[action] = reply
+    args = ("web", "click", "Go") if action == "click" else ("web", "fill", "Name", "test")
+    failed = client.run(*args, code=1)
+    assert failed["failure"]["stage"] == action and not failed["failure"]["replay"]
+    assert client.run(*args, code=1)["failure"]["error_class"] == "inspect_before_retry"
+    assert client.count(action) == 1
 
-    monkeypatch.setattr(web, "_profile", lambda: {"ok": True, "id": "p"})
-    monkeypatch.setattr(web, "_state_load", lambda: {"tabId": 7})
-    monkeypatch.setattr(web, "_tab_url", lambda *_: "https://example.invalid")
-    monkeypatch.setattr(web, "_elements", lambda *_: [{"tag": "input", "name": "x", "ref": "1"}])
-    bridge = Mock(return_value=reply)
-    monkeypatch.setattr(web, "_bridge", bridge)
-    args = SimpleNamespace(web_command=action, text="x", tag=None, match="x", value="test")
-    assert web.cmd_web(args) == 1
-    assert json.loads(capsys.readouterr().out)["failure"]["error_class"] == action + "_unconfirmed"
-    bridge.assert_called_once()
 
 def test_fill_does_not_reinterpret_value_as_action(monkeypatch):
     refs = _snapshot("#name")["refs"]
@@ -176,14 +173,13 @@ def test_fill_does_not_reinterpret_value_as_action(monkeypatch):
     dispatch.assert_called_once()
 
 
-def test_web_script_skips_automatic_retry(monkeypatch):
-    from agent_browser import web_facade as web
+def test_web_script_skips_automatic_retry(user_browser):
+    client = user_browser
+    client.acquire()
+    client.replies["evaluate"] = {"isError": True, "code": "URL_CHANGED"}
+    assert client.run("web", "eval", "x++", code=1)["failure"]["stage"] == "evaluate"
+    assert client.count("evaluate") == 1
 
-    monkeypatch.setattr(web, "_tab_url", lambda *_: "https://example.invalid")
-    bridge = Mock(return_value={"isError": True, "code": "URL_CHANGED"})
-    monkeypatch.setattr(web, "_bridge", bridge)
-    assert web._op("p", 1, "browser_evaluate", {"expression": "x++"})["isError"]
-    bridge.assert_called_once()
 
 def test_refs_keep_false_zero_and_empty_values(monkeypatch):
     from agent_browser import simphtml

@@ -11,6 +11,8 @@ from .envelope import fail
 ACTIVE_COMMANDS = frozenset({"go", "do", "look", "eval", "fetch"})
 TAB_COMMANDS = ACTIVE_COMMANDS | {"wait", "screenshot", "browser-cdp-command", "task"}
 MANAGED_COMMANDS = frozenset({"open-new-tab", "new-tab", "close-tab", "target", "task", "session"})
+USER_COMMANDS = frozenset({"doctor", "bridge-health", "tabs", "list-tabs", "go", "look", "do",
+                           "eval", "fetch", "screenshot", "release", "browser-cdp-command"})
 LABEL_COMMANDS = TAB_COMMANDS | MANAGED_COMMANDS | {"tabs", "list-tabs", "chrome-show", "chrome-hide"}
 
 
@@ -23,6 +25,9 @@ class _ExactRoute(argparse.Action):
 
 
 class AgentJsonArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message: str) -> None:
         fail(
             "args",
@@ -64,6 +69,8 @@ def command_surface() -> tuple[list[str], dict[str, list[str]]]:
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
+    parser.add_argument("--user", action="store_true", help="Explicitly use the user's Chrome via TMWD")
+    parser.add_argument("--profile", action=_ExactRoute, help="Exact TMWD profile ID or unique name")
     parser.add_argument(
         "--max-output",
         type=int,
@@ -94,12 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
         child = _orig_add(name, *a, parents=existing_parents, **kw)
         # Keep explicit JSON errors for unsupported routes, but never advertise them.
         child.add_argument("--label", action=_ExactRoute,
-                           help="Route to managed, a running instance or an explicit live profile"
+                           help="Route to managed or a running instance"
                            if name in LABEL_COMMANDS else argparse.SUPPRESS)
         child.add_argument("--tab", action=_ExactRoute,
-                           help="Pin the exact page leased by this session" if name in TAB_COMMANDS else argparse.SUPPRESS)
+                           help="Pin the exact page leased by this session" if name in TAB_COMMANDS or name == "release" else argparse.SUPPRESS)
         child.add_argument("--active", action="store_true",
-                           help="Follow the active tab on a live label" if name in ACTIVE_COMMANDS else argparse.SUPPRESS)
+                           help="Confirm acquisition of a specific active --user tab with go --tab" if name == "go" else argparse.SUPPRESS)
+        if name in USER_COMMANDS or name == "web":
+            child.add_argument("--user", action="store_true", default=argparse.SUPPRESS,
+                               help="Use the user's Chrome via TMWD")
+            child.add_argument("--profile", dest="inner_profile", action=_ExactRoute, default=argparse.SUPPRESS,
+                               metavar="PROFILE", help="Exact connected TMWD profile ID or name")
         return child
 
     sub.add_parser = _add_with_common # type: ignore[assignment]
@@ -117,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("bridge-up")
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--chrome-port", type=int, default=CHROME_PORT)
-    p.add_argument("--live-port", type=int, default=LIVE_PORT)
+    p.add_argument("--live-port", type=int, help="Explicitly start the optional legacy live bridge on this port")
     p.add_argument("--force-restart", action="store_true")
     visibility = p.add_mutually_exclusive_group()
     visibility.add_argument("--visible", action="store_true", help="Keep the browser visible (default)")
@@ -126,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health")
     p.add_argument("--port", type=int, default=FACADE_PORT)
-    p.add_argument("--live-port", type=int, default=LIVE_PORT)
+    p.add_argument("--live-port", type=int, help="Inspect the optional legacy live bridge")
     p.set_defaults(func=core.cmd_bridge_health)
     p = sub.add_parser("chrome-show")
     p.set_defaults(func=core.cmd_chrome_visibility)
@@ -171,6 +183,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("url")
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_open_tab)
+    p = sub.add_parser("release", help="Return a tab leased via --user without closing it")
+    p.add_argument("--close-created", action="store_true", help="Only close an inactive tab created by this session")
+    from agent_browser.web_facade import cmd_web
+    p.set_defaults(func=cmd_web)
     p = sub.add_parser("close-tab")
     p.add_argument("target_id")
     p.add_argument("--port", type=int, default=FACADE_PORT)
@@ -231,6 +247,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("go")
     p.add_argument("url")
+    p.add_argument("--allow-user-navigation", action="store_true",
+                   help="Allow changing the URL of an explicitly pinned --user tab")
     p.add_argument("--do", default=None, dest="do")
     p.add_argument("--wait", default=None, dest="wait_for")
     p.add_argument("--new-tab", action="store_true", help="Open a secondary leased tab instead of reusing the session primary")
@@ -281,9 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=15.0)
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=cmd_wait)
-    from agent_browser.web_facade import cmd_web
-
-    p = sub.add_parser("web")
+    p = sub.add_parser("web", help="Compatibility commands routed to --user")
     web_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="web_command", required=True)
     wo = web_sub.add_parser("open")
     wo.add_argument("url")
@@ -310,6 +326,10 @@ def build_parser() -> argparse.ArgumentParser:
     wst.set_defaults(func=cmd_web)
     wrel = web_sub.add_parser("release")
     wrel.set_defaults(func=cmd_web)
+    for child in web_sub.choices.values():
+        child.add_argument("--profile", dest="web_profile", action=_ExactRoute, default=argparse.SUPPRESS,
+                           metavar="PROFILE", help="Exact TMWD profile ID or name")
+        child.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
     # Shared-Chrome session commands.
     def _cmd_session(args):
@@ -346,7 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
             r = px.set_proxy(args.url)
             return emit(make(bool(r.get("ok")), "proxy.set", r.get("proxy") or r.get("error") or "", data=r))
         elif pc == "get":
-            p = px.get_proxy()
+            p = px.current_proxy()
             return emit(make(True, "proxy.get", p or "none", data={"proxy": p}))
         raise ValueError("unknown proxy command")
 

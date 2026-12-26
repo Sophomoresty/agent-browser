@@ -1,265 +1,366 @@
-"""Agent-friendly main-Chrome facade on top of the tmwd bridge.
-
-One command, one action. Lease, session, URL sentinel and stale element refs
-are managed internally: every tab op re-reads the live URL, and URL_CHANGED or
-only read operations may retry. The CLI keeps the working tab id in
-STATE_DIR/web.json so separate invocations share one browsing context.
-
-Bridge: ~/.tmwd/tools/tmwd_bridge/cli.py (ga-web-kit). Profile is discovered
-per call so a Chrome restart with a new profile id still routes.
-"""
+"""One br interface for user Chrome. Scope every operation to a verified TMWD lease."""
 from __future__ import annotations
 
+import base64
+import binascii
 import json
-import subprocess
-import time
+import os
+import re
+import secrets
+import shlex
+import sqlite3
+import tempfile
 from pathlib import Path
-from typing import Any
+from urllib.parse import urlsplit
 
-from .config import STATE_DIR
+from . import state_db
+from . import user_chrome as chrome
+from .config import ARTIFACT_DIR, SESSION_ID, STATE_DIR
+from .context_store import session_guard
 from .envelope import emit, make
+from .user_chrome import UserError
 
-BRIDGE_CLI = Path.home() / ".tmwd/tools/tmwd_bridge/cli.py"
-SESSION = "ab-web"
-STATE_FILE = STATE_DIR / "web.json"
+_OPTIONS = {
+    "go": ["--tab", "--active", "--allow-user-navigation", "--new-tab", "--limit"],
+    "look": ["--tab", "--limit", "--text"],
+    "do": ["--tab", "--value"],
+    "eval": ["--tab", "--timeout"],
+    "fetch": ["--tab", "--max-chars"],
+    "browser-cdp-command": ["--tab", "--params-json"],
+    "screenshot": ["--tab", "--output", "-o", "--no-annotate"],
+    "release": ["--tab", "--close-created"],
+    "web": ["--tag", "--trusted", "--out", "--chars"],
+}
+_CDP = {"Accessibility.getFullAXTree", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
+        "DOM.getOuterHTML", "DOM.getBoxModel", "CSS.getComputedStyleForNode", "Page.getLayoutMetrics"}
+_COMMON = {"--user", "--profile", "--session-id", "--allow-domains", "--max-output", "--content-boundaries", "--jq"}
+_SENSITIVE_HOSTS = ("binance.com", "bnbstatic.com", "binance.cc")
 
-RETRYABLE = {"URL_CHANGED", "LEASE_REQUIRED", "INVALID_ARGUMENT", "STALE_REF"}
 
-# Binance risk control invalidates whole sessions when it sees debugger
-# automation on its pages. On these hosts default to the content-script path:
-# synthetic clicks first, trusted (debugger) clicks only with explicit --trusted.
-SENSITIVE_HOSTS = ("binance.com", "bnbstatic.com", "binance.cc")
+def user_schema(command: str) -> dict:
+    schema = {"transport": "tmwd", "options": ["--user", "--profile", "--session-id", *_OPTIONS.get(command, [])]}
+    if command == "do":
+        schema["actions"] = ["click", "fill"]
+    if command == "browser-cdp-command":
+        schema["methods"] = sorted(_CDP)
+    return schema
+
+
+def validate_user_args(args, argv: list[str]) -> str:
+    from .parser import USER_COMMANDS
+
+    cmd = args.command
+    if cmd not in USER_COMMANDS and cmd != "web" or args.label is not None:
+        return "unsupported --user command or mixed Chrome routes"
+    if args.profile is not None and not args.profile.strip():
+        return "empty --profile"
+    if args.tab is not None and not re.fullmatch(r"[1-9][0-9]{0,9}", args.tab):
+        return "--user requires a positive numeric tab ID"
+    allowed = _COMMON.union(_OPTIONS.get(cmd, []))
+    if getattr(args, "legacy_user_label", False):
+        allowed.add("--label")
+    for token in argv:
+        if token == "--":
+            break
+        if token.startswith("--") and token.partition("=")[0] not in allowed:
+            return "unsupported --user option, see br schema " + cmd
+    if cmd == "go" or cmd == "web" and args.web_command == "open":
+        if not chrome.valid_url(args.url):
+            return "expected http(s) URL without credentials"
+        if (args.active or getattr(args, "allow_user_navigation", False)) and not args.tab:
+            return "confirm an explicit --tab for --active or --allow-user-navigation"
+    if cmd == "look" and (args.selector is not None or args.depth):
+        return "--user look supports --text or interactive refs"
+    if cmd == "do":
+        count = (args.positional_value is not None) + (args.value is not None)
+        if (not re.fullmatch("@e[0-9]+", args.ref or "") or args.action not in {"click", "fill"}
+                or count != int(args.action == "fill")):
+            return "use @eN click or @eN fill with one value"
+    if cmd == "fetch" and (not chrome.valid_url(args.url) or not 1 <= args.max_chars <= 200000):
+        return "use a same-origin http(s) URL and 1-200000 characters"
+    if cmd == "eval" and not 0.1 <= args.timeout <= 30:
+        return "--user eval timeout must be between 0.1 and 30 seconds"
+    if cmd == "browser-cdp-command" and args.method not in _CDP:
+        return "unsupported --user CDP method, see br schema browser-cdp-command"
+    if cmd == "web" and (args.web_command == "read" and args.chars < 1
+                         or args.web_command == "click" and not args.text.strip()
+                         or args.web_command == "fill" and not args.match.strip()):
+        return "invalid web arguments"
+    return ""
 
 
 def _is_sensitive(url: str) -> bool:
-    u = (url or "").lower()
-    return any(h in u for h in SENSITIVE_HOSTS)
-
-
-def _state_load() -> dict:
-    try:
-        return json.loads(STATE_FILE.read_text())
-    except Exception:
-        return {}
-
-
-def _state_save(st: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(st, indent=1))
-
-
-def _bridge(tool: str, args: dict[str, Any], timeout: int = 90) -> dict:
-    """One bridge call. Returns the full envelope dict."""
-    if not BRIDGE_CLI.is_file():
-        return {"isError": True, "code": "bridge_missing",
-                "message": f"tmwd bridge not installed at {BRIDGE_CLI}"}
-    proc = subprocess.run(
-        ["python3", str(BRIDGE_CLI), tool, "--session", SESSION,
-         "--args", json.dumps(args)],
-        capture_output=True, text=True, timeout=timeout)
-    try:
-        return json.loads(proc.stdout)
-    except Exception:
-        return {"isError": True, "code": "bridge_output",
-                "message": (proc.stdout or "")[:200] + (proc.stderr or "")[:200]}
-
-
-def _profile() -> dict:
-    d = _bridge("browser_profiles", {})
-    sc = d.get("structuredContent") or {}
-    for p in sc.get("profiles", []):
-        if p.get("connected") and not p.get("paused"):
-            return {"ok": True, "id": p["id"], "name": p.get("name")}
-    return {"ok": False, "error": "no connected Chrome profile (load the tmwd extension)"}
-
-
-def _tabs(pid: str) -> list[dict]:
-    d = _bridge("browser_tabs", {"profileId": pid})
-    sc = d.get("structuredContent") or {}
-    return sc.get("tabs") or []
-
-
-def _tab_url(pid: str, tab_id: int) -> str | None:
-    for t in _tabs(pid):
-        if t.get("id") == tab_id:
-            return t.get("url")
-    return None
-
-
-def _op(pid: str, tab_id: int, tool: str, args: dict[str, Any],
-        wait: float = 0.5, retries: int = 2, timeout: int = 90) -> dict:
-    """Only safe reads may be replayed after a bridge failure."""
-    if tool not in {"browser_snapshot", "browser_screenshot"}:
-        retries = 0
-    for attempt in range(retries + 1):
-        url = _tab_url(pid, tab_id)
-        if url is None:
-            return {"isError": True, "code": "tab_gone",
-                    "message": f"tab {tab_id} no longer exists"}
-        full = {"profileId": pid, "tabId": tab_id, "expectedUrl": url}
-        full.update(args)
-        d = _bridge(tool, full, timeout=timeout)
-        if (d.get("structuredContent") or {}).get("ok") is False:
-            return {**d, "isError": True}
-        if not d.get("isError"):
-            time.sleep(wait)
-            return d
-        if d.get("code") in RETRYABLE and attempt < retries:
-            time.sleep(0.8)
-            continue
-        return d
-    return {"isError": True, "code": "retries_exhausted"}
-
-
-def _elements(pid: str, tab_id: int) -> list[dict]:
-    d = _op(pid, tab_id, "browser_snapshot", {}, wait=0.3)
-    sc = d.get("structuredContent") or {}
-    return sc.get("elements") or []
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == domain or host.endswith("." + domain) for domain in _SENSITIVE_HOSTS)
 
 
 def _find(els: list[dict], text: str, tag: str | None) -> dict | None:
-    want = text.casefold()
-    for e in els:
-        if tag and e.get("tag") != tag:
-            continue
-        hay = " ".join(str(e.get(k) or "") for k in ("name", "placeholder", "ariaLabel"))
-        if want in hay.casefold():
-            return e
-    return None
+    want = text.casefold().strip()
+    matches = [e for e in els if (not tag or e.get("tag") == tag) and want and any(
+        want in str(e.get(k) or "").casefold() for k in ("name", "placeholder", "ariaLabel")
+    )]
+    if len(matches) > 1:
+        raise UserError("ambiguous_element", "match")
+    return matches[0] if matches else None
 
 
-def _eval_value(d: dict) -> Any:
-    sc = d.get("structuredContent") or {}
-    v = sc.get("value")
-    if isinstance(v, str):
+def _save_image(result: dict, output: str | None) -> dict:
+    try:
+        payload = base64.b64decode(result["image"], validate=True)
+        if not payload.startswith(b"\x89PNG\r\n\x1a\n") or not payload.endswith(b"IEND\xaeB\x60\x82"):
+            raise ValueError
+    except (TypeError, ValueError, KeyError, binascii.Error) as exc:
+        raise UserError("invalid_image", "screenshot") from exc
+    path = (Path(output).expanduser().absolute() if output else
+            ARTIFACT_DIR / SESSION_ID / f"user-{secrets.token_hex(6)}.png")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         try:
-            return json.loads(v)
-        except Exception:
-            return v
-    return v
+            out.write(payload)
+            out.flush()
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+    return {"path": str(path), "bytes": len(payload)}
 
 
-def _ctx(st: dict, pid: str) -> tuple[int, None] | tuple[int, str]:
-    tab = st.get("tabId")
-    if not tab or _tab_url(pid, tab) is None:
-        raise RuntimeError("no active web tab; run: br web open <url>")
-    return int(tab), ""
+class UserPage:
+    def __init__(self, pid: str, proof: dict):
+        self.pid = pid
+        self.proof = proof
+        self.state = state_db.user_state()
+        self.leases = self.state.setdefault("profiles", {}).setdefault(pid, {})
+        self.tid = 0
+        self.url = ""
+        self.lease: dict = {}
+
+    def save(self):
+        state_db.write_session_state("tmwd", self.state)
+
+    def bind(self, tid: int):
+        self.tid = tid
+        self.lease = self.leases.get(str(tid), {})
+        self.proof.update(tabId=tid, targetId=str(tid))
+
+    def open(self, args):
+        pinned = args.tab
+        if not pinned and not getattr(args, "new_tab", False):
+            digest = chrome.url_digest(args.url)
+            matches = [tid for tid, lease in self.leases.items() if lease.get("urlDigest") == digest]
+            if len(matches) > 1:
+                raise UserError("tab_required", "target")
+            pinned = matches[0] if matches else None
+        if pinned:
+            self.proof.update(tabId=int(pinned), targetId=pinned)
+        result = chrome.open_tab(self.pid, args, pinned, self.leases.get(pinned, {}))
+        tid = chrome.record_lease(self.leases, result, pinned, args.active)
+        self.bind(tid)
+        self.url = result["expectedUrl"]
+        self.save()
+        self.proof.update(acquired=True, created=result["created"], url=self.url)
+
+    def select(self, args, action: str):
+        if not args.tab and len(self.leases) != 1:
+            raise UserError("tab_required" if self.leases else "lease_required", "target")
+        self.bind(int(args.tab or next(iter(self.leases))))
+        if action == "release":
+            return
+        if not self.lease:
+            raise UserError("lease_required", "target")
+        if self.lease.get("pending") and action not in {"look", "read", "state", "shot", "screenshot"}:
+            raise UserError("inspect_before_retry", "target")
+        try:
+            self.url = chrome.check_target(chrome.tabs(self.pid).get(self.tid), self.lease)
+        except UserError:
+            self.lease["refs"] = {}
+            self.save()
+            raise
+
+    def release(self, close: bool):
+        result = chrome.release_tab(self.pid, self.tid, self.lease, close)
+        self.leases.pop(str(self.tid), None)
+        self.save()
+        self.proof.update(result)
+
+    def op(self, method: str, **params) -> dict:
+        url = self.url
+        mutable = method in {"fill", "click", "evaluate"}
+        if mutable or method == "snapshot":
+            self.lease["refs"] = {}
+            if mutable:
+                self.lease["pending"] = method
+            self.save()
+        result = chrome.call(method, profileId=self.pid, tabId=self.tid, expectedUrl=url, **params)
+        tab = result.get("tab")
+        if not isinstance(tab, dict) or tab.get("id") != self.tid:
+            raise UserError("target_unconfirmed", method)
+        if result.get("expectedUrl") != url or tab.get("url") != url or result.get("url", url) != url:
+            raise UserError("url_changed", method)
+        return result
+
+    def confirm(self, action: str):
+        self.lease.pop("pending", None)
+        self.proof["confirmed"] = action
+        self.save()
+
+    def snapshot(self, limit: int, *, text: bool = False):
+        snap = self.op("snapshot", maxChars=max(100, min(40000, limit)) if text else 100)
+        elements = snap.get("elements")
+        if not isinstance(elements, list) or not isinstance(snap.get("text"), str):
+            raise UserError("invalid_snapshot", "snapshot")
+        self.proof.update(url=self.url, title=snap.get("title") or "")
+        if text:
+            self.proof.update(text=snap["text"][:limit], truncated=len(snap["text"]) >= min(40000, limit))
+        else:
+            refs = []
+            seq = self.state.get("seq", 0)
+            for item in elements[:limit]:
+                if not isinstance(item, dict) or not isinstance(item.get("ref"), str) or not item["ref"]:
+                    raise UserError("invalid_ref", "snapshot")
+                seq += 1
+                ref = f"@e{seq}"
+                self.lease["refs"][ref] = item["ref"]
+                refs.append({"ref": ref, **chrome.fields(item, "name", "tag", "role", "type", "href", "disabled", "checked")})
+            self.state["seq"] = seq
+            self.proof.update(refs=refs, counts={"refs": len(elements), "returned": len(refs)})
+            if len(elements) > limit or snap.get("truncated"):
+                self.proof["truncated"] = True
+        self.lease.pop("pending", None)
+        self.save()
+
+    def action(self, action: str, ref: str, value: str | None = None):
+        if not ref:
+            raise UserError("stale_ref", "resolve")
+        result = self.op(action, ref=ref, **({"value": value} if action == "fill" else {}))
+        if action == "click" and isinstance(result.get("openedTab"), dict):
+            tid = chrome.record_lease(self.leases, result["openedTab"])
+            self.proof["openedTab"] = {"tabId": tid, "targetId": str(tid), "url": result["openedTab"]["expectedUrl"]}
+        elif result.get("clicked" if action == "click" else "filled") is not True:
+            raise UserError(action + "_unconfirmed", action)
+        self.confirm(action)
+
+    def legacy_action(self, args):
+        action = args.web_command
+        if action == "click" and _is_sensitive(self.url) and not args.trusted:
+            # Preserve the existing DOM-only policy for legacy web click. Reject ambiguous matches.
+            self.proof["mode"] = "dom"
+            expr = ("(()=>{const want=" + json.dumps(args.text.lower()) + ",tag=" + json.dumps(args.tag) + ";"
+                    "const matches=[...document.querySelectorAll('button,a,[role=button]')].filter(e=>"
+                    "(!tag||tag===e.localName)&&((e.innerText||'')+' '+(e.getAttribute('aria-label')||''))"
+                    ".toLowerCase().includes(want));if(matches.length!==1||matches[0].disabled)return false;"
+                    "matches[0].click();return true})()")
+            if self.op("evaluate", expression=expr).get("value") is not True:
+                raise UserError("click_unconfirmed", "click")
+            self.confirm(action)
+            return
+        snap = self.op("snapshot", maxChars=100)
+        if not isinstance(snap.get("elements"), list) or snap.get("truncated"):
+            raise UserError("incomplete_snapshot", "snapshot")
+        name, tag = (args.text, args.tag) if action == "click" else (args.match, "input")
+        match = _find(snap["elements"], name, tag)
+        if not match:
+            raise UserError("element_not_found", "match")
+        self.action(action, match.get("ref", ""), getattr(args, "value", None))
+        if action == "click":
+            self.proof["mode"] = "trusted"
+
+    def run(self, args, action: str):
+        from .security import check_domain
+
+        if action in {"go", "open"}:
+            self.open(args)
+        else:
+            self.select(args, action)
+        if action == "release":
+            self.release(getattr(args, "close_created", False))
+            return
+        if args.allow_domains and not check_domain(self.url, args.allow_domains.split(","))["allowed"]:
+            raise UserError("policy_violation", "domain")
+        if action in {"open", "state"}:
+            self.proof["url"] = self.url
+        elif action in {"go", "look", "read"}:
+            self.snapshot(args.chars if action == "read" else args.limit,
+                          text=action == "read" or getattr(args, "text", False))
+        elif action == "do":
+            value = args.value if args.value is not None else args.positional_value
+            self.action(args.action, self.lease["refs"].get(args.ref, ""), value)
+        elif action in {"click", "fill"}:
+            self.legacy_action(args)
+        elif action == "eval":
+            result = self.op("evaluate", expression=args.expression, timeoutMs=int(getattr(args, "timeout", 20) * 1000))
+            if "value" not in result:
+                raise UserError("eval_unconfirmed", "evaluate")
+            self.proof["value"] = result["value"]
+            self.confirm(action)
+        elif action == "fetch":
+            source, target = urlsplit(self.url), urlsplit(args.url)
+            if (source.scheme, source.netloc.lower()) != (target.scheme, target.netloc.lower()):
+                raise UserError("origin_mismatch", "fetch")
+            expr = (
+                "fetch(" + json.dumps(args.url) + ",{mode:'same-origin',credentials:'same-origin',redirect:'error'})"
+                ".then(async r=>({ok:r.ok,status:r.status,url:r.url,text:(await r.text()).slice(0,"
+                + str(args.max_chars) + ")}))"
+            )
+            response = self.op("evaluate", expression=expr, timeoutMs=20000).get("value")
+            if not isinstance(response, dict) or response.get("ok") is not True:
+                raise UserError("fetch_failed", "fetch")
+            self.proof.update(response=response)
+            self.confirm("fetch")
+        elif action == "browser-cdp-command":
+            from .commands.cdp_cmds import _load_params
+
+            params = _load_params(args.params_json)
+            if params is None:
+                raise UserError("invalid_params", "cdp")
+            result = self.op("cdp", cdpMethod=args.method, params=params)
+            if result.get("exceptionDetails"):
+                raise UserError("cdp_failed", "cdp")
+            self.proof["result"] = {k: v for k, v in result.items() if k not in {"tab", "expectedUrl"}}
+        elif action in {"screenshot", "shot"}:
+            self.proof.update(_save_image(self.op("screenshot"), args.out if action == "shot" else args.output))
+        else:
+            raise UserError("unsupported_command", "routing")
+
+
+def _failure(phase: str, proof: dict, exc: UserError) -> int:
+    recovery = "br --user doctor"
+    if "profileId" in proof:
+        prefix = f"br --session-id {SESSION_ID} --user --profile {shlex.quote(proof['profileId'])}"
+        recovery = prefix + " tabs"
+        if "tabId" in proof and exc.code in {
+            "stale_ref", "inspect_before_retry", "invalid_snapshot", "fill_unconfirmed", "click_unconfirmed",
+            "element_not_found", "element_unavailable", "ambiguous_element",
+        }:
+            recovery = f"{prefix} look --tab {proof['tabId']}"
+    failure = {"error_class": exc.code, "stage": exc.stage, "recovery": {"command": recovery}}
+    if exc.stage in {"click", "fill", "evaluate", "open", "release", "verify_release"}:
+        failure["replay"] = False
+    return emit(make(False, phase, exc.code, data={**proof, **exc.details}, failure=failure))
 
 
 def cmd_web(args) -> int:
-    sub = getattr(args, "web_command", "")
-    prof = _profile()
-    if not prof.get("ok"):
-        return emit(make(False, "web", prof.get("error", "no profile"),
-                         data={"failure": {"error_class": "no_profile"}}))
-    pid = prof["id"]
-    st = _state_load()
-
-    if sub == "state":
-        tab = st.get("tabId")
-        url = _tab_url(pid, tab) if tab else None
-        return emit(make(True, "web.state", "ok", data={
-            "profile": {"id": pid, "name": prof.get("name")},
-            "tabId": tab, "url": url, "session": SESSION}))
-
-    if sub == "open":
-        d = _bridge("browser_open", {"profileId": pid, "url": args.url}, )
-        sc = d.get("structuredContent") or {}
-        if d.get("isError") or not sc.get("id"):
-            return emit(make(False, "web.open", "open failed", data=d))
-        _state_save({"tabId": sc["id"]})
-        time.sleep(2.0)
-        url = _tab_url(pid, sc["id"]) or sc.get("url")
-        return emit(make(True, "web.open", f"opened tab {sc['id']} (background)", data={
-            "tabId": sc["id"], "url": url}))
-
-    if sub == "release":
-        tab = st.get("tabId")
-        if tab:
-            released = _op(pid, int(tab), "browser_release", {})
-            if released.get("isError") or (released.get("structuredContent") or {}).get("ok") is False:
-                return emit(make(False, "web.release", "release not confirmed", data=released,
-                                 failure={"error_class": "release_failed"}))
-        _state_save({})
-        return emit(make(True, "web.release", "released", data={"tabId": tab}))
-
-    tab, _ = _ctx(st, pid)
-
-    if sub == "read":
-        d = _op(pid, tab, "browser_evaluate",
-                {"expression": f"document.body.innerText.slice(0,{int(args.chars)})"})
-        if d.get("isError") or (d.get("structuredContent") or {}).get("ok") is False:
-            return emit(make(False, "web.read", "read failed", data=d, failure={"error_class": "read_failed"}))
-        return emit(make(True, "web.read", "ok", data={"text": _eval_value(d), "tabId": tab}))
-
-    if sub == "eval":
-        d = _op(pid, tab, "browser_evaluate", {"expression": args.expression})
-        if d.get("isError"):
-            return emit(make(False, "web.eval", d.get("message", "eval failed"), data=d))
-        return emit(make(True, "web.eval", "ok", data={"value": _eval_value(d), "tabId": tab}))
-
-    if sub == "click":
-        url = _tab_url(pid, tab) or ""
-        sensitive = _is_sensitive(url)
-        trusted = bool(getattr(args, "trusted", False))
-        if sensitive and not trusted:
-            # synthetic click via content script: no debugger attach, no infobar,
-            # no risk-control tripwire. Falls through to trusted only on demand.
-            expr = ("(function(){const els=[...document.querySelectorAll('button,a,[role=button]')];"
-                    f"const want={json.dumps(args.text.casefold())};"
-                    "const el=els.find(e=>((e.innerText||'')+' '+(e.getAttribute&&e.getAttribute('aria-label')||'')).trim().toLowerCase().includes(want));"
-                    "if(!el) return JSON.stringify({found:false});"
-                    "el.click();return JSON.stringify({found:true,tag:el.tagName.toLowerCase(),text:(el.innerText||'').slice(0,40)})})()")
-            d = _op(pid, tab, "browser_evaluate", {"expression": expr}, wait=1.2)
-            v = _eval_value(d)
-            if d.get("isError") or not isinstance(v, dict):
-                return emit(make(False, "web.click", "click not confirmed",
-                                 failure={"error_class": "click_unconfirmed"}))
-            if v.get("found"):
-                return emit(make(True, "web.click", f"synthetic-clicked '{args.text}'",
-                                 data={"mode": "dom", "detail": v}))
-            return emit(make(False, "web.click", f"'{args.text}' not found for DOM click",
-                             data={"failure": {"error_class": "element_not_found", "mode": "dom"}}))
-        for _ in range(3):
-            e = _find(_elements(pid, tab), args.text, args.tag)
-            if e:
-                d = _op(pid, tab, "browser_click", {"ref": e["ref"]}, wait=1.2)
-                if d.get("isError"):
-                    return emit(make(False, "web.click", "click not confirmed",
-                                     failure={"error_class": "click_unconfirmed"}))
-                return emit(make(True, "web.click", f"clicked '{args.text}'",
-                                     data={"ref": e["ref"], "tag": e.get("tag"), "mode": "trusted"}))
-            time.sleep(0.8)
-        return emit(make(False, "web.click", f"element not clickable: '{args.text}'",
-                         data={"failure": {"error_class": "element_not_found",
-                                           "text": args.text}}))
-
-    if sub == "fill":
-        for _ in range(3):
-            e = _find(_elements(pid, tab), args.match, "input")
-            if e:
-                d = _op(pid, tab, "browser_fill", {"ref": e["ref"], "value": args.value})
-                if d.get("isError"):
-                    return emit(make(False, "web.fill", "fill not confirmed",
-                                     failure={"error_class": "fill_unconfirmed"}))
-                return emit(make(True, "web.fill", f"filled '{args.match}'", data={"ref": e["ref"]}))
-            time.sleep(0.8)
-        return emit(make(False, "web.fill", f"input not found: '{args.match}'",
-                         data={"failure": {"error_class": "input_not_found"}}))
-
-    if sub == "shot":
-        out = Path(args.out).expanduser() if args.out else Path("/tmp/web-shot.png")
-        d = _op(pid, tab, "browser_screenshot", {}, timeout=120)
-        data_uri = None
-        for c in (d.get("content") or []):
-            if c.get("type") == "image":
-                data_uri = c.get("data")
-                break
-        if not data_uri:
-            return emit(make(False, "web.shot", "no image returned", data=d))
-        import base64
-        payload = data_uri.split(",", 1)[1] if "," in data_uri[:30] else data_uri
-        out.write_bytes(base64.b64decode(payload))
-        return emit(make(True, "web.shot", str(out), data={"path": str(out)}))
-
-    return emit(make(False, "web", f"unknown web command: {sub}"))
+    action = getattr(args, "web_command", None) or args.command
+    phase = f"web.{action}" if args.command == "web" else args.command
+    proof: dict = {"scope": "user", "transport": "tmwd", "sessionId": SESSION_ID}
+    try:
+        rows = chrome.profiles()
+        if action in {"doctor", "bridge-health"}:
+            proof.update(profiles=rows, ready=sum(chrome.ready(p) for p in rows))
+            if args.profile is not None or not proof["ready"]:
+                proof["profileId"] = chrome.select_profile(rows, args.profile)
+            proof["profileRequired"] = proof["ready"] > 1
+        else:
+            pid = chrome.select_profile(rows, args.profile)
+            proof["profileId"] = pid
+            if action in {"tabs", "list-tabs"}:
+                proof["tabs"] = chrome.public_tabs(chrome.tabs(pid))
+                proof["leases"] = list(state_db.user_state().get("profiles", {}).get(pid, {}))
+            else:
+                STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with session_guard():
+                    UserPage(pid, proof).run(args, action)
+    except UserError as exc:
+        return _failure(phase, proof, exc)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        return _failure(phase, proof, UserError("state_or_protocol_error", "local", cause=type(exc).__name__))
+    return emit(make(True, phase, "ok", data=proof))

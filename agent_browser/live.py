@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import subprocess
 import time
@@ -183,50 +184,32 @@ def start_live_bridge(port: int) -> dict[str, Any]:
 
 
 def live_sessions(port: int) -> dict[str, Any]:
-    return _link_command(port, {"cmd": "get_all_sessions"}, timeout=5)
+    result = _link_command(port, {"cmd": "get_all_sessions"}, timeout=5)
+    if result.get("ok") and not isinstance(result.get("sessions"), list):
+        return {"ok": False, "port": port, "error": "invalid_sessions"}
+    return result
 
 
 def _link_command(port: int, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
-    ports = [port]
-    script = f"""
-const ports = {json.dumps(ports)};
-const payload = {json.dumps(payload, ensure_ascii=False)};
-(async () => {{
-  let last = null;
-  for (const p of ports) {{
-    try {{
-      const r = await fetch(`http://127.0.0.1:${{p}}/link`, {{method:'POST', headers:{{'content-type':'application/json'}}, body:JSON.stringify(payload)}});
-      const text = await r.text();
-      const data = JSON.parse(text);
-      console.log(JSON.stringify({{ok:true, port:p, data}}));
-      return;
-    }} catch (e) {{ last = String(e); }}
-  }}
-  console.log(JSON.stringify({{ok:false, error:last || 'link unavailable'}}));
-  process.exit(1);
-}})();
-"""
-    proc = subprocess.run(
-        ["node", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=timeout + 3,
-        env=node_env(),
-    )
-    if proc.returncode != 0:
-        return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
-    data = json.loads(proc.stdout.strip())
-    inner = data.get("data", {})
-    return {
-        "ok": bool(data.get("ok")) and "error" not in inner,
-        "port": data.get("port"),
-        "sessions": inner.get("r", []),
-        "raw": inner,
-    }
+    # The local bridge speaks HTTP. An inspection must never bootstrap Node or install ws.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout + 1)
+    try:
+        conn.request("POST", "/link", body=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return {"ok": False, "port": port, "error": "link_unavailable"}
+        inner = json.loads(response.read())
+        if not isinstance(inner, dict) or "r" not in inner or "error" in inner:
+            return {"ok": False, "port": port, "error": "invalid_link_response"}
+        return {"ok": True, "port": port, "sessions": inner["r"], "raw": inner}
+    except (OSError, ValueError, http.client.HTTPException):
+        return {"ok": False, "port": port, "error": "link_unavailable"}
+    finally:
+        conn.close()
 
 
 def live_execute(
-    port: int, structured_command: dict[str, Any], *, session_id: str | None = None, timeout: float = 10.0
+    port: int, structured_command: dict[str, Any] | str, *, session_id: str | None = None, timeout: float = 10.0
 ) -> dict[str, Any]:
     payload = {"cmd": "execute_js", "sessionId": session_id, "code": structured_command, "timeout": timeout}
     data = _link_command(port, payload, timeout=timeout)

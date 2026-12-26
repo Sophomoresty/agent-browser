@@ -1,11 +1,11 @@
 # br
 
-用 `br` 操作 Agent Chrome. 默认输出 `ab.envelope.v1` JSON. 用 `make install-local` 从当前仓库更新 uv 可编辑安装. 旧脚本可继续用 `agent-browser-cli`, 两个入口共用会话, 租约和浏览器资料.
+用 `br` 操作托管 Agent Chrome, 仅用户指定主 Chrome 时加 `--user`. 默认输出 `ab.envelope.v1` 单行 JSON. 以退出码和 `ok` 为准. 旧脚本可继续用 `agent-browser-cli`, 两个入口共用会话, 租约和浏览器资料.
 
 ## 固定入口
 
 ```bash
-br bridge-up
+br doctor
 br bridge-health
 br schema
 br schema do
@@ -13,22 +13,30 @@ br schema do
 
 ## Darwin 契约
 
-- 浏览器是 `~/Applications/Agent Chrome.app` (`com.agentbrowser.testchrome`), 不是系统 Google Chrome.
+- 默认使用 `~/Applications/Agent Chrome.app` (`com.agentbrowser.testchrome`). `doctor`, `self-test`, `bridge-health`, `instance-list`, `proxy get` 仅观察. 需要启动托管浏览器时用 `br bridge-up`. 托管操作通过 CDP 直接请求目标.
 - 窗口默认可见. 日常开页和点击不激活应用, 不切换前台标签. 只有用户要求接手时才用 chrome-show. 仅用户点名时隐藏. macOS 先启动进程, 首次 go 直接打开目标, 用 instance-list 和 --label 识别. 每组点击或按键只在目标的同一 CDP 连接上临时模拟页面焦点.
 - 默认代理 `http://127.0.0.1:7890`. 禁止 `18701`.
 - facade 默认走 shim **19222**, Chrome CDP **19221**. `--label managed` 直连 19221.
-- `--label <instance>` 走该实例 CDP; 未运行则硬失败, 不掉进 live-bridge / 主 Chrome.
-- `--label son|union` 才是用户主 Chrome live-bridge, 仅用户点名.
+- `--label <instance>` 使用指定实例的 CDP, 未运行则停止. `bridge-up` 默认只启动托管环境, `--live-port PORT` 显式启用旧扩展服务.
 - Chrome 142+ 忽略 `--load-extension`. 用 `--enable-unsafe-extension-debugging` + CDP `Extensions.loadUnpacked`. 全失败会杀该口 Chrome; 杀不掉则记 unhealthy, 下次不得把裸 Chrome 当成 `existing`.
 - 已知目标链接用 `go <url> --new-tab` 后台创建. 可见 Chrome 中网页自己发起的弹窗仍可能置前. 全程无窗口任务显式选用独立 `instance-up --name quiet --headless`, 后续带 `--label quiet`, 不继承日常登录态.
 
 ## 浏览器隔离与路径
 
-- 用户主 Chrome (son/union/Default) 不被默认控制, 也不装 AB 扩展.
+- 用户主 Chrome 的配置和生命周期由用户管理. 只使用 TMWD 扩展. 不向个人配置安装托管扩展.
 - Darwin managed profile: `~/Library/Application Support/agent-browser-cli/CodexChrome`.
 - Darwin 实例 profile: `~/Library/Application Support/agent-browser-cli/instances/<name>`.
 - 扩展同步到 `~/.local/share/agent-browser-cli/managed-extension` (只 patch dest, 不改源树).
 - Windows 路径契约只适用于非 Darwin 分支.
+
+## 用户主 Chrome
+
+1. 用 `br doctor --user` 找到 connected=true 且 paused=false 的目标配置. 多个可用配置要求精确 ID 或唯一名称. 用 `br tabs --user --profile "$P"` 核对原标签 ID, URL 和活动状态.
+2. 已有页执行 `br go "$URL" --user --profile "$P" --tab "$T"`. 仅当明确指定的目标页 active=true 时加 `--active`. 修改已打开的原页地址另需 `--allow-user-navigation`. 用户指定新页时使用 `--new-tab`. 省略标签时只复用本会话唯一的同址租约, 无匹配则新建, 匹配多个则停止.
+3. 按 `br schema do` 的 `data.user` 使用本后端支持的选项. `look`, `do`, `eval`, 同源 `fetch`, `screenshot` 和只读 `browser-cdp-command` 都用同一 `--user --profile "$P" --tab "$T"`. 主 Chrome 的正文快照和动作会清空原引用. 点击和填写后重新取引用, 检查实际结果. 新窗口用 `data.openedTab.targetId` 另行核验.
+4. `br release --user --profile "$P" --tab "$T"` 归还原标签. 仅本会话新建的空闲页可加 `--close-created`. 复核 `data.verified` 或 `alreadyReleased`, 以及 `tabs` 的 `owned`. 主 Chrome 归还前禁止销毁整个会话.
+
+保持同一个 `--session-id` 或自动派生的任务身份. 通过 `~/.tmwd/runtime/client.py` 使用 TMWD v3 的本地消息代理. 任务租约和引用保存在 SQLite 的 session_state, 按会话、配置、标签隔离. URL 改变, 页面停用或回执不明时以原会话核对 `tabs`, 不重复提交. `web` 兼容命令使用同一后端, 不读取旧的全局状态. 旧 `son` 和 `union` 选择器要求同名 TMWD 配置, 不推断身份.
 
 ## Agent 主路径
 
@@ -53,6 +61,9 @@ br schema do
 
 ## 成功标准
 
+- 隔离验证工具位于 `~/.local/opt/br-qa`, 使用 @playwright/test 1.66.1, @playwright/cli 0.1.27, agent-browser 0.45.1. 对应可见 Chrome for Testing 由 Playwright 安装在 `~/.local/share/browser-binaries/playwright`.
+- `node tests/real_user_chrome.cjs` 在两个临时 profile 上验证 TMWD 扩展, 独立 Native Messaging 宿主, 代理, 点击, 填写, 新标签, URL 变化, CDP, 截图与归还. 不连接用户配置.
+- `node tests/compare_browsers.cjs` 按相同六步流程对比三套 CLI. 计时排除启动与连接, 各六轮取后五轮中位数. 每轮独立断言输出值和提交次数. 仅用于本机回归.
 - `make build` 先生成源码包, 再从源码包构建 wheel, 避免混入旧的 `build/lib` 文件.
 - `bridge-health.ok=true`. 核对转发端与目标浏览器的标识一致.
 - 用 `uv sync --locked --extra dev --extra screenshot` 准备开发环境. 离线用 `.venv/bin/python -m pytest -q`. 在独立测试状态和可用的 managed Chrome 上运行 `AB_E2E=1 .venv/bin/python -m pytest -q tests/test_e2e.py` 验证真实生命周期, 同源隔离和文件内容.

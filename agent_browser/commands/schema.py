@@ -16,7 +16,6 @@ from agent_browser.config import (
     VERSION,
 )
 from agent_browser.envelope import emit, fail, make
-from agent_browser.state import state_database_info
 
 
 def cmd_schema_list() -> list[str]:
@@ -64,6 +63,10 @@ def _describe(topic: list[str]) -> int:
             {"options": [a.option_strings[0] for a in group._group_actions], "required": bool(group.required)}
             for group in parser._mutually_exclusive_groups
         ]
+    from agent_browser.parser import USER_COMMANDS
+    if topic[0] in USER_COMMANDS:
+        from agent_browser.web_facade import user_schema
+        data["user"] = user_schema(topic[0])
     if topic == ["do"]:
         from agent_browser.facade_do import KNOWN_ACTIONS
 
@@ -73,7 +76,7 @@ def _describe(topic: list[str]) -> int:
 
 def cmd_schema(args: argparse.Namespace) -> int:
     from agent_browser.context_store import DEFAULT_TTL
-    from agent_browser.parser import command_surface
+    from agent_browser.parser import USER_COMMANDS, command_surface
 
     if getattr(args, "topic", None):
         return _describe(args.topic)
@@ -90,6 +93,14 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "removedCommands": ["page-fetch", "snapshot", "execute-js", "start", "_serve"],
         "details": "br schema <command> [subcommand]",
         "maxOwnedTabs": MAX_OWNED_TABS,
+        "userChrome": {
+            "transport": "tmwd",
+            "discovery": "br --user doctor",
+            "profile": "--profile ID (required if ambiguous)",
+            "lease": "go URL [--tab ID] -> look/do --tab ID -> release --tab ID",
+            "scope": "explicit --user, same session, profile and tab. No managed fallback",
+            "commands": sorted(USER_COMMANDS),
+        },
         "targetLifecycle": {
             "leaseApi": ["target current", "target adopt"],
             "state": "SQLite WAL",
@@ -117,13 +128,15 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    ext = bridge._windows_extension_dir()
+    from agent_browser import bridge_extension, state_db
+
+    ext = bridge_extension.extension_status(CHROME_PORT)
     devtools = bool(cdp.version(BRIDGE_PORT))
     launch = (
         bridge.chrome_launch_diagnostics(CHROME_PORT) if devtools else {"ok": False, "error": "devtools unreachable"}
     )
     launch_ready = bool(launch.get("agentReady", launch.get("ok"))) if devtools else False
-    database = state_database_info()
+    database = state_db.database_info(readonly=True)
     data = {
         "version": VERSION,
         "sessionId": SESSION_ID,
@@ -140,7 +153,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "maxOwnedTabs": MAX_OWNED_TABS,
         "stateDatabase": database,
     }
-    ok = devtools and bool(ext.get("ok")) and launch_ready and database.get("integrity") == "ok"
+    ok = devtools and bool(ext.get("ok")) and launch_ready and (database.get("initialized") is False or database.get("integrity") == "ok")
     recovery = (
         "br bridge-up --force-restart"
         if devtools and launch.get("ok") and not launch_ready
@@ -172,7 +185,9 @@ def cmd_self_test(args: argparse.Namespace) -> int:
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as package_version
 
-    database = state_database_info()
+    from agent_browser import state_db
+
+    database = state_db.database_info(readonly=True)
     source_pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     try:
         installed_version = package_version("agent-browser-cli")
@@ -184,7 +199,7 @@ def cmd_self_test(args: argparse.Namespace) -> int:
     target = subcommands(registered["target"]) if "target" in registered else {}
     schema = set(cmd_schema_list())
     checks = [
-        {"name": "state_dir_parent", "ok": STATE_DIR.parent.exists()},
+        {"name": "state_dir", "ok": not STATE_DIR.exists() or STATE_DIR.is_dir()},
         {"name": "package_facade", "ok": Path(__file__).exists()},
         {
             "name": "package_metadata",
@@ -197,14 +212,16 @@ def cmd_self_test(args: argparse.Namespace) -> int:
         },
         {
             "name": "sqlite_wal_integrity",
-            "ok": database.get("integrity") == "ok" and database.get("journalMode") == "wal",
+            "ok": database.get("initialized") is False or (
+                database.get("integrity") == "ok" and database.get("journalMode") == "wal"
+            ),
             "detail": database,
         },
         {"name": "non_default_session_identity", "ok": bool(SESSION_ID) and SESSION_ID != "default", "sessionId": SESSION_ID},
         {
             "name": "page_handlers_registered",
             "ok": all(name in registered and callable(registered[name].get_default("func"))
-                      for name in ("go", "look", "do", "eval", "fetch", "wait")),
+                      for name in ("go", "look", "do", "eval", "fetch", "wait", "release")),
         },
         {
             "name": "target_handlers_registered",

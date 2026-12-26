@@ -85,3 +85,13 @@ def test_wait_unknown_label_fails(monkeypatch, capsys):
     assert code != 0
     assert data["ok"] is False
     assert data["failure"]["error_class"] == "unknown_label"
+
+
+def test_unrecognized_label_does_not_contact_user_profiles(monkeypatch):
+    from agent_browser import cli, user_chrome
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unknown label reached the user Chrome adapter")
+
+    monkeypatch.setattr(user_chrome, "profiles", unexpected)
+    assert cli.main(["look", "--label", "unknown-user-profile"]) == 1

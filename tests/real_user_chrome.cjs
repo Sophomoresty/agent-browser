@@ -1,0 +1,193 @@
+// Real extension, Native Messaging, broker and br. Use a throwaway Chrome profile and a loopback page.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const http = require("node:http");
+const { randomBytes, createHash } = require("node:crypto");
+const { promisify } = require("node:util");
+const { execFile, spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { setTimeout: delay } = require("node:timers/promises");
+const run = promisify(execFile);
+const root = path.resolve(__dirname, "..");
+const python = process.env.AB_TEST_PYTHON || path.join(root, ".venv/bin/python");
+const home = require("node:os").homedir();
+const qa = process.env.BR_QA_ROOT || path.join(home, ".local/opt/br-qa");
+process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.BR_QA_BROWSERS || path.join(home, ".local/share/browser-binaries/playwright");
+const { chromium } = require(path.join(qa, "node_modules/@playwright/test"));
+const work = fs.mkdtempSync("/tmp/br-native-");
+const extension = path.join(work, "extension");
+const runtime = path.join(home, ".tmwd/runtime");
+const profile = path.join(work, "profile");
+const env = {...process.env, TMWD_HOME: path.join(work, "broker"),
+  AGENT_BROWSER_STATE_DIR: path.join(work, "state"), AGENT_BROWSER_ARTIFACT_DIR: path.join(work, "artifacts")};
+const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+const id = randomBytes(6).toString("hex");
+const host = "test.br_" + id;
+const server = http.createServer((req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.end('<!doctype html><title>Local form</title><main><h1>Local example</h1>' +
+    '<label>Name<input id="entry"></label><button id="go" onclick="out.textContent=entry.value">Save</button>' +
+    '<output id="out">Waiting</output><a href="/next" target="_blank">Details</a>' +
+    '<input type="password" value="fixture-private-input"></main>');
+});
+let browser, secondary, broker;
+
+function setup() {
+  fs.cpSync(path.join(home, ".tmwd/extension"), extension, {recursive: true});
+  const bg = path.join(extension, "background.js");
+  const text = fs.readFileSync(bg, "utf8");
+  assert.equal(text.split("com.tmwd.agent_browser").length, 2);
+  // Never connect the temporary extension to a user's installed messaging host.
+  fs.writeFileSync(bg, text.replace("com.tmwd.agent_browser", host));
+  const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json")));
+  const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
+  const eid = Array.from(hex, c => String.fromCharCode(97 + parseInt(c, 16))).join("");
+  const executable = path.join(work, "native");
+  fs.writeFileSync(executable, "#!/bin/sh\nexport TMWD_HOME=" + quote(env.TMWD_HOME) + "\nexec " +
+    quote(python) + " -B " + quote(path.join(runtime, "bridge.py")) + " native\n", {mode: 0o700});
+  const dir = path.join(profile, "NativeMessagingHosts");
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(path.join(dir, host + ".json"), JSON.stringify({
+    name: host, path: executable, type: "stdio", description: "Isolated br regression",
+    allowed_origins: ["chrome-extension://" + eid + "/"]}));
+}
+
+async function br(args, code=0, session="fixture") {
+  const p = await run(python, ["-B", "-m", "agent_browser", "--session-id", session, ...args],
+    {cwd: root, env, timeout: 48000, maxBuffer: 1024*1024}).catch(e => e);
+  const output = JSON.parse(p.stdout);
+  assert.equal(p.code || 0, code, JSON.stringify([args[0], output.summary, output.failure, output.data?.released, output.data?.closed]));
+  assert.equal(output.ok, code === 0);
+  assert(!p.stdout.includes("fixture-private-input"));
+  return output;
+}
+
+async function test() {
+  setup();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = "http://127.0.0.1:" + server.address().port + "/";
+  broker = spawn(python, ["-B", path.join(runtime, "bridge.py"), "broker"], {env, stdio: "ignore"});
+  for (let i = 0; i < 60 && !fs.existsSync(path.join(env.TMWD_HOME, "bridge.sock")); i++) await delay(50);
+  assert(fs.existsSync(path.join(env.TMWD_HOME, "bridge.sock")));
+  const options = {
+    headless: false,
+    ignoreDefaultArgs: ["--disable-extensions"],
+    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension,
+           "--proxy-server=http://127.0.0.1:7890", "--disable-background-networking", "--no-first-run"],
+  };
+  browser = await chromium.launchPersistentContext(profile, options);
+  const worker = browser.serviceWorkers()[0] || await browser.waitForEvent("serviceworker", {timeout: 10000});
+  await browser.tracing.start({screenshots: true, snapshots: true});
+  for (let i = 0; i < 60; i++) {
+    if ((await worker.evaluate(() => chrome.runtime.getManifest().version)) && fs.existsSync(path.join(env.TMWD_HOME, "profiles.json"))) break;
+    await delay(80);
+  }
+  if (!fs.existsSync(path.join(env.TMWD_HOME, "profiles.json"))) {
+    const popup = await browser.newPage();
+    await popup.goto(new URL("popup.html", worker.url()).toString());
+    const result = await popup.evaluate(() => chrome.runtime.sendMessage({cmd: "status"}));
+    throw new Error("isolated Native Messaging unavailable: " + JSON.stringify(result?.data?.lastError ?? result?.code));
+  }
+  const health = (await br(["--user", "doctor"])).data;
+  assert.equal(health.ready, 1);
+  const route = ["--user", "--profile", health.profiles[0].id];
+  const secondProfile = path.join(work, "other");
+  fs.cpSync(path.join(profile, "NativeMessagingHosts"), path.join(secondProfile, "NativeMessagingHosts"), {recursive:true});
+  secondary = await chromium.launchPersistentContext(secondProfile, options);
+  let other;
+  for (let i = 0; i < 50 && !other; i++) {
+    const discovery = (await br(["--user", "doctor"])).data;
+    other = discovery.profiles.find(p => p.connected && p.id !== health.profiles[0].id);
+    if (!other) await delay(100);
+  }
+  assert(other);
+  assert.equal((await br(["--user","tabs"],1)).failure.error_class, "profile_required");
+  const route2 = ["--user", "--profile", other.id];
+  const outside = secondary.pages()[0];
+  await outside.goto(url + "second-profile");
+  const untouched = (await br([...route2, "tabs"])).data.tabs[0];
+  assert(!untouched.owned && untouched.active && untouched.url === url + "second-profile");
+  const open = (await br([...route, "go", url, "--new-tab"])).data;
+  assert.equal(open.created, true);
+  const tab = ["--tab", open.targetId];
+  const look = async () => (await br([...route, "look", ...tab])).data;
+  const ref = (snap, name) => snap.refs.find(e => e.name === name).ref;
+  const input = ref(open, "Name");
+  const submit = ref(open, "Save");
+  const owned = (await br([...route, "tabs"])).data.tabs.find(t => t.owned);
+  assert.equal(owned.tabId, open.tabId);
+  assert.equal(owned.active, false);
+  assert.equal((await br([...route, "look", ...tab], 1, "other")).failure.error_class, "lease_required");
+  assert.equal((await br([...route, "go", url, ...tab], 1, "other")).failure.error_class, "tab_busy");
+  await br([...route, "do", input, "fill", "Verified", ...tab]);
+  assert.equal((await br([...route, "do", submit, "click", ...tab], 1)).failure.error_class, "stale_ref");
+  const ready = await look();
+  await br([...route, "do", ref(ready, "Save"), "click", ...tab]);
+  const page = browser.pages().find(p => p.url() === url);
+  assert(page);
+  await page.getByText("Verified", {exact:true}).waitFor({timeout:3000});
+  assert.equal((await br([...route, "eval", "document.querySelector('output').textContent", ...tab])).data.value, "Verified");
+  assert((await br([...route, "look", "--text", ...tab])).data.text.includes("Verified"));
+  const response = (await br([...route, "fetch", url+"info", "--max-chars", "45", ...tab])).data.response;
+  assert.equal(response.status, 200);
+  assert.equal(response.text.length, 45);
+  assert.equal((await br([...route, "fetch", "https://other.invalid/", ...tab], 1)).failure.error_class, "origin_mismatch");
+  const shot = (await br([...route, "screenshot", ...tab])).data;
+  assert(shot.bytes > 1000 && fs.statSync(shot.path).size === shot.bytes && shot.path.startsWith(work));
+  const ax = (await br([...route, "browser-cdp-command", "Accessibility.getFullAXTree", ...tab])).data;
+  assert(ax.result.nodes.length > 3);
+  const link = ref(await look(), "Details");
+  const child = (await br([...route, "do", link, "click", ...tab])).data.openedTab;
+  assert.equal(child.url, url + "next");
+  assert.equal((await br([...route, "look"], 1)).failure.error_class, "tab_required");
+  assert.equal((await br([...route, "release", "--tab", child.targetId, "--close-created"])).data.closed, 1);
+  const old = ref(await look(), "Save");
+  await page.goto(url + "changed");
+  assert.equal((await br([...route, "do", old, "click", ...tab], 1)).failure.error_class, "url_changed");
+  await br([...route, "go", url + "changed", ...tab]);
+  assert.equal((await br([...route, "release", ...tab, "--close-created"])).data.closed, 1);
+  const original = browser.pages()[0];
+  await original.goto(url + "active");
+  const current = (await br([...route, "tabs"])).data.tabs.find(t => t.active);
+  const pin = ["--tab", current.targetId];
+  assert.equal((await br([...route, "go", current.url, ...pin], 1)).failure.error_class, "user_active_tab");
+  await br([...route, "go", current.url, ...pin, "--active"]);
+  assert.equal((await br([...route, "release", ...pin, "--close-created"], 1)).failure.error_class, "close_protected");
+  assert.equal((await br([...route, "release", ...pin])).data.released, 1);
+  assert.equal(original.url(), url + "active");
+  // Neither of the user's two same-URL pages may be implicitly acquired.
+  const duplicate = await browser.newPage();
+  await duplicate.goto(original.url());
+  const same = (await br([...route, "go", original.url()])).data;
+  assert(same.created && same.targetId !== current.targetId);
+  const again = (await br([...route, "go", original.url()])).data;
+  assert(!again.created && again.targetId === same.targetId);
+  assert.equal((await br([...route, "release", "--tab", same.targetId, "--close-created"])).data.closed, 1);
+  assert.equal(duplicate.url(), original.url());
+  assert.equal(browser.pages().length, 2);
+  const final = (await br([...route, "tabs"])).data;
+  assert(!final.tabs.some(t => t.owned) && !final.leases.length);
+  assert.equal(outside.url(), url + "second-profile");
+  assert.equal(await outside.locator("output").textContent(), "Waiting");
+  const second = (await br([...route2,"tabs"])).data;
+  assert(!second.tabs.some(t => t.owned) && !second.leases.length);
+  const trace = path.join(work, "trace.zip");
+  await browser.tracing.stop({path: trace});
+  assert(fs.statSync(trace).size > 1000);
+  console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), tmwd: health.profiles[0].version,
+    profiles: 2, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
+}
+
+test().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
+  if (secondary) await secondary.close().catch(() => {});
+  if (browser) await browser.close().catch(() => {});
+  if (broker && broker.exitCode === null) {
+    const exited = once(broker, "exit");
+    broker.kill();
+    await exited;
+  }
+  server.close();
+  fs.rmSync(work, {recursive:true, force:true});
+});

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 import urllib.error
@@ -37,13 +36,12 @@ function peerCommand(port) {
   return '';
 }
 
-// Official Google Chrome.app is the user's main browser. AB Test Chrome.app
+// Official Google Chrome.app is the user's main browser. Agent Chrome.app
 // stays on the extension's own label (managed / instance name). An unpacked
 // copy of the managed extension inside main Chrome still announces "managed";
 // retag those sockets to son so --label son reaches the main browser.
 function hostLabel(cmd) {
-  if (!cmd || cmd.includes('AB Test Chrome.app')) return '';
-  if (cmd.includes('/Applications/Google Chrome.app')) return 'son';
+  if (cmd && cmd.trimStart().startsWith('/Applications/Google Chrome.app/Contents/')) return 'son';
   return '';
 }
 

@@ -238,58 +238,21 @@ def test_dispatch_routes_hover_and_check(monkeypatch):
     assert ("hover", "#size") in seen and ("check", "#file") in seen
 
 
-def test_real_click_skips_bring_to_front_when_hidden(monkeypatch):
+def test_real_click_never_brings_tab_to_front(monkeypatch):
+    from unittest.mock import Mock
+
     calls = []
+    rect = {"ok": True, "x": 100.0, "y": 50.0, "tag": "button"}
 
-    monkeypatch.setattr(
-        facade_do.cdp,
-        "eval_tab",
-        lambda *a, **k: {
-            "ok": True,
-            "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "button", "url": "https://x.example/"}}}},
-        },
-    )
-    monkeypatch.setattr("agent_browser.bridge.chrome_is_user_visible", lambda: False)
+    def dispatch(port, tid, prepare, method, events):
+        assert "elementFromPoint" in prepare
+        calls.append((tid, method, [event["type"] for event in events(rect)]))
+        return rect
 
-    def fake_tab_cdp(port, tid, method, params, timeout=8.0):
-        calls.append((method, params))
-        return {"ok": True, "response": {"result": {}}}
-
-    monkeypatch.setattr(facade_do.cdp, "tab_cdp_call", fake_tab_cdp)
-    out = facade_do._real_click(1, "T1", "#btn", 0)
-    assert out["ok"] is True
-    assert "Page.bringToFront" not in [method for method, _ in calls]
-    assert [method for method, _ in calls[:3]] == [
-        "Input.dispatchMouseEvent",
-        "Input.dispatchMouseEvent",
-        "Input.dispatchMouseEvent"]
-
-
-def test_real_click_brings_tab_to_front_when_user_visible(monkeypatch):
-    calls = []
-
-    monkeypatch.setattr(
-        facade_do.cdp,
-        "eval_tab",
-        lambda *a, **k: {
-            "ok": True,
-            "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "button", "url": "https://x.example/"}}}},
-        },
-    )
-    monkeypatch.setattr("agent_browser.bridge.chrome_is_user_visible", lambda: True)
-
-    def fake_tab_cdp(port, tid, method, params, timeout=8.0):
-        calls.append((method, params))
-        return {"ok": True, "response": {"result": {}}}
-
-    monkeypatch.setattr(facade_do.cdp, "tab_cdp_call", fake_tab_cdp)
-    out = facade_do._real_click(1, "T1", "#btn", 0)
-    assert out["ok"] is True
-    assert [method for method, _ in calls[:4]] == [
-        "Page.bringToFront",
-        "Input.dispatchMouseEvent",
-        "Input.dispatchMouseEvent",
-        "Input.dispatchMouseEvent"]
+    monkeypatch.setattr(facade_do.cdp, "dispatch_input", dispatch)
+    monkeypatch.setattr(facade_do.cdp, "tab_cdp_call", Mock(side_effect=AssertionError("unexpected activation")))
+    assert facade_do._real_click(1, "T1", "#btn", 0)["ok"]
+    assert calls == [("T1", "Input.dispatchMouseEvent", ["mouseMoved", "mousePressed", "mouseReleased"])]
 
 
 def test_normalize_ref_action_accepts_third_positional_value():

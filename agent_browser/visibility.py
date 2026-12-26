@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import cdp
-from .config import CHROME_PORT, IS_DARWIN
+from .config import IS_DARWIN
 
 
 def _browser_ws(port: int) -> str | None:
@@ -41,7 +41,15 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
     if not ws:
         return {"ok": False, "visible": None, "error": "managed Chrome bridge not reachable", "transport": "cdp"}
 
-    pages = [t for t in cdp.tabs(port) if t.get("type") == "page"]
+    snapshot = cdp.tab_snapshot(port)
+    if snapshot is None:
+        return {"ok": False, "error": "tab_list_unavailable"}
+    pages = [t for t in snapshot if t.get("type") == "page"]
+    if not pages and IS_DARWIN:
+        # Explicit window management before the first navigation needs a window.
+        created = cdp.new_tab(port)
+        if created.get("ok"):
+            pages = [created["tab"]]
     if not pages:
         return {"ok": False, "visible": None, "error": "no page target found; Chrome has no tabs yet", "transport": "cdp"}
     target_id = str(pages[0].get("id") or "")
@@ -55,21 +63,25 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
     if window_id is None:
         return {"ok": False, "visible": None, "error": "windowId missing from getWindowForTarget", "transport": "cdp", "raw": win_resp}
 
-    instance_window = IS_DARWIN and port != CHROME_PORT
+    pid = None
+    if IS_DARWIN:
+        from .instances import _port_process
+
+        pid, _ = _port_process(port)
+        if not pid:
+            return {"ok": False, "error": "window_owner_unavailable", "port": port}
 
     def _darwin_foreground(show: bool) -> dict[str, Any] | None:
-        if not IS_DARWIN or instance_window:
+        if not IS_DARWIN:
             return None
-        from .bridge import chrome_launch_diagnostics
         from .darwin_chrome import set_app_foreground
 
-        pid = chrome_launch_diagnostics(port).get("processId")
-        return set_app_foreground(show, pid=int(pid) if pid else None)
+        return set_app_foreground(show, pid=pid)
 
     if not visible:
         darwin = _darwin_foreground(False)
         hide = _cdp(ws, "Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "minimized"}})
-        ok = bool((darwin or {}).get("ok") or hide.get("ok"))
+        ok = bool(darwin.get("ok") if darwin else hide.get("ok"))
         # Keep focus emulation on so pages still run while the app is hidden.
         for page in pages:
             page_ws = page.get("webSocketDebuggerUrl")
@@ -95,7 +107,7 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
     ok = bool(step2.get("ok"))
     darwin = _darwin_foreground(True)
     if darwin:
-        ok = bool(ok or darwin.get("ok"))
+        ok = bool(ok and darwin.get("ok"))
 
     # Fix visibility: Chrome launched offscreen (-32000) never transitions to
     # visible even after setWindowBounds moves it on-screen. Enable focus

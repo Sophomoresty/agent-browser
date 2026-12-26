@@ -5,9 +5,10 @@ import re
 import sys
 from pathlib import Path
 
+from .config import CHROME_BINARY_ROOT
+
 IS_DARWIN = sys.platform == "darwin"
 
-from .config import CHROME_BINARY_ROOT
 
 def find_chrome_binary() -> Path | None:
     env = os.environ.get("AGENT_BROWSER_CHROME_BINARY")
@@ -21,7 +22,8 @@ def find_chrome_binary() -> Path | None:
     if IS_DARWIN:
         from .darwin_chrome import ensure_test_chrome_app, test_chrome_binary
 
-        ensure_test_chrome_app()
+        if not ensure_test_chrome_app().get("ok"):
+            return None
         dedicated = test_chrome_binary()
         if dedicated and dedicated.exists():
             return dedicated

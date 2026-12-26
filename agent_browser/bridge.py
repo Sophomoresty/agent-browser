@@ -143,9 +143,11 @@ def ensure_bridge(
     chrome_port: int = CHROME_PORT,
     *,
     force_restart: bool = False,
-    visible: bool = True,
+    visible: bool | None = None,
     stealth: bool = False,
 ) -> dict[str, Any]:
+    explicit_visibility = visible is not None
+    visible = visible is not False
     info = cdp.version(port)
     chrome_info = cdp.version(chrome_port)
     extension = _windows_extension_dir()
@@ -202,17 +204,21 @@ def ensure_bridge(
         force_restart = True
     if extension_port_unhealthy(chrome_port):
         force_restart = True
+
     def finish(state: dict[str, Any]) -> dict[str, Any]:
         from .state import read_bridge_state
 
         was_visible = read_bridge_state().get("user_visible", True)
-        if not visible or (not state["launched"] and (not was_visible or not launch_now.get("visibleMode", True))):
+        if not explicit_visibility and not state["launched"]:
+            # Keep an existing window as the user left it. No activation on reuse.
+            state["user_visible"] = was_visible
+        elif not visible or (not state["launched"] and (not was_visible or not launch_now.get("visibleMode", True))):
             key = "show" if visible else "hide"
             state[key] = set_chrome_visible(chrome_port, visible=visible)
             if not state[key].get("ok"):
                 return {**state, "ok": False, "error": "visibility_failed"}
         if state.get("ok"):
-            state["user_visible"] = visible
+            state.setdefault("user_visible", visible)
             write_bridge_state(state)
         return state
 
@@ -228,7 +234,7 @@ def ensure_bridge(
     info = cdp.version(port)
     tabs_now = cdp.tabs(port)
     _prune_startup_tabs(port, tabs_now)
-    tab = cdp.new_tab(port, "about:blank") if info and not tabs_now else {"ok": False}
+    tab = cdp.new_tab(port, "about:blank") if info and not tabs_now and not IS_DARWIN else None
     return finish(state_payload(launched=launched, shim=shim, tab=tab))
 
 
@@ -256,27 +262,5 @@ def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None)
     return result
 
 
-def chrome_should_stay_hidden(port: int = CHROME_PORT) -> bool:
-    from .state import read_bridge_state
-    state = read_bridge_state()
-    if state.get("user_visible", True):
-        return False
-    if IS_DARWIN:
-        return True
-    launch = chrome_launch_diagnostics(port)
-    return bool(launch.get("ok") and not launch.get("visibleMode"))
-
-
-def hide_managed_chrome_if_needed(port: int = CHROME_PORT) -> dict[str, Any]:
-    if not chrome_should_stay_hidden(port):
-        return {"ok": True, "skipped": True, "reason": "visible mode or chrome unavailable"}
-    return set_chrome_visible(port, visible=False)
-
 def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
     return chrome_visibility_state(port=port, visible=visible)
-
-
-def chrome_is_user_visible() -> bool:
-    from .state import read_bridge_state
-
-    return bool(read_bridge_state().get("user_visible", True))

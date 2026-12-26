@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from . import bridge, cdp
+from . import cdp
 from .config import ARTIFACT_DIR, BRIDGE_PORT, IS_DARWIN, WINDOWS_HOME
 
 
@@ -170,11 +170,9 @@ def _close_temp_target_safely(port: int, target_id: str) -> None:
         others = [tab for tab in page_tabs if tab.get("id") != target_id]
         if not others:
             cdp.new_tab(port, "about:blank")
-            bridge.hide_managed_chrome_if_needed()
     except Exception:
         pass
     cdp.close_tab(port, target_id)
-    bridge.hide_managed_chrome_if_needed()
 
 
 def browser_download(
@@ -209,9 +207,10 @@ def browser_download(
     )
     if not res.get("ok"):
         return {"ok": False, "error": "set download behavior failed", "details": res}
-    created = cdp.node_cdp_call(info["webSocketDebuggerUrl"], "Target.createTarget", {"url": url}, timeout=10)
-    target_id = created.get("response", {}).get("result", {}).get("targetId") if created.get("ok") else None
-    hide_result = bridge.hide_managed_chrome_if_needed()
+    created = cdp.new_tab(port, url)
+    target_id = (created.get("tab") or {}).get("id")
+    if not created.get("ok") or not target_id:
+        return {"ok": False, "error": created.get("error") or "download_target_unconfirmed"}
     try:
         ok = wait_stable(expected, timeout=timeout)
         if ok:
@@ -221,7 +220,6 @@ def browser_download(
                 method="cdp",
                 downloadDir=download_dir_win,
                 tempTargetId=target_id,
-                hideResult=hide_result,
             )
         candidates = sorted(
             Path(paths["download_dir"]).glob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True
@@ -234,13 +232,11 @@ def browser_download(
                     method="cdp",
                     downloadDir=download_dir_win,
                     tempTargetId=target_id,
-                    hideResult=hide_result,
                 )
         if target_id:
             fetched = _browser_fetch_from_tab(url, output, port=port, target_id=target_id, timeout=min(timeout, 60.0))
             if fetched.get("ok"):
                 fetched["tempTargetId"] = target_id
-                fetched["hideResult"] = hide_result
                 return fetched
         if allow_direct:
             return {
@@ -248,7 +244,6 @@ def browser_download(
                 "error": "direct_http_fallback_removed",
                 "expected_path": str(output),
                 "target_id": target_id,
-                "hideResult": hide_result,
                 "recovery": "use browser-authenticated download or data: URL fixture",
             }
         return {
@@ -258,7 +253,6 @@ def browser_download(
             "download_dir": str(paths["download_dir"]),
             "download_dir_win": download_dir_win,
             "target_id": target_id,
-            "hideResult": hide_result,
         }
     finally:
         if target_id:

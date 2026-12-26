@@ -121,3 +121,89 @@ def test_web_failure_preserves_state(sub, monkeypatch, capsys):
     monkeypatch.setattr(web, "_op", lambda *args: {"isError": True})
     assert web.cmd_web(build_parser().parse_args(["web", sub])) != 0
     assert not json.loads(capsys.readouterr().out)["ok"]
+
+
+def test_default_reuse_does_not_unhide_existing_chrome(monkeypatch):
+    from agent_browser import bridge
+
+    monkeypatch.setattr(bridge, "_windows_extension_dir", lambda: {})
+    monkeypatch.setattr(bridge, "chrome_launch_diagnostics", lambda port: {"visibleMode": True})
+    monkeypatch.setattr(bridge, "extension_port_unhealthy", lambda port: False)
+    monkeypatch.setattr(bridge.proxy_state, "get_proxy", lambda: None)
+    monkeypatch.setattr(cdp, "version", lambda port: {"Browser": "fake"})
+    monkeypatch.setattr(state, "read_bridge_state", lambda: {"user_visible": False})
+    monkeypatch.setattr(bridge, "write_bridge_state", lambda x: None)
+    monkeypatch.setattr(bridge, "set_chrome_visible", lambda *a, **kw: pytest.fail("unexpected activation"))
+    assert bridge.ensure_bridge(1)["user_visible"] is False
+
+
+def test_no_foreground_fallback_after_unconfirmed_create(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cdp, "version", lambda port: {"webSocketDebuggerUrl": "ws://local"})
+    monkeypatch.setattr(cdp, "node_cdp_call", lambda ws, method, params, timeout:
+                        seen.append((method, params)) or {"ok": False, "error": "timeout"})
+    monkeypatch.setattr(cdp.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("foreground fallback"))
+    assert not cdp.new_tab(1)["ok"]
+    assert seen == [("Target.createTarget", {"url": "about:blank", "background": True})]
+
+
+def test_instance_launch_has_no_status_page_or_proxy_in_url(monkeypatch, tmp_path):
+    from agent_browser import bridge
+
+    monkeypatch.setattr(instances, "HOME", tmp_path)
+    monkeypatch.setattr(bridge, "find_chrome_binary", lambda: tmp_path / "chrome")
+    monkeypatch.setattr(bridge, "extra_extension_paths", lambda: [])
+    argv = []
+    monkeypatch.setattr(bridge, "posix_spawn_chrome", lambda app, args: argv.extend(args))
+    monkeypatch.setattr(cdp, "wait_version", lambda *a, **kw: {"Browser": "mock"})
+    monkeypatch.setattr(bridge, "_load_unpacked_via_cdp", lambda *a, **kw: [{"ok": True}])
+    monkeypatch.setattr(bridge, "set_extension_health", lambda *a, **kw: None)
+    monkeypatch.setattr(instances, "save_instances", lambda entries: None)
+    result = instances._instance_up_darwin(name="sample", port=19231, proxy="http://127.0.0.1:7890",
+        visible=True, stealth=False, instances={}, ext_dest=tmp_path, ext_path=str(tmp_path))
+    assert result["ok"]
+    assert "--no-startup-window" in argv
+    assert not any(x.startswith(("data:", "about:")) for x in argv)
+    assert "--proxy-server=http://127.0.0.1:7890" in argv
+
+
+def test_concurrent_instances_publish_distinct_ports(tmp_path, monkeypatch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(instances, "INSTANCES_FILE", tmp_path / "instances.json")
+    monkeypatch.setattr(instances, "IS_DARWIN", True)
+    monkeypatch.setattr(instances.cdp, "version", lambda port: None)
+    monkeypatch.setattr(instances, "prepare_instance_extension", lambda *_: (tmp_path, str(tmp_path)))
+
+    def launch(name, port, instances, **kwargs):
+        from agent_browser.instances import save_instances
+
+        time.sleep(0.05)
+        instances[name] = {"port": port}
+        save_instances(instances)
+        return {"ok": True, "port": port}
+
+    monkeypatch.setattr(instances, "_instance_up_darwin", launch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(instances.instance_up, ["alpha", "beta"]))
+    assert len({r["port"] for r in results}) == 2
+    assert set(instances.load_instances()) == {"alpha", "beta"}
+
+
+def test_broken_registry_is_not_overwritten(tmp_path, monkeypatch):
+    path = tmp_path / "instances.json"
+    monkeypatch.setattr(instances, "INSTANCES_FILE", path)
+    path.write_text("{")
+    with pytest.raises(ValueError):
+        instances.instance_up("sample")
+    assert path.read_text() == "{"
+
+
+def test_instance_down_does_not_stop_a_reassigned_port(monkeypatch):
+    monkeypatch.setattr(instances, "IS_DARWIN", True)
+    monkeypatch.setattr(instances, "load_instances", lambda: {"alpha": {"port": 19233, "profile": "alpha"}})
+    monkeypatch.setattr(instances.cdp, "version", lambda port: {"Browser": "Chrome"})
+    monkeypatch.setattr(instances.bridge, "chrome_launch_diagnostics", lambda port: {"commandLine": "--user-data-dir=beta"})
+    monkeypatch.setattr(instances.bridge, "_terminate_stale_managed_chrome", lambda port: pytest.fail("wrong process"))
+    assert instances.instance_down("alpha")["error"] == "instance_profile_mismatch"

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
-
 from agent_browser.config import CHROME_PORT
 from agent_browser.identity import derive_session_id
 
@@ -106,7 +103,7 @@ def test_foreground_unhide_uses_perform_selector():
     assert "a.hide;" not in body
 
 
-def test_visibility_instance_port_skips_bundle_unhide(monkeypatch):
+def test_visibility_without_listener_never_activates_a_bundle(monkeypatch):
     from agent_browser import visibility
 
     calls = []
@@ -118,7 +115,7 @@ def test_visibility_instance_port_skips_bundle_unhide(monkeypatch):
     )
     monkeypatch.setattr(
         visibility.cdp,
-        "tabs",
+        "tab_snapshot",
         lambda port: [{"type": "page", "id": "T1", "webSocketDebuggerUrl": "ws://127.0.0.1/page"}],
     )
 
@@ -140,8 +137,9 @@ def test_visibility_instance_port_skips_bundle_unhide(monkeypatch):
         raise AssertionError("set_app_foreground must not run for instance ports")
 
     monkeypatch.setattr("agent_browser.darwin_chrome.set_app_foreground", boom)
+    monkeypatch.setattr("agent_browser.instances._port_process", lambda port: (None, None))
     result = visibility.chrome_visibility_state(port=19231, visible=True)
-    assert result["ok"] is True
+    assert not result["ok"] and result["error"] == "window_owner_unavailable"
     assert calls == []
 
 
@@ -285,7 +283,7 @@ def test_visibility_managed_port_may_unhide(monkeypatch):
     )
     monkeypatch.setattr(
         visibility.cdp,
-        "tabs",
+        "tab_snapshot",
         lambda port: [{"type": "page", "id": "T1", "webSocketDebuggerUrl": "ws://127.0.0.1/page"}],
     )
 
@@ -301,10 +299,7 @@ def test_visibility_managed_port_may_unhide(monkeypatch):
         return {"ok": False}
 
     monkeypatch.setattr(visibility, "_cdp", fake_cdp)
-    monkeypatch.setattr(
-        "agent_browser.bridge.chrome_launch_diagnostics",
-        lambda port: {"ok": True, "processId": 4242, "port": port},
-    )
+    monkeypatch.setattr("agent_browser.instances._port_process", lambda port: (4242, None))
     monkeypatch.setattr(
         "agent_browser.darwin_chrome.set_app_foreground",
         lambda visible, pid=None: calls.append((visible, pid))
@@ -313,6 +308,9 @@ def test_visibility_managed_port_may_unhide(monkeypatch):
     result = visibility.chrome_visibility_state(port=CHROME_PORT, visible=True)
     assert result["ok"] is True
     assert calls == [(True, 4242)]
+    monkeypatch.setattr("agent_browser.instances._port_process", lambda port: (4243, None))
+    assert visibility.chrome_visibility_state(port=19231, visible=True)["ok"]
+    assert calls[-1] == (True, 4243)
 
 
 def test_posix_chrome_args_darwin_hidden_skips_minus_32000(monkeypatch, tmp_path):

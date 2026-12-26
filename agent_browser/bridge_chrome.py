@@ -11,7 +11,7 @@ from typing import Any
 
 from . import cdp
 from . import proxy as proxy_state
-from .bridge_extension import _sync_extension_dir, _windows_extension_dir, set_extension_health
+from .bridge_extension import _sync_extension_dir, set_extension_health
 from .bridge_paths import (
     IS_DARWIN,
     _wsl_access_path,
@@ -67,7 +67,7 @@ def _chrome_launch_diagnostics_posix(port: int) -> dict[str, Any]:
     cmdline = None
     pid = None
     for line in (proc.stdout or "").splitlines():
-        if needle not in line or "--type=" in line:
+        if needle not in line.split() or "--type=" in line:
             continue
         stripped = line.strip()
         pid_s, _, rest = stripped.partition(" ")
@@ -198,6 +198,17 @@ def _terminate_stale_chrome_posix(port: int) -> dict[str, Any]:
     try:
         proc = subprocess.run(["pgrep", "-f", "--", pattern], capture_output=True, text=True, timeout=5)
         pids = [int(x) for x in proc.stdout.split() if x.strip().isdigit()]
+        if IS_DARWIN:
+            from .darwin_chrome import DST_APP, LEGACY_APP
+
+            apps = tuple(str(app / "Contents/MacOS/Google Chrome") + " " for app in (DST_APP, LEGACY_APP))
+            owned = []
+            for pid in pids:
+                line = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                                      capture_output=True, text=True, timeout=3).stdout.strip()
+                if line.startswith(apps) and f"--{pattern}" in line.split() and "--type=" not in line:
+                    owned.append(pid)
+            pids = owned
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -378,7 +389,7 @@ def posix_chrome_args(
     proxy: str | None,
     visible: bool,
     stealth: bool,
-    start_url: str = "about:blank",
+    start_url: str | None = None,
 ) -> list[str]:
     args = [
         f"--remote-debugging-port={port}",
@@ -413,6 +424,11 @@ def posix_chrome_args(
         args.append(f"--load-extension={','.join(ext_paths)}")
     if start_url:
         args.append(start_url)
+    elif IS_DARWIN:
+        # Open the first real page via background CDP, not a launch-time URL.
+        args.append("--no-startup-window")
+    else:
+        args.append("about:blank")
     return args
 
 
@@ -420,6 +436,8 @@ def posix_spawn_chrome(chrome: Path, args: list[str]) -> None:
     from .darwin_chrome import test_chrome_app
 
     app = test_chrome_app()
+    if IS_DARWIN and not app.is_dir():
+        raise FileNotFoundError(f"managed app missing: {app}")
     if app.is_dir():
         subprocess.Popen(
             ["open", "-g", "-na", str(app), "--args", *args],
@@ -460,21 +478,10 @@ def _launch_chrome_posix(
     )
     from .darwin_chrome import set_profile_display_name
 
-    set_profile_display_name()
-    # Record focus before spawning so the new window never keeps it.
-    prev_front = None
-    if not visible:
-        from .darwin_chrome import frontmost_app
-
-        prev_front = frontmost_app()
+    profile_result = set_profile_display_name()
+    if not profile_result["ok"]:
+        return {"ok": False, "error": "profile_metadata_error", "detail": profile_result}
     posix_spawn_chrome(chrome, args)
-    if prev_front is not None:
-        import time as _time
-
-        from .darwin_chrome import restore_frontmost
-
-        _time.sleep(0.6)  # let Chrome take focus first, then hand it back
-        restore_frontmost(prev_front)  # best-effort; failure must not fail launch
     info = cdp.wait_version(port, timeout=12)
     loaded = _load_unpacked_via_cdp(port, ext_paths) if info else []
     if info and ext_paths and not any(item.get("ok") for item in loaded):

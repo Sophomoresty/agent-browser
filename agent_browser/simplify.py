@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from html.parser import HTMLParser
 
+_VOID = frozenset(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"])
 _REMOVE_TAGS = frozenset(
     [
         "script",
@@ -80,27 +81,18 @@ class _SimplifyParser(HTMLParser):
         super().__init__()
         self._output: list[str] = []
         self._skip_stack: list[str] = []
-        self._depth = 0
 
     def handle_starttag(self, tag, attrs):
         tag_lower = tag.lower()
-        if tag_lower in _REMOVE_TAGS:
-            self._skip_stack.append(tag_lower)
-            return
-        if self._skip_stack:
-            self._skip_stack.append(tag_lower)
-            return
-
         attr_dict = dict(attrs)
-        if attr_dict.get("aria-hidden") == "true" or "hidden" in attr_dict:
-            self._skip_stack.append(tag_lower)
+        style = re.sub(r"\s+", "", attr_dict.get("style") or "").lower()
+        if (self._skip_stack or tag_lower in _REMOVE_TAGS or attr_dict.get("aria-hidden") == "true"
+                or "hidden" in attr_dict or "display:none" in style or "visibility:hidden" in style):
+            # Void tags such as meta or input never receive a closing tag.
+            if tag_lower not in _VOID:
+                self._skip_stack.append(tag_lower)
             return
-        if "display:none" in attr_dict.get("style", "") or "visibility:hidden" in attr_dict.get("style", ""):
-            self._skip_stack.append(tag_lower)
-            return
-
         if tag_lower not in _SEMANTIC_TAGS:
-            self._depth += 1
             return
 
         filtered_attrs = []
@@ -110,17 +102,18 @@ class _SimplifyParser(HTMLParser):
 
         attr_str = " " + " ".join(filtered_attrs) if filtered_attrs else ""
         self._output.append(f"<{tag_lower}{attr_str}>")
-        self._depth += 1
 
     def handle_endtag(self, tag):
         tag_lower = tag.lower()
+        if tag_lower in _VOID:
+            return
         if self._skip_stack:
-            self._skip_stack.pop()
+            if tag_lower == self._skip_stack[-1]:
+                self._skip_stack.pop()
             return
 
         if tag_lower in _SEMANTIC_TAGS:
             self._output.append(f"</{tag_lower}>")
-        self._depth = max(0, self._depth - 1)
 
     def handle_data(self, data):
         if self._skip_stack:

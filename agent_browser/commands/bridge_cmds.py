@@ -15,7 +15,7 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
         args.port,
         chrome_port=args.chrome_port,
         force_restart=bool(getattr(args, "force_restart", False)),
-        visible=visible,
+        visible=visible if getattr(args, "visible", False) or not visible else None,
         stealth=stealth_requested,
     )
     live_state = live.start_live_bridge(args.live_port)

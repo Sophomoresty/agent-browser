@@ -27,7 +27,7 @@ async function handleExtMessage(msg, sender) {
         if (msg.allowFocus === true) await chrome.windows.update(tab.windowId, { focused: true });
         return { ok: true };
       } else if (msg.method === 'create') {
-        const tab = await chrome.tabs.create({ url: msg.url || 'about:blank', active: msg.active !== false });
+        const tab = await chrome.tabs.create({ url: msg.url || 'about:blank', active: msg.active === true });
         return { ok: true, data: { id: tab.id, url: tab.url, title: tab.title, active: tab.active, windowId: tab.windowId } };
       } else if (msg.method === 'close') {
         const ids = Array.isArray(msg.tabIds) ? msg.tabIds : [msg.tabId];

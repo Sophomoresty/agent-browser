@@ -114,27 +114,40 @@ def test_do_wait_keeps_successful_action_visible(managed, monkeypatch, capsys):
     assert out["data"]["result"]["ok"] and not out["data"]["wait"]["satisfied"]
 
 
+@pytest.fixture
+def input_socket(monkeypatch):
+    import websockets.sync.client
+
+    socket = Mock()
+    socket.__enter__ = Mock(return_value=socket)
+    socket.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(do.cdp, "tabs", lambda p: [{"id": "T1", "webSocketDebuggerUrl": "ws://local"}])
+    monkeypatch.setattr(websockets.sync.client, "connect", Mock(return_value=socket))
+    return socket
+
+
+def _input_replies(rect):
+    return [json.dumps({"id": 1, "result": {}}), json.dumps({"id": 2, "result": {"result": {"value": rect}}})]
+
+
 @pytest.mark.parametrize("event", ["mousePressed", "mouseReleased"])
-def test_uncertain_click_is_not_replayed(monkeypatch, event):
-    rect = {"ok": True, "x": 10, "y": 10}
-    evaluate = Mock(return_value={"ok": True, "response": {"result": {"result": {"value": rect}}}})
-    monkeypatch.setattr(do.cdp, "eval_tab", evaluate)
-    monkeypatch.setattr("agent_browser.bridge.chrome_is_user_visible", lambda: False)
-    monkeypatch.setattr(do.cdp, "tab_cdp_call", lambda *a, **k: {"ok": a[3]["type"] != event})
+def test_uncertain_click_is_not_replayed(input_socket, event):
+    count = 4 if event == "mousePressed" else 5
+    input_socket.recv.side_effect = (_input_replies({"ok": True, "x": 10, "y": 10}) +
+                                     [json.dumps({"id": i, "result": {}}) for i in range(3, count)] + [TimeoutError()])
     result = do._execute_do(1, "T1", _snapshot("#btn")["refs"][0], "click", None)
-    assert not result["ok"] and result["dispatchAttempted"]
-    evaluate.assert_called_once()
+    assert not result["ok"] and result["dispatchAttempted"] and result["event"] == event
+    assert input_socket.send.call_count == count
+    assert [json.loads(c.args[0])["method"] for c in input_socket.send.call_args_list[:2]] == [
+        "Emulation.setFocusEmulationEnabled", "Runtime.evaluate"]
+
 
 @pytest.mark.parametrize("reason", ["element_disabled", "element_obscured", "element_gone", "element_hidden"])
-def test_blocked_click_never_dispatches_or_uses_dom_fallback(monkeypatch, reason):
+def test_blocked_click_never_dispatches_or_uses_dom_fallback(input_socket, reason):
     rect = {"ok": False, "error": reason}
-    evaluate = Mock(return_value={"ok": True, "response": {"result": {"result": {"value": rect}}}})
-    monkeypatch.setattr(do.cdp, "eval_tab", evaluate)
-    mouse = Mock()
-    monkeypatch.setattr(do.cdp, "tab_cdp_call", mouse)
+    input_socket.recv.side_effect = _input_replies(rect)
     assert do._execute_do(1, "T1", _snapshot("#btn")["refs"][0], "click", None) == rect
-    evaluate.assert_called_once()
-    mouse.assert_not_called()
+    assert input_socket.send.call_count == 2
 
 
 @pytest.mark.parametrize("action", ["click", "fill"])

@@ -5,7 +5,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
-from agent_browser import bridge, cdp
+from agent_browser import cdp
 from agent_browser.config import (
     AB_PRIMARY_LEASE_TTL,
     AB_SECONDARY_LEASE_TTL,
@@ -497,7 +497,6 @@ def resolve_target(
         if not created_result.get("ok"):
             return {"ok": False, "error": created_result.get("error") or "tab_open_failed"}
         tab = created_result.get("tab") if isinstance(created_result.get("tab"), dict) else {}
-        hide_result = {"ok": True, "skipped": True, "reason": "deferred"}
         created = True
         matched = "created"
     if tab is None:
@@ -520,8 +519,6 @@ def resolve_target(
             cdp.close_tab(port, tid)
         return {"ok": False, "error": str(exc).split(":", 1)[0], "detail": str(exc), "targetId": tid}
     owned_after = sync_owned_state(port, owner=resolved_owner)
-    if created:
-        hide_result = bridge.hide_managed_chrome_if_needed()
     return {
         "ok": True,
         "target": {k: tab.get(k) for k in ("id", "type", "title", "url")},
@@ -534,7 +531,6 @@ def resolve_target(
             "maxOwnedTabs": MAX_OWNED_TABS,
             "mode": "fail-closed",
         },
-        "hideResult": locals().get("hide_result"),
     }
 
 

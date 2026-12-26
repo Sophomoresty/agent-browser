@@ -251,24 +251,15 @@ def _press_via_cdp(port: int, target_id: str, css: str, idx: int, key: str) -> d
   return {{ok: true, tag: e.tagName.toLowerCase()}};
 }})()
 """
-    focus = cdp.eval_tab(port, target_id, focus_script, timeout=5)
-    focus_value = (focus.get("response", {}).get("result", {}).get("result", {}).get("value")) if focus.get("ok") else None
-    if not isinstance(focus_value, dict) or not focus_value.get("ok"):
-        return {"ok": False, "error": (focus_value or {}).get("error") or "focus_failed"}
-
     spec = _key_descriptor(key)
-    rk = cdp.tab_cdp_call(port, target_id, "Input.dispatchKeyEvent", {"type": "rawKeyDown", **spec}, timeout=5)
-    if not rk.get("ok"):
-        return {"ok": False, "error": "rawKeyDown failed", "detail": rk}
+    events = [{"type": "rawKeyDown", **spec}]
     if spec.get("text"):
-        cdp.tab_cdp_call(port, target_id, "Input.dispatchKeyEvent",
-                         {"type": "char", "key": spec["key"], "code": spec["code"],
-                          "windowsVirtualKeyCode": spec["windowsVirtualKeyCode"], "text": spec["text"]},
-                         timeout=5)
-    ku = cdp.tab_cdp_call(port, target_id, "Input.dispatchKeyEvent", {"type": "keyUp", **spec}, timeout=5)
-    if not ku.get("ok"):
-        return {"ok": False, "error": "keyUp failed", "detail": ku}
-    return {"ok": True, "action": "press", "key": spec["key"], "tag": focus_value.get("tag")}
+        events.append({"type": "char", **spec})
+    events.append({"type": "keyUp", **spec})
+    dispatched = cdp.dispatch_input(port, target_id, focus_script, "Input.dispatchKeyEvent", lambda _: events)
+    if not dispatched["ok"]:
+        return dispatched
+    return {"ok": True, "action": "press", "key": spec["key"], "tag": dispatched.get("tag")}
 
 
 def _dispatch_action(
@@ -454,6 +445,12 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
     payload = json.dumps({"idx": idx, "css": css_selector})
     rect_script = """
 (async (payload) => {
+  // Let Chrome commit the focus/viewport update before hit testing. Background
+  // tabs may pause animation frames, so bound the wait with a timer.
+  await new Promise(resolve => {
+    const timer = setTimeout(resolve, 120);
+    requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+  });
   const {idx, css} = payload;
   const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
   let e = null;
@@ -478,70 +475,26 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
   };
 })(__PAYLOAD__)
 """
-    rect_result = cdp.eval_tab(
-        port,
-        target_id,
-        rect_script.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload),
-        timeout=10,
-    )
-    rect = (
-        rect_result.get("response", {}).get("result", {}).get("result", {}).get("value")
-        if rect_result.get("ok")
-        else None
-    )
-    if not isinstance(rect, dict) or not rect.get("ok"):
-        if isinstance(rect, dict):
-            return rect
-        return {"ok": False, "error": rect_result.get("error") or "click_rect_eval_failed"}
+    def events(rect):
+        x, y = rect["x"], rect["y"]
+        press = {"x": x, "y": y, "button": "left", "clickCount": 1}
+        return [
+            {"type": "mouseMoved", "x": x, "y": y},
+            {"type": "mousePressed", **press},
+            {"type": "mouseReleased", **press},
+        ]
 
-    x = float(rect["x"])
-    y = float(rect["y"])
-    from agent_browser.bridge import chrome_is_user_visible
-
-    if chrome_is_user_visible():
-        front = cdp.tab_cdp_call(
-            port,
-            target_id,
-            "Page.bringToFront",
-            {},
-            timeout=8.0,
-        )
-        if not front.get("ok"):
-            return {"ok": False, "error": front.get("error", "bring_to_front_failed")}
-    moved = cdp.tab_cdp_call(
-        port,
-        target_id,
-        "Input.dispatchMouseEvent",
-        {"type": "mouseMoved", "x": x, "y": y},
-        timeout=8.0,
-    )
-    if not moved.get("ok"):
-        return {"ok": False, "error": moved.get("error", "mouse_move_failed")}
-    pressed = cdp.tab_cdp_call(
-        port,
-        target_id,
-        "Input.dispatchMouseEvent",
-        {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1},
-        timeout=8.0,
-    )
-    if not pressed.get("ok"):
-        return {"ok": False, "dispatchAttempted": True, "error": pressed.get("error", "mouse_press_failed")}
-    released = cdp.tab_cdp_call(
-        port,
-        target_id,
-        "Input.dispatchMouseEvent",
-        {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1},
-        timeout=8.0,
-    )
-    if not released.get("ok"):
-        return {"ok": False, "dispatchAttempted": True, "error": released.get("error", "mouse_release_failed")}
+    script = rect_script.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload)
+    rect = cdp.dispatch_input(port, target_id, script, "Input.dispatchMouseEvent", events)
+    if not rect.get("ok"):
+        return rect
     return {
         "ok": True,
         "action": "click",
         "tag": rect.get("tag"),
         "url": rect.get("url"),
-        "x": round(x),
-        "y": round(y),
+        "x": round(rect["x"]),
+        "y": round(rect["y"]),
         "dispatch": "cdp_mouse",
     }
 

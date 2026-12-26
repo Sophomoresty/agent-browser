@@ -14,8 +14,8 @@ agent-browser-cli schema
 
 ## Darwin 契约
 
-- 浏览器是 `~/Applications/AB Test Chrome.app` (`com.agentbrowser.testchrome`), 不是系统 Google Chrome.
-- 窗口默认可见. 仅用户点名时隐藏. 使用明确的实例名控制对应窗口.
+- 浏览器是 `~/Applications/Agent Chrome.app` (`com.agentbrowser.testchrome`), 不是系统 Google Chrome.
+- 窗口默认可见. 日常开页和点击不激活应用, 不切换前台标签. 只有用户要求接手时才用 chrome-show. 仅用户点名时隐藏. macOS 先启动进程, 首次 go 直接打开目标, 用 instance-list 和 --label 识别. 每组点击或按键只在目标的同一 CDP 连接上临时模拟页面焦点.
 - 默认代理 `http://127.0.0.1:7890`. 禁止 `18701`.
 - facade 默认走 shim **19222**, Chrome CDP **19221**. `--label managed` 直连 19221.
 - `--label <instance>` 走该实例 CDP; 未运行则硬失败, 不掉进 live-bridge / 主 Chrome.
@@ -44,7 +44,7 @@ schema 从解析器列出公开命令, self-test 做离线自检, bridge-health 
 ## 成功标准
 
 - `bridge-health.ok=true`.
-- Darwin 进程二进制是 `AB Test Chrome.app`, 不是 `/Applications/Google Chrome.app`.
+- Darwin 进程二进制是 `Agent Chrome.app`, 不是 `/Applications/Google Chrome.app`.
 - `--label us` 的 go/look 打到实例 port (>=19231), 默认 go 打 managed 19222/19221.
 - 实例未运行时 `go --label us` 为 `instance_not_running` 或 `unknown_label`, 主 Chrome 无新导航.
 - `Extensions.loadUnpacked` 全失败时启动 `ok=false`; leftover Chrome 不得在后续 `ensure_bridge` 里变成 `existing`.

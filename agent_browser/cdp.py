@@ -5,6 +5,7 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from .node_runtime import node_env
@@ -49,10 +50,7 @@ def tabs(port: int) -> list[dict[str, Any]]:
 
 
 def new_tab(port: int, url: str = "about:blank", *, background: bool = True) -> dict[str, Any]:
-    """Open a new tab. Defaults to `background=true` (does NOT raise the
-    Chrome window) to avoid stealing focus when several conversations open
-    pages concurrently. Falls back to the legacy /json/new endpoint when the
-    browser-level WS is not reachable."""
+    """Create exactly one target. Never open a foreground tab after an uncertain reply."""
     info = version(port)
     browser_ws = info.get("webSocketDebuggerUrl") if info else None
     if browser_ws:
@@ -71,14 +69,8 @@ def new_tab(port: int, url: str = "about:blank", *, background: bool = True) -> 
                     if tab.get("id") == target_id:
                         return {"ok": True, "tab": tab}
                 return {"ok": True, "tab": {"id": target_id, "url": url, "type": "page", "title": ""}}
-    quoted = urllib.parse.quote(url, safe="")
-    try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/json/new?{quoted}", method="PUT")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-            return {"ok": True, "tab": data, "fallback": "json_new"}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": resp.get("error") or "target_creation_unconfirmed"}
+    return {"ok": False, "error": "browser_endpoint_unavailable"}
 
 
 def close_tab(port: int, target_id: str) -> bool:
@@ -126,6 +118,52 @@ def tab_cdp_call(
     if not tab or not tab.get("webSocketDebuggerUrl"):
         return {"ok": False, "error": "tab_not_found", "targetId": target_id}
     return node_cdp_call(tab["webSocketDebuggerUrl"], method, params or {}, timeout=timeout)
+
+
+def dispatch_input(
+    port: int, target_id: str, prepare: str, method: str, events: Callable[[dict], list[dict]]
+) -> dict[str, Any]:
+    """Measure the element after focusing the renderer. No OS activation or input replay."""
+    from websockets.exceptions import WebSocketException
+    from websockets.sync.client import connect
+
+    ws = next((t.get("webSocketDebuggerUrl") for t in tabs(port) if t.get("id") == target_id), None)
+    if not ws:
+        return {"ok": False, "error": "tab_not_found"}
+    attempted = False
+    stage = "focus"
+    try:
+        with connect(ws, open_timeout=5, close_timeout=1) as socket:
+            def send(seq, command, params):
+                socket.send(json.dumps({"id": seq, "method": command, "params": params}))
+                deadline = time.monotonic() + 8
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(stage)
+                    reply = json.loads(socket.recv(timeout=remaining))
+                    if reply.get("id") == seq:
+                        if "error" in reply or "result" not in reply:
+                            raise ValueError("CDP rejected input")
+                        return reply["result"]
+
+            send(1, "Emulation.setFocusEmulationEnabled", {"enabled": True})
+            stage = "prepare"
+            response = send(2, "Runtime.evaluate", {"expression": prepare, "returnByValue": True, "awaitPromise": True})
+            value = response.get("result", {}).get("value")
+            if not isinstance(value, dict) or "exceptionDetails" in response:
+                return {"ok": False, "error": "input_prepare_failed"}
+            if not value.get("ok"):
+                return value
+            for seq, event in enumerate(events(value), 3):
+                stage = event["type"]
+                if stage != "mouseMoved":
+                    attempted = True
+                send(seq, method, event)
+            return value
+    except (WebSocketException, OSError, ValueError, EOFError) as exc:
+        return {"ok": False, "error": "input_unconfirmed", "event": stage,
+                "dispatchAttempted": attempted, "detail": type(exc).__name__}
 
 
 def eval_tab(

@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--label",
         default=None,
-        help="Route: omit = AB Test Chrome CDP; instance name = that instance CDP; son/union = main Chrome live-bridge",
+        help="Route: omit = Agent Chrome CDP; instance name = that instance CDP; son/union = main Chrome live-bridge",
     )
     common.add_argument(
         "--tab",

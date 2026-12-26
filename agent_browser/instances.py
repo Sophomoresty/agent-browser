@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -21,18 +23,38 @@ RESERVED_LABELS = {"managed", "son", "union"}
 def load_instances() -> dict[str, Any]:
     if not INSTANCES_FILE.exists():
         return {}
-    try:
-        return json.loads(INSTANCES_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    entries = json.loads(INSTANCES_FILE.read_text(encoding="utf-8"))
+    if not isinstance(entries, dict) or any(not isinstance(item, dict) for item in entries.values()):
+        raise ValueError("invalid instance registry")
+    return entries
 
 
 def save_instances(instances: dict[str, Any]) -> None:
     INSTANCES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    INSTANCES_FILE.write_text(
-        json.dumps(instances, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    with tempfile.NamedTemporaryFile(dir=INSTANCES_FILE.parent, delete=False) as tmp:
+        try:
+            tmp.write(json.dumps(instances, ensure_ascii=False, separators=(",", ":")).encode())
+            tmp.close()
+            os.replace(tmp.name, INSTANCES_FILE)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def _registry_write(fn):
+    """Serialize port allocation and publication, leaving normal tab work concurrent."""
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        import fcntl
+
+        INSTANCES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        directory = os.open(INSTANCES_FILE.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            return fn(*args, **kwargs)
+        finally:
+            os.close(directory)
+
+    return locked if os.name == "posix" else fn
 
 
 def allocate_port(instances: dict[str, Any]) -> int:
@@ -88,24 +110,19 @@ def _instance_up_darwin(
     ext_dest: Path,
     ext_path: str,
 ) -> dict[str, Any]:
-    from urllib.parse import quote
+    from .darwin_chrome import set_profile_display_name
 
-    from .darwin_chrome import ensure_test_chrome_app, set_profile_display_name
-
-    ensure_test_chrome_app()
     profile = HOME / "Library/Application Support/agent-browser-cli/instances" / name
     profile.mkdir(parents=True, exist_ok=True)
-    set_profile_display_name(profile, name)
+    profile_result = set_profile_display_name(profile, name)
+    if not profile_result["ok"]:
+        return {"ok": False, "error": "profile_metadata_error", "detail": profile_result}
 
     chrome = bridge.find_chrome_binary()
     if not chrome:
         return {"ok": False, "error": "chrome binary not found"}
 
     ext_paths = [ext_path, *bridge.extra_extension_paths()]
-    title_html = quote(
-        f"<title>[{name}]</title><h2 style='font-family:monospace'>AB Test Chrome · {name}</h2>"
-        f"<p>proxy: {proxy or 'direct'}</p>"
-    )
     args = bridge.posix_chrome_args(
         port=port,
         profile=profile,
@@ -113,40 +130,8 @@ def _instance_up_darwin(
         proxy=proxy,
         visible=visible,
         stealth=stealth,
-        start_url=f"data:text/html,{title_html}",
     )
-    # Record focus before spawning so the new window never keeps it.
-    from .darwin_chrome import frontmost_app, restore_frontmost
-
-    prev_front = frontmost_app() if not visible else None
     bridge.posix_spawn_chrome(chrome, args)
-    if not visible:
-        # Wait for the CDP port, then hand focus back to whatever the user had
-        # in front. The instance window stays visible, only focus is returned.
-        restored = None
-        for _ in range(40):
-            time.sleep(0.05)
-            pid = 0
-            try:
-                import subprocess as _sp
-
-                out = _sp.check_output(
-                    ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
-                    text=True,
-                    timeout=1,
-                    stderr=_sp.DEVNULL,
-                )
-                for tok in out.split():
-                    if tok.isdigit():
-                        pid = int(tok)
-                        break
-            except Exception:
-                pid = 0
-            if pid:
-                time.sleep(0.4)  # let Chrome take focus first, then take it back
-                restored = restore_frontmost(prev_front)
-                break
-        _ = restored  # focus restore is best-effort; failure must not fail instance-up
     info = cdp.wait_version(port, timeout=12)
     if not info:
         killed = bridge._terminate_stale_chrome_posix(port)
@@ -179,23 +164,9 @@ def _instance_up_darwin(
     }
     save_instances(instances)
     if not visible:
-        from .darwin_chrome import set_app_foreground
-
-        try:
-            import subprocess as _sp
-
-            out = _sp.check_output(
-                ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
-                text=True,
-                timeout=2,
-                stderr=_sp.DEVNULL,
-            )
-            for tok in out.split():
-                if tok.isdigit():
-                    set_app_foreground(False, pid=int(tok))
-                    break
-        except Exception:
-            pass
+        hidden = bridge.set_chrome_visible(port, visible=False)
+        if not hidden.get("ok"):
+            return {"ok": False, "error": "visibility_failed", "name": name, "port": port, "running": True}
     return {
         "ok": True,
         "name": name,
@@ -207,6 +178,7 @@ def _instance_up_darwin(
     }
 
 
+@_registry_write
 def instance_up(
     name: str,
     proxy: str | None = None,
@@ -214,6 +186,8 @@ def instance_up(
     visible: bool = True,
     stealth: bool = False,
 ) -> dict[str, Any]:
+    if not name.strip() or name in {".", ".."} or name != Path(name).name:
+        return {"ok": False, "error": "invalid_instance_name"}
     if name in RESERVED_LABELS:
         return {"ok": False, "error": f"name '{name}' is reserved"}
     instances = load_instances()
@@ -304,9 +278,7 @@ def instance_up(
     if turnstile and turnstile not in ext_paths:
         ext_paths.append(turnstile)
     args.append(f"--load-extension={','.join(ext_paths)}")
-    import urllib.parse
-    title_html = urllib.parse.quote(f"<title>[{name}]</title><h2 style='font-family:monospace;color:#333'>Instance: {name}</h2><p>proxy: {proxy or 'direct'}</p>")
-    args.append(f"data:text/html,{title_html}")
+    args.append("about:blank")
 
     args_literal = ",".join(bridge._ps_quote(a) for a in args)
     window_style = "Normal" if visible else "Minimized"
@@ -333,6 +305,7 @@ def instance_up(
     return {"ok": True, "name": name, "port": port, "proxy": proxy, "label": name}
 
 
+@_registry_write
 def instance_down(name: str) -> dict[str, Any]:
     instances = load_instances()
     if name not in instances:
@@ -341,6 +314,11 @@ def instance_down(name: str) -> dict[str, Any]:
     port = entry.get("port")
     terminated = 0
     if port:
+        if IS_DARWIN and entry.get("profile") and cdp.version(port):
+            launch = bridge.chrome_launch_diagnostics(port)
+            cmd = (launch.get("commandLine") or "") + " "
+            if f"--user-data-dir={entry['profile']} " not in cmd:
+                return {"ok": False, "error": "instance_profile_mismatch", "name": name}
         result = bridge._terminate_stale_managed_chrome(port)
         terminated = result.get("terminated", 0)
         if not result.get("ok") or result.get("port_alive") or cdp.version(port):
@@ -495,6 +473,5 @@ def _parse_iso_utc(value: str) -> float | None:
         text = text[:-1] + "+00:00"
     dt = datetime.datetime.fromisoformat(text)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
+        dt = dt.replace(tzinfo=datetime.UTC)
     return dt.timestamp()
-

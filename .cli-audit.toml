@@ -1,2 +1,2 @@
 # Read-only commands whose stdout must be exactly one line of JSON; audit runs them from the temp dir.
-probe = ["br schema", "br instance-list", "br proxy get", "br bridge-health"]
+probe = ["br schema", "br instance-list", "br proxy get", "br self-test"]

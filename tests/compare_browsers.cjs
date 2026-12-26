@@ -16,7 +16,7 @@ const server = require("node:http").createServer((req,res)=>{
     '<output id="out">Waiting</output><script>window.submits=0</script></main>');
 });
 const tools = {
-  br: path.join(home, ".local/bin/br"),
+  br: path.resolve(__dirname, "../.venv/bin/br"),
   playwright: path.join(qa, "node_modules/.bin/playwright-cli"),
   vercel: path.join(qa, "node_modules/.bin/agent-browser"),
 };
@@ -40,7 +40,6 @@ async function exercise(name) {
     env.AGENT_BROWSER_CHROME_PORT=port;
     env.AGENT_BROWSER_STATE_DIR=path.join(dir,"state");
     fs.mkdirSync(env.AGENT_BROWSER_STATE_DIR);
-    fs.symlinkSync(path.join(home,".local/share/agent-browser-cli/node_modules"),path.join(env.AGENT_BROWSER_STATE_DIR,"node_modules"));
   } else if (name==="vercel") {
     env.AGENT_BROWSER_NAMESPACE=session;
     env.AGENT_BROWSER_IDLE_TIMEOUT_MS="60000";

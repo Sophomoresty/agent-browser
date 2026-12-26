@@ -39,21 +39,25 @@ Agent 接入不应硬编码 Python 路径, 虚拟环境路径, session socket �
 
 ## 验证
 
-每次代码修改至少运行.
+在仓库根目录检查代码, 构建包并验证全新安装.
 
 ```bash
 make ci
 make build
+uvx --isolated --from dist/*.whl br self-test
 ```
 
-涉及用户 Chrome, 扩展, Native Messaging 或 MCP 时, 额外运行.
+涉及系统 Google Chrome, 扩展, Native Messaging 或 MCP 时, 在 macOS 上用 Node.js 和 Playwright 做真实回归. 将测试依赖与日常浏览器隔离.
 
 ```bash
+export BR_QA_ROOT="$HOME/.local/opt/br-qa"
+export BR_QA_BROWSERS="$HOME/.local/share/browser-binaries/playwright"
+npm install --prefix "$BR_QA_ROOT" @playwright/test
+PLAYWRIGHT_BROWSERS_PATH="$BR_QA_BROWSERS" "$BR_QA_ROOT/node_modules/.bin/playwright" install chromium
 node tests/real_user_chrome.cjs
-python3 "$HOME/.codex/skills/local-cli-contract/scripts/audit_clis.py" "$PWD"
 ```
 
-`real_user_chrome.cjs` 只使用临时 profile. 它不得连接个人 Chrome, 也不得留下未释放的 lease.
+`real_user_chrome.cjs` 从本次检出的源码执行 `setup`, 使用临时主目录和两个独立的 Chrome 配置. 结果应包含 `ok=true`, `profiles=2` 和 `leases=0`. 测试不需要本机安装过扩展, 不连接个人 Chrome.
 
 ## 性能和竞品数据
 

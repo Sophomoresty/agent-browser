@@ -82,17 +82,17 @@ def test_run_stops_only_after_no_lease_idle(monkeypatch, tmp_path: Path):
     assert stopped == [19221]
 
 
-@pytest.mark.parametrize("command", ["go", "bridge-up"])
-def test_zero_idle_cannot_reap_during_startup(monkeypatch, tmp_path, command):
+@pytest.mark.parametrize(
+    "command, port",
+    [("go", context_route.BRIDGE_PORT), ("go", context_route.CHROME_PORT), ("go", 18640), ("bridge-up", 19300)],
+)
+def test_zero_idle_cannot_reap_during_startup(monkeypatch, tmp_path, command, port):
     """A go command starts Chrome before it can register its first page."""
     monkeypatch.setattr(bridge_reaper, "STATE_DIR", tmp_path)
     monkeypatch.setattr(state_db, "STATE_DIR", tmp_path)
     monkeypatch.setattr(state_db, "STATE_DB_FILE", tmp_path / "state.sqlite3")
     monkeypatch.setattr(bridge_reaper, "idle_seconds", lambda: 0)
     monkeypatch.setattr(bridge_reaper, "_reap_expired", lambda _: None)
-    monkeypatch.setattr(
-        context_route, "resolve_command_port", lambda _: {"ok": True, "port": context_route.BRIDGE_PORT}
-    )
     stopped = []
     monkeypatch.setattr("agent_browser.bridge_chrome._terminate_stale_managed_chrome", stopped.append)
     monkeypatch.setattr("agent_browser.bridge_chrome.stop_shim", stopped.append)
@@ -112,7 +112,7 @@ def test_zero_idle_cannot_reap_during_startup(monkeypatch, tmp_path, command):
         assert not stopped
         return 0
 
-    args = SimpleNamespace(command=command, func=launch, port=context_route.BRIDGE_PORT, context="default")
+    args = SimpleNamespace(command=command, func=launch, port=port, context="default")
     assert context_route.dispatch(args) == 0
     bridge_reaper.run(context_route.CHROME_PORT, args.port)
     assert stopped == [context_route.CHROME_PORT, args.port]

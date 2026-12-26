@@ -155,7 +155,10 @@ def dispatch(args: argparse.Namespace) -> int:
     args.port = route["port"]
     row = None
     try:
-        guard = bridge_reaper.command_guard() if args.port in {BRIDGE_PORT, CHROME_PORT} else nullcontext()
+        # A plain --port can start a managed bridge on a non-default port.
+        # Only a named instance has its own independent process lifetime.
+        named_instance = getattr(args, "label", None) not in (None, "managed")
+        guard = nullcontext() if named_instance else bridge_reaper.command_guard()
         with context_store.session_guard(SESSION_ID), guard:
             row = _select(args)
             if row is None:

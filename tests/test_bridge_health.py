@@ -2,12 +2,58 @@ from __future__ import annotations
 
 import argparse
 import json
-from contextlib import nullcontext
+import os
+import shutil
+import socket
+import struct
+import subprocess
+from contextlib import ExitStack, nullcontext, suppress
 from types import SimpleNamespace
 
 import pytest
 
+from agent_browser.bridge_chrome import NODE_SHIM
 from agent_browser.commands.bridge_cmds import cmd_bridge_health
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="the managed HTTP bridge requires Node.js")
+def test_disconnect_only_closes_one_upgraded_connection():
+    # Two sessions share the HTTP bridge. A client may exit while its
+    # browser-side connection is still open, for example on context release.
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(4)
+        env = dict(os.environ, CDP_HTTP_PORT="0", CDP_TARGET_PORT=str(listener.getsockname()[1]))
+        script = NODE_SHIM + "\nserver.on('listening', () => console.log(server.address().port));"
+        proc = stack.enter_context(subprocess.Popen(["node", "-e", script], env=env, stdout=subprocess.PIPE))
+        stack.callback(proc.terminate)
+        assert proc.stdout
+        address = ("127.0.0.1", int(proc.stdout.readline()))
+
+        def connect():
+            client = stack.enter_context(socket.create_connection(address, timeout=4))
+            client.sendall(
+                b"GET /test HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+            )
+            peer = stack.enter_context(listener.accept()[0])
+            peer.settimeout(4)
+            with peer.makefile("rb") as request:
+                assert request.readline() == b"GET /test HTTP/1.1\r\n"
+                while request.readline() not in (b"\r\n", b""):
+                    pass
+            return client, peer
+
+        first, left = connect()
+        second, right = connect()
+        first.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        first.close()
+        with suppress(ConnectionResetError):
+            assert left.recv(1) == b""
+        right.sendall(b"x")
+        assert second.recv(1) == b"x"
+        assert proc.poll() is None
 
 
 @pytest.mark.parametrize(
@@ -84,8 +130,6 @@ def test_bridge_health_requires_correct_endpoint_and_redacts_details(
     ],
 )
 def test_status_on_empty_install_never_bootstraps_state(args, tmp_path):
-    import os
-    import subprocess
     import sys
 
     empty = tmp_path / "not-created"

@@ -50,6 +50,11 @@ async function setup() {
   const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json")));
   const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
   const eid = Array.from(hex, c => String.fromCharCode(97 + parseInt(c, 16))).join("");
+  assert.equal(installed.extensionId, eid);
+  assert.equal(installed.nativeHosts.length, 1);
+  assert(installed.nativeHosts[0].startsWith(work + path.sep));
+  const registered = JSON.parse(fs.readFileSync(installed.nativeHosts[0], "utf8"));
+  assert.deepEqual(registered.allowed_origins, ["chrome-extension://" + eid + "/"]);
   const executable = path.join(work, "native");
   fs.writeFileSync(executable, "#!/bin/sh\nexport AGENT_BROWSER_USER_CHROME_HOME=" + quote(env.AGENT_BROWSER_USER_CHROME_HOME) + "\nexec " +
     quote(python) + " -B " + quote(path.join(runtime, "bridge.py")) + " native\n", {mode: 0o700});
@@ -99,6 +104,16 @@ async function test() {
   }
   const health = (await br(["--user", "doctor"])).data;
   assert.equal(health.ready, 1);
+  const panel = await browser.newPage();
+  try {
+    await panel.goto(new URL("popup.html", worker.url()).toString());
+    await panel.locator("#connection.connected").waitFor({state: "attached", timeout: 5000});
+    assert(await panel.locator("#connection-help").isHidden());
+    const help = await panel.locator("#connection-help").textContent();
+    assert(help.includes("br doctor --user") && help.includes("agent-browser setup"));
+  } finally {
+    await panel.close();
+  }
   const route = ["--user", "--profile", health.profiles[0].id];
   const secondProfile = path.join(work, "other");
   fs.cpSync(path.join(profile, "NativeMessagingHosts"), path.join(secondProfile, "NativeMessagingHosts"), {recursive:true});

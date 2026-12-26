@@ -2,19 +2,24 @@
 
 ## 结论
 
-Agent Browser 的核心价值是可验证的用户 Chrome 边界和完整生命周期, 不是追求所有场景的单次命令最低延迟. 运行时已经采用本地常驻 daemon, 缩小了与专用 daemon CLI 的启动差距.
+Agent Browser 可以操作用户指定的现有 Chrome 标签, 也可以单独启动托管浏览器. 前者需要明确选择配置和标签, 后者由工具负责启动和空闲回收.
 
 ## 本机测量
 
-以下数据来自同一台 macOS, 同一套 Chrome for Testing 161, 同一个回环表单和相同的六步流程. 计时排除浏览器启动和首次连接, 只用于本机回归, 不代表跨设备基准.
+在同一台 Mac 上用 Chrome for Testing 161.0.8219.4 分别启动独立配置. 每轮打开本地表单, 观察输入框, 填写, 再观察按钮, 点击并读取结果. 每个工具跑 6 轮, 排除首次连接和首轮预热, 取后 5 轮的中位数. 测试还核对了每轮只提交一次. 以下数据只反映本机的这次运行.
 
 | 工具 | 版本 | 六步热身中位数 | 主要定位 |
 | --- | --- | ---: | --- |
-| Agent Browser | 2.0.0, 常驻 runtime | 约 281 ms | 托管 Chrome, 用户 Chrome, 租约和 Agent 接入 |
-| Vercel agent-browser | 0.45.1 | 约 140 ms | 通用 Chromium 操作和后台 daemon |
-| Playwright CLI | 0.1.27 | 约 1867 ms | 回放, 断言和复杂测试流程 |
+| Agent Browser | 2.0.0, 常驻 runtime | 240 ms | 托管 Chrome, 用户 Chrome, 租约和 Agent 接入 |
+| Vercel agent-browser | 0.45.1 | 132 ms | 通用 Chromium 操作和后台 daemon |
+| Playwright CLI | 0.1.27 | 1889 ms | 回放, 断言和复杂测试流程 |
 
-Vercel agent-browser 的常驻 daemon 是值得采用的架构参考. Agent Browser 已加入按 session 隔离的本地 Unix socket, 空闲 60 秒退出, 进程和 Chrome 生命周期分别回收. 速度差距不能作为用户 Chrome 安全边界的替代指标.
+按[贡献指南](../CONTRIBUTING.md#验证)准备独立的 Playwright 目录和 Chromium. 在同一终端运行下面的命令. 对照工具仅安装在测试目录, 避免覆盖 Agent Browser 的同名命令.
+
+```bash
+npm install --prefix "$BR_QA_ROOT" @playwright/cli@0.1.27 agent-browser@0.45.1
+node tests/compare_browsers.cjs
+```
 
 ## Agent Browser 的优势
 
@@ -28,4 +33,4 @@ Vercel agent-browser 的常驻 daemon 是值得采用的架构参考. Agent Brow
 
 - Vercel agent-browser 在通用独立页面短测中更快. 如果只需要 Chromium 的快速短命令, 它是更直接的选择.
 - Playwright CLI 在测试回放和断言生态上更成熟. Agent Browser 保留直接 CDP 和测试脚本能力, 没有试图替代完整测试框架.
-- Agent Browser 的用户 Chrome扩展首次仍需要用户在 `chrome://extensions` 加载. 这是 Chrome 的安装安全限制, 安装器只负责宿主注册和路径准备.
+- 系统 Chrome 首次需要用户在 `chrome://extensions` 加载扩展. 安装器负责宿主注册和路径准备.

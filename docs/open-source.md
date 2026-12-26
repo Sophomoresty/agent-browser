@@ -27,7 +27,7 @@ br mcp
 
 ## 兼容和迁移
 
-旧版本用户 Chrome 目录只在 `~/.agent-browser` 不存在时迁移一次, 迁移完成后旧目录移动到 Agent Browser 的备份目录. 新运行时不读取旧环境变量, 不注册旧宿主别名, 不向新状态写入旧 kind.
+仅在 `~/.agent-browser` 不存在时从旧目录复制配置, 保留原目录, 跳过运行中的 socket 和锁. 重新安装前备份已有扩展, 运行时和安装记录. Native Messaging 只允许本次安装的扩展连接, 不沿用旧扩展 ID.
 
 ## 发布前检查
 
@@ -35,4 +35,4 @@ br mcp
 2. `node tests/real_user_chrome.cjs` 通过两个临时 Chrome profile 的扩展, Native Messaging, 操作, 截图和归还回归.
 3. `node tests/compare_browsers.cjs` 记录同一机器的本地比较数据, 不把单机数据写成普遍性能承诺.
 4. `make build` 生成 sdist 和 wheel, 检查扩展图标, 用户 Chrome bundle 和 runtime daemon 都在 wheel 内.
-5. GitHub Actions 在 macOS runner 重复 `make ci`.
+5. GitHub Actions 在 macOS 上运行 `make ci`, 构建发布包并在隔离环境中执行 wheel 的 `br self-test`.

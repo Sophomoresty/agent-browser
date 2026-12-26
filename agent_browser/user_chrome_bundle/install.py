@@ -136,7 +136,11 @@ def install(home: Path | None = None) -> dict[str, Any]:
         previous = json.loads(installation_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    extension_id = str(previous.get("extensionId") or DEFAULT_EXTENSION_ID)
+    if not isinstance(previous, dict):
+        previous = {}
+    # setup always replaces the extension with the bundled, fixed-key build.
+    # A previous installation's ID may point at a different extension.
+    extension_id = DEFAULT_EXTENSION_ID
     hosts: list[Path] = []
     host_dir = _native_host_dir()
     if host_dir is not None:
@@ -171,7 +175,7 @@ def install(home: Path | None = None) -> dict[str, Any]:
         "nativeHost": HOST_NAME,
         "nativeHosts": [str(path) for path in hosts],
         "extensionId": extension_id,
-        "backup": str(backup) if backup else None,
+        **({"backup": str(backup)} if backup else {}),
         "migrationApplied": migrated,
         "reloadRequired": True,
     }

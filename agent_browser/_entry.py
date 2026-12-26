@@ -37,29 +37,64 @@ def main(argv: list[str] | None = None) -> int:
     actual_argv = list(sys.argv[1:] if argv is None else argv)
     _resolve_cli_session(actual_argv)
     if _use_runtime(actual_argv):
-        try:
-            from agent_browser.runtime_daemon import dispatch
+        from agent_browser.runtime_daemon import RuntimeCwdError, RuntimeLockError, dispatch
 
+        try:
             response = dispatch(actual_argv)
-            if response.get("stdout"):
-                sys.stdout.write(str(response["stdout"]))
-            if response.get("stderr"):
-                sys.stderr.write(str(response["stderr"]))
-            return int(response.get("code", 1))
+        except RuntimeCwdError:
+            from agent_browser.envelope import fail
+
+            return fail(
+                "runtime",
+                "Working directory unavailable. Check the directory before running the command.",
+                error_class="runtime_cwd_unavailable",
+                recovery="pwd -P",
+            )
+        except RuntimeLockError:
+            from agent_browser.envelope import fail
+
+            return fail(
+                "runtime",
+                "Cannot lock this session. No command was sent. Check state directory permissions.",
+                error_class="runtime_lock_unavailable",
+                recovery="br self-test",
+            )
         except (OSError, RuntimeError, ValueError):
-            # Direct execution remains the recovery path if the local runtime
-            # cannot start or its socket disappears during a command.
-            pass
+            return _runtime_unconfirmed(actual_argv)
+        sys.stdout.write(response["stdout"])
+        if response["stderr"]:
+            sys.stderr.write(response["stderr"])
+        return response["code"]
     from agent_browser.cli import main as cli_main
 
     return cli_main(actual_argv)
 
 
-def _use_runtime(argv: list[str]) -> bool:
-    if os.environ.get("AB_RUNTIME_DAEMON") == "1" or os.environ.get("AB_DISABLE_RUNTIME") == "1":
-        return False
-    if any(item in {"-h", "--help"} for item in argv):
-        return False
+def _runtime_unconfirmed(argv: list[str]) -> int:
+    from agent_browser.envelope import emit, make
+
+    session = os.environ["AB_SESSION_ID"]
+    user = "--user" in argv or _command_name(argv) == "web"
+    # Listing tabs without the original profile may select a different
+    # browser after a disconnect. Recheck availability before reading a tab.
+    check = "doctor --user" if user else "doctor"
+    return emit(
+        make(
+            False,
+            "runtime",
+            "Command outcome unknown. Do not replay. Verify the target and effects with read-only checks.",
+            data={"sessionId": session},
+            failure={
+                "error_class": "runtime_unconfirmed",
+                "stage": "dispatch",
+                "replay": False,
+                "recovery": {"command": f"br --session-id={session} {check}"},
+            },
+        )
+    )
+
+
+def _command_name(argv: list[str]) -> str | None:
     flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id", "--profile"}
     for index, item in enumerate(argv):
         if item in flags_with_values:
@@ -67,21 +102,30 @@ def _use_runtime(argv: list[str]) -> bool:
         if index and argv[index - 1] in flags_with_values:
             continue
         if not item.startswith("-"):
-            return item not in {
-                "schema",
-                "help",
-                "version",
-                "setup",
-                "mcp",
-                "doctor",
-                "self-test",
-                "bridge-health",
-                "instance-list",
-                "proxy",
-                "tabs",
-                "list-tabs",
-            }
-    return False
+            return item
+    return None
+
+
+def _use_runtime(argv: list[str]) -> bool:
+    if os.environ.get("AB_RUNTIME_DAEMON") == "1" or os.environ.get("AB_DISABLE_RUNTIME") == "1":
+        return False
+    if any(item in {"-h", "--help"} for item in argv):
+        return False
+    return _command_name(argv) not in {
+        None,
+        "schema",
+        "help",
+        "version",
+        "setup",
+        "mcp",
+        "doctor",
+        "self-test",
+        "bridge-health",
+        "instance-list",
+        "proxy",
+        "tabs",
+        "list-tabs",
+    }
 
 
 if __name__ == "__main__":

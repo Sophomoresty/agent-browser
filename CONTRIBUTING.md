@@ -52,7 +52,7 @@ uvx --isolated --from dist/*.whl br self-test
 ```bash
 export BR_QA_ROOT="$HOME/.local/opt/br-qa"
 export BR_QA_BROWSERS="$HOME/.local/share/browser-binaries/playwright"
-npm install --prefix "$BR_QA_ROOT" @playwright/test
+npm install --prefix "$BR_QA_ROOT" @playwright/test@1.66.1
 PLAYWRIGHT_BROWSERS_PATH="$BR_QA_BROWSERS" "$BR_QA_ROOT/node_modules/.bin/playwright" install chromium
 node tests/real_user_chrome.cjs
 ```

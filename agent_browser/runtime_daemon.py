@@ -15,6 +15,7 @@ import json
 import os
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import time
@@ -27,6 +28,14 @@ from .config import RUNTIME_IDLE_SHUTDOWN, SESSION_ID, STATE_DIR
 MAX_MESSAGE = 8 << 20
 
 
+class RuntimeCwdError(RuntimeError):
+    """The caller's working directory was unavailable before execution."""
+
+
+class RuntimeLockError(RuntimeError):
+    """The session could not be serialized. Nothing was dispatched."""
+
+
 def socket_path(session_id: str = SESSION_ID, state_dir: Path = STATE_DIR) -> Path:
     digest = hashlib.sha256(session_id.encode("utf-8", errors="replace")).hexdigest()[:20]
     return state_dir / f"runtime-{digest}.sock"
@@ -37,30 +46,50 @@ def _json_line(value: dict[str, Any]) -> bytes:
 
 
 def _read_response(sock: socket.socket) -> dict[str, Any]:
-    stream = sock.makefile("rb")
-    raw = stream.readline(MAX_MESSAGE + 1)
-    if not raw or len(raw) > MAX_MESSAGE:
+    with sock.makefile("rb") as stream:
+        raw = stream.readline(MAX_MESSAGE + 1)
+    if not raw.endswith(b"\n") or len(raw) > MAX_MESSAGE:
         raise RuntimeError("invalid Agent Browser runtime response")
     response = json.loads(raw)
-    if not isinstance(response, dict):
+    if isinstance(response, dict) and response.get("ok") is False and response.get("error") == "cwd_unavailable":
+        raise RuntimeCwdError
+    if (
+        not isinstance(response, dict)
+        or response.get("ok") is not True
+        or type(response.get("code")) is not int
+        or not 0 <= response["code"] <= 255
+        or not isinstance(response.get("stdout"), str)
+        or not response["stdout"]
+        or not isinstance(response.get("stderr"), str)
+    ):
         raise RuntimeError("invalid Agent Browser runtime response")
     return response
 
 
-def _connect(path: Path, timeout: float = 0.4) -> socket.socket:
+def _connect(path: Path) -> socket.socket:
     sock = socket.socket(socket.AF_UNIX)
-    sock.settimeout(timeout)
-    sock.connect(str(path))
+    try:
+        sock.connect(str(path))
+    except BaseException:
+        sock.close()
+        raise
     return sock
 
 
-def _ping(path: Path) -> bool:
+def _same_socket(path: Path, identity: os.stat_result) -> bool:
     try:
-        with _connect(path) as sock:
-            sock.sendall(_json_line({"ping": True}))
-            return bool(_read_response(sock).get("ok"))
-    except (OSError, RuntimeError, ValueError):
+        return stat.S_ISSOCK(identity.st_mode) and os.path.samestat(identity, path.lstat())
+    except FileNotFoundError:
         return False
+
+
+@contextlib.contextmanager
+def _session_lock(path: Path, *, blocking: bool = True):
+    import fcntl
+
+    with path.with_suffix(".lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield
 
 
 def _start(path: Path) -> None:
@@ -84,57 +113,75 @@ def _start(path: Path) -> None:
     )
 
 
-def ensure_running(path: Path = socket_path()) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if _ping(path):
-        return
-    path.unlink(missing_ok=True)
-    lock_path = path.with_suffix(".lock")
-    lock = None
+def _connect_or_start(path: Path) -> socket.socket:
+    # The caller holds the session lock. A busy server can queue a connection
+    # even while it cannot answer a ping. Only a refused socket is stale.
     try:
-        import fcntl
-
-        lock = lock_path.open("a+")
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not _ping(path):
-            _start(path)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if _ping(path):
-                return
+        identity = path.lstat()
+    except FileNotFoundError:
+        identity = None
+    # Try the actual address even when the socket is missing. Python
+    # rejects overlong Unix paths here, before we launch a doomed daemon.
+    try:
+        return _connect(path)
+    except FileNotFoundError:
+        pass
+    except ConnectionRefusedError:
+        if identity is None or not _same_socket(path, identity):
+            raise
+        path.unlink()
+    _start(path)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            return _connect(path)
+        except (FileNotFoundError, ConnectionRefusedError):
             time.sleep(0.03)
-        raise RuntimeError("Agent Browser runtime did not become ready")
-    finally:
-        if lock is not None:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-            finally:
-                lock.close()
+    raise RuntimeError("Agent Browser runtime did not become ready")
 
 
 def dispatch(argv: list[str], path: Path = socket_path()) -> dict[str, Any]:
-    ensure_running(path)
-    with _connect(path, timeout=5) as sock:
-        sock.sendall(_json_line({"argv": argv}))
-        response = _read_response(sock)
-    if response.get("ok") is not True:
-        raise RuntimeError(str(response.get("error") or "Agent Browser runtime failed"))
-    return response
+    try:
+        cwd = os.getcwd()
+    except OSError as exc:
+        raise RuntimeCwdError from exc
+    request = _json_line({"argv": argv, "cwd": cwd})
+    with contextlib.ExitStack() as stack:
+        try:
+            path = path.absolute()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            stack.enter_context(_session_lock(path))
+        except (OSError, ValueError, ImportError) as exc:
+            raise RuntimeLockError from exc
+        try:
+            sock = stack.enter_context(_connect_or_start(path))
+        except (OSError, RuntimeError, ValueError):
+            # No command bytes have been sent. Run locally while still
+            # holding the session lock, including for overlong socket paths.
+            return _run_cli(argv)
+        # Even a failed sendall may have delivered the request. Keep the lock
+        # through the reply and let the command enforce its own timeouts.
+        sock.sendall(request)
+        return _read_response(sock)
 
 
 def _run_cli(argv: list[str]) -> dict[str, Any]:
     from . import cli
+    from .envelope import set_emit_globals
 
     stdout = io.StringIO()
     stderr = io.StringIO()
-    code = 1
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         try:
             code = int(cli.main(argv) or 0)
         except SystemExit as exc:
             code = int(exc.code) if isinstance(exc.code, int) else 1
         except Exception as exc:  # pragma: no cover - final safety boundary
-            stderr.write(f"Agent Browser runtime error: {exc}\n")
+            raise RuntimeError("command_unconfirmed") from exc
+        finally:
+            # Early parse errors and runtime failures must not inherit --jq,
+            # --max-output or content boundaries from a previous command.
+            set_emit_globals()
     return {"ok": True, "code": code, "stdout": stdout.getvalue(), "stderr": stderr.getvalue()}
 
 
@@ -144,55 +191,82 @@ class _Server(socketserver.UnixStreamServer):
     def __init__(
         self, path: Path, handler: type[socketserver.StreamRequestHandler], execute: Callable[[list[str]], dict]
     ):
-        path.unlink(missing_ok=True)
         super().__init__(str(path), handler)
+        self.identity = path.lstat()
         os.chmod(path, 0o600)
         self.last_request = time.monotonic()
-        self.path = path
         self.execute = execute
+
+    def run_command(self, argv: list[str], cwd: object) -> dict:
+        if not isinstance(cwd, str) or not os.path.isabs(cwd):
+            return {"ok": False, "error": "cwd_unavailable"}
+        # UnixStreamServer runs one command at a time. Limit process-global
+        # directory changes to that command, including on errors and exits.
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(contextlib.chdir(cwd))
+            except (OSError, ValueError):
+                return {"ok": False, "error": "cwd_unavailable"}
+            if "PWD" in os.environ:
+                stack.callback(os.environ.__setitem__, "PWD", os.environ["PWD"])
+            else:
+                stack.callback(os.environ.pop, "PWD", None)
+            os.environ["PWD"] = cwd
+            return self.execute(argv)
 
 
 class _Handler(socketserver.StreamRequestHandler):
+    # Only bound socket I/O. Command execution may take much longer.
+    timeout = 5
+
     def handle(self) -> None:
         server = cast("_Server", self.server)
         raw = self.rfile.readline(MAX_MESSAGE + 1)
-        if not raw or len(raw) > MAX_MESSAGE:
+        if not raw.endswith(b"\n") or len(raw) > MAX_MESSAGE:
             return
         try:
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError("request must be an object")
-            server.last_request = time.monotonic()
             if request.get("ping") is True:
                 response = {"ok": True}
             else:
                 argv = request.get("argv")
                 if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
                     raise ValueError("argv must be a string list")
-                response = server.execute(argv)
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                response = server.run_command(argv, request.get("cwd"))
+        except (ValueError, TypeError, RuntimeError) as exc:
             response = {"ok": False, "error": str(exc)}
-        self.wfile.write(_json_line(response))
-        self.wfile.flush()
+        try:
+            self.wfile.write(_json_line(response))
+            self.wfile.flush()
+        except ConnectionError:
+            pass
+        finally:
+            server.last_request = time.monotonic()
 
 
 def run_server(path_text: str) -> None:
-    path = Path(path_text)
+    path = Path(path_text).absolute()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    server = _Server(path, _Handler, _run_cli)
-    server.timeout = 1
     try:
-        while True:
-            server.handle_request()
-            if not path.parent.exists():
-                break
-            if RUNTIME_IDLE_SHUTDOWN > 0 and time.monotonic() - server.last_request >= RUNTIME_IDLE_SHUTDOWN:
-                break
+        with _Server(path, _Handler, _run_cli) as server:
+            server.timeout = 1
+            while _same_socket(path, server.identity):
+                server.handle_request()
+                if RUNTIME_IDLE_SHUTDOWN <= 0 or time.monotonic() - server.last_request < RUNTIME_IDLE_SHUTDOWN:
+                    continue
+                # Never exit between a client's connect and its request.
+                try:
+                    with _session_lock(path, blocking=False):
+                        if _same_socket(path, server.identity):
+                            path.unlink(missing_ok=True)
+                        break
+                except BlockingIOError:
+                    continue
+                except FileNotFoundError:
+                    break
     finally:
-        try:
-            from .transport import close_pages
+        from .transport import close_pages
 
-            close_pages()
-        finally:
-            server.server_close()
-            path.unlink(missing_ok=True)
+        close_pages()

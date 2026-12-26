@@ -20,8 +20,8 @@ async function refreshState(){
   $('history').replaceChildren();
   if(!state.history.length)empty($('history'),'暂无操作记录');
   for(const item of state.history.slice(0,8)){const row=el('div',undefined,'history-row');row.append(el('span',`${item.ok?'✓':'!'} ${item.method} · #${item.tabId}`,item.ok?'ok':'error'),el('span',new Date(item.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}),'muted'));row.title=item.code||'';$('history').append(row);}
-  $('connection-help').hidden=state.connection==='connected';
-  $('connection-help').textContent='本机服务尚未连接。请运行安装包中的 install.py 配置 Native Messaging，然后点击重新连接。'+(state.lastError?' '+state.lastError:'');
+  $('connection-help').hidden=state.connection!=='disconnected';
+  $('connection-help').textContent='请点击"重新连接", 再运行 br doctor --user. 若尚未安装本机桥接, 请运行 agent-browser setup, 然后在 chrome://extensions 重新加载扩展.'+(state.lastError?' '+state.lastError:'');
   const selected=$('cookie-tab').value;
   const [active]=await chrome.tabs.query({active:true,currentWindow:true});
   $('cookie-tab').replaceChildren(...state.tabs.map(t=>{const o=el('option',(t.title||t.url).slice(0,65));o.value=t.id;return o;}));

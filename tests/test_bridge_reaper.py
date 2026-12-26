@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
 import shutil
-from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
-from agent_browser import bridge_reaper
+import pytest
+
+from agent_browser import bridge_reaper, context_store, state_db
 
 
 def test_touch_uses_private_activity_marker(monkeypatch, tmp_path: Path):
@@ -14,33 +17,62 @@ def test_touch_uses_private_activity_marker(monkeypatch, tmp_path: Path):
     assert marker.is_file() and marker.stat().st_mode & 0o077 == 0
 
 
+@pytest.mark.parametrize("port, protects_browser", [(19221, True), (19222, True), (19232, False)])
+@pytest.mark.parametrize("kind", ["tab", "context"])
+def test_managed_ownership_covers_both_routes_only(monkeypatch, tmp_path, port, protects_browser, kind):
+    monkeypatch.setattr(state_db, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(state_db, "STATE_DB_FILE", tmp_path / "state.sqlite3")
+    assert not bridge_reaper._has_leases(19221, 19222)
+    if kind == "tab":
+        state_db.upsert_lease({"leaseId": "l", "targetId": "t", "owner": "session-test", "port": port})
+    else:
+        lease = context_store.pending(port, "browser", 60)
+        assert bridge_reaper._has_leases(19221, 19222) is protects_browser
+        assert context_store.publish(lease, context_id="context")
+    assert bridge_reaper._has_leases(19221, 19222) is protects_browser
+
+
 def test_has_leases_is_fail_closed(monkeypatch):
-    monkeypatch.setattr(bridge_reaper.state_db, "read_leases", lambda **_: {"leases": []})
-
-    class Empty:
-        def execute(self, *_):
-            return self
-
-        def fetchone(self):
-            return None
-
-    monkeypatch.setattr(bridge_reaper.state_db, "read_connection", lambda: nullcontext(Empty()))
-    assert not bridge_reaper._has_leases(19221)
-
     def broken(**_):
         raise RuntimeError("locked")
 
-    monkeypatch.setattr(bridge_reaper.state_db, "read_leases", broken)
-    assert bridge_reaper._has_leases(19221)
+    monkeypatch.setattr(state_db, "read_connection", broken)
+    assert bridge_reaper._has_leases(19221, 19222)
+
+
+def test_idle_clock_starts_when_last_lease_disappears(monkeypatch, tmp_path):
+    monkeypatch.setattr(bridge_reaper, "STATE_DIR", tmp_path)
+    bridge_reaper.touch()
+    os.utime(tmp_path / "managed-chrome-activity", (1, 1))
+    now = 100.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+        assert now <= 106
+
+    clock = SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=advance)
+    monkeypatch.setattr(bridge_reaper, "time", clock)
+    monkeypatch.setattr(bridge_reaper, "idle_seconds", lambda: 3)
+    monkeypatch.setattr(bridge_reaper, "_has_leases", lambda direct, bridge: now < 102)
+    checked, stopped = [], []
+    monkeypatch.setattr(bridge_reaper, "_reap_expired", checked.append)
+    monkeypatch.setattr("agent_browser.bridge_chrome._terminate_stale_managed_chrome", stopped.append)
+    monkeypatch.setattr("agent_browser.bridge_chrome.stop_shim", stopped.append)
+    bridge_reaper.run(19221, 19222)
+    assert checked == [19221, 19222] * 6
+    assert stopped == [19221, 19222]
+    assert now == 105
 
 
 def test_run_stops_only_after_no_lease_idle(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(bridge_reaper, "STATE_DIR", tmp_path)
     bridge_reaper.touch()
     monkeypatch.setattr(bridge_reaper, "idle_seconds", lambda: 0)
-    monkeypatch.setattr(bridge_reaper, "_has_leases", lambda _: False)
+    monkeypatch.setattr(bridge_reaper, "_has_leases", lambda *_: False)
     monkeypatch.setattr(bridge_reaper, "_reap_expired", lambda _: None)
     stopped = []
+    monkeypatch.setattr("agent_browser.bridge_chrome.stop_shim", lambda _: None)
     monkeypatch.setattr(
         "agent_browser.bridge_chrome._terminate_stale_managed_chrome",
         lambda port: stopped.append(port) or {"ok": True, "terminated": 1},

@@ -77,12 +77,19 @@ def schedule(chrome_port: int = CHROME_PORT, bridge_port: int | None = None) -> 
     _start(chrome_port, bridge_port or chrome_port)
 
 
-def _has_leases(port: int) -> bool:
+def _has_leases(chrome_port: int, bridge_port: int) -> bool:
+    # Direct CDP and the HTTP bridge address one browser. Check both routes
+    # and both kinds of ownership in a single SQLite snapshot.
     try:
-        if state_db.read_leases(port=port).get("leases"):
-            return True
         with state_db.read_connection() as connection:
-            return bool(connection.execute("SELECT 1 FROM context_leases WHERE port=? LIMIT 1", (port,)).fetchone())
+            return (
+                connection.execute(
+                    "SELECT 1 FROM leases WHERE port IN (?, ?) UNION ALL "
+                    "SELECT 1 FROM context_leases WHERE port IN (?, ?) LIMIT 1",
+                    (chrome_port, bridge_port, chrome_port, bridge_port),
+                ).fetchone()
+                is not None
+            )
     except Exception:
         # A locked or damaged state DB is a stop condition. Never kill Chrome
         # while ownership cannot be established.
@@ -115,15 +122,23 @@ def run(chrome_port: int, bridge_port: int) -> None:
         except OSError:
             pass
         time.sleep(POLL)
+    ports = tuple(dict.fromkeys((chrome_port, bridge_port)))
+    idle_since: float | None = 0.0
     while True:
         if not marker.parent.exists():
             return
-        _reap_expired(chrome_port)
-        if _has_leases(chrome_port):
+        for port in ports:
+            _reap_expired(port)
+        if _has_leases(chrome_port, bridge_port):
+            idle_since = None
             time.sleep(POLL)
             continue
+        # Expiry and session/context cleanup can remove the last lease
+        # without explicitly touching the managed browser activity marker.
+        if idle_since is None:
+            idle_since = time.time()
         try:
-            stamp = marker.stat().st_mtime
+            stamp = max(idle_since, marker.stat().st_mtime)
         except OSError:
             stamp = time.time()
         remaining = idle_seconds() - max(0.0, time.time() - stamp)

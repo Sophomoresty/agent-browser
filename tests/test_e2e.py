@@ -51,6 +51,9 @@ raise SystemExit(main())
 def ab(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_BROWSER_", "AB_"))}
     env.update(
+        # The session daemon is a fresh interpreter. Keep the existing-only
+        # launch guard and disposable instance HOME above in force for this fixture.
+        AB_DISABLE_RUNTIME="1",
         AB_SESSION_ID=f"e2e-{uuid.uuid4().hex}",
         AGENT_BROWSER_STATE_DIR=str(tmp_path / "state"),
         AGENT_BROWSER_ARTIFACT_DIR=str(tmp_path / "artifacts"),
@@ -399,8 +402,8 @@ def test_headless_popup_and_teardown(ab, managed, local_site, tmp_path):
     label = ("--label", name)
     url, _ = local_site
     result = ab("instance-up", "--name", name, "--headless")["data"]
-    assert Path(result["profile"]).is_relative_to(tmp_path)
     try:
+        assert Path(result["profile"]).is_relative_to(tmp_path)
         assert result["headless"] and any(item["ok"] for item in result["loaded"])
         entry = ab("instance-list")["data"]["instances"][0]
         assert entry["headless"] and not entry["visible"]

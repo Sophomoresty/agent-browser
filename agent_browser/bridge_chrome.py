@@ -37,6 +37,10 @@ server.on('upgrade', (req, socket, head) => {
     if (head && head.length) upstream.write(head);
     upstream.pipe(socket); socket.pipe(upstream);
   });
+  // An upgraded client can reset its connection as a tab or context closes.
+  // Only its paired browser socket belongs to this request.
+  socket.on('error', () => upstream.destroy());
+  socket.on('close', () => upstream.destroy());
   upstream.on('error', () => socket.destroy());
 });
 server.listen(listenPort, '127.0.0.1');

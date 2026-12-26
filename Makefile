@@ -1,9 +1,7 @@
-PREFIX ?= $(HOME)/.local
-BIN := $(PREFIX)/bin/agent-browser-cli
 PYTHON ?= python3
 UV ?= uv
 
-.PHONY: install-local check self-test audit health lint type test test-unit format build clean
+.PHONY: ci install-local check self-test audit health lint type test test-unit format build clean
 
 # === Quality gates ===
 lint:
@@ -26,26 +24,21 @@ format:
 	ruff format agent_browser/ tests/
 	ruff check --fix agent_browser/ tests/
 
-# === Legacy targets ===
 check:
 	$(PYTHON) -m compileall -q agent_browser
 
-self-test: check
-	agent-browser-cli self-test --compact
+self-test:
+	br self-test
 
-audit: check
-	agent-browser-cli audit --compact
+audit:
+	$(PYTHON) -B "$(HOME)/.codex/skills/local-cli-contract/scripts/audit_clis.py" "$(CURDIR)"
 
-health: check
-	agent-browser-cli bridge-health --compact
+health:
+	br bridge-health
 
-# Darwin PATH is the uv-tool editable console script. This target overwrites
-# ~/.local/bin/agent-browser-cli with a python3 -m wrapper; do not use it here.
-install-local: check
-	mkdir -p $(PREFIX)/bin
-	rm -f $(BIN)
-	printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'cd "$${AGENT_BROWSER_SOURCE_DIR:-$$HOME/code/clis/agent-browser-cli}"' 'exec python3 -m agent_browser "$$@"' > $(BIN)
-	chmod +x $(BIN)
+install-local:
+	$(UV) tool install --editable . --reinstall-package agent-browser-cli
+	@command -v br
 	@command -v agent-browser-cli
 
 build:

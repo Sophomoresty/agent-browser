@@ -1,5 +1,4 @@
-"""Argument parser construction for agent-browser-cli (split out of cli.py to keep
-each file within the single-file size budget). build_parser wires every subcommand."""
+"""Command registration and argument validation."""
 
 from __future__ import annotations
 
@@ -8,7 +7,6 @@ import argparse
 from .commands import core
 from .config import CHROME_PORT, FACADE_PORT, LIVE_PORT, TOOL_NAME
 from .envelope import fail
-from .retired import RETIRED_COMMANDS
 
 
 class AgentJsonArgumentParser(argparse.ArgumentParser):
@@ -22,62 +20,6 @@ class AgentJsonArgumentParser(argparse.ArgumentParser):
             exit_code=2,
         )
         raise SystemExit(2)
-
-
-# Removed in the 2026-11 surface cut. Every entry reports a friendly pointer.
-REMOVED_COMMANDS = {
-    "audit": "doctor", "usage-audit": "doctor",
-    "bridge-state": "bridge-health", "chrome-state": "bridge-health",
-    "extension-path": "doctor", "ext-path": "doctor",
-    "engine": "doctor",
-    "network": "eval", "correlate": "eval",
-    "open-and-scan": "go", "scan-page": "look", "scan": "look",
-    "tabs-cleanup": "tabs", "browser-hygiene": "tabs",
-    "storage-find": "eval", "cookie-sync": "tmwd-user-chrome skill",
-    "sync-user-session": "tmwd-user-chrome skill", "cookie-setup": "tmwd-user-chrome skill",
-    "download": "task download", "upload": "task upload",
-    "batch": "run commands separately",
-    "diff": "eval", "vault": "tmwd-user-chrome skill",
-    "daemon": "not supported", "react": "look", "perf": "not supported",
-    "vitals": "not supported", "inspect": "look",
-    "hook": "not supported", "capture": "not supported",
-    "target resolve": "target current", "target verify": "target current",
-    "target release": "not supported", "target protect": "not supported",
-    "target session-list": "session current", "target session-destroy": "session destroy",
-    "session list": "session current", "session gc": "instance-gc",
-    "proxy clear": "proxy set", "proxy rotate": "proxy set",
-    "task upload": "not supported", "task open-observe": "go + look",
-    "task extract": "eval",
-}
-
-def _removed_command(args: list[str]) -> int:
-    command = next((a for a in args if not a.startswith("-")), "")
-    replacement = REMOVED_COMMANDS.get(command, "schema")
-    return fail(
-        "args",
-        f"command removed: {command}",
-        error_class="command_removed",
-        recovery=f"{TOOL_NAME} {replacement}",
-        data={"command": command, "replacement": replacement},
-        exit_code=2,
-    )
-
-
-def _retired_command(args: list[str]) -> int:
-    command = next((a for a in args if not a.startswith("-")), "")
-    recovery = RETIRED_COMMANDS.get(command, f"{TOOL_NAME} schema")
-    return fail(
-        "args",
-        f"legacy command removed: {command}",
-        error_class="legacy_command_removed",
-        recovery=recovery,
-        data={
-            "command": command,
-            "policy": "AB only runs native high-level commands.",
-            "replacement": recovery,
-        },
-        exit_code=2,
-    )
 
 
 def subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:

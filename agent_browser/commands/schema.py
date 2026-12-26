@@ -12,6 +12,7 @@ from agent_browser.config import (
     MAX_OWNED_TABS,
     SESSION_ID,
     STATE_DIR,
+    TOOL_NAME,
     VERSION,
 )
 from agent_browser.envelope import emit, make
@@ -30,6 +31,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
     commands, aliases = command_surface()
     data = {
+        "cli": TOOL_NAME,
         "commands": commands,
         "aliases": aliases,
         "schema": "ab.envelope.v1",
@@ -90,9 +92,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
     ok = devtools and bool(ext.get("ok")) and launch_ready and database.get("integrity") == "ok"
     recovery = (
-        "agent-browser-cli bridge-up --force-restart "
+        "br bridge-up --force-restart"
         if devtools and launch.get("ok") and not launch_ready
-        else "agent-browser-cli bridge-up "
+        else "br bridge-up"
     )
     error_class = (
         "stale_launch_flags"
@@ -169,4 +171,4 @@ def cmd_self_test(args: argparse.Namespace) -> int:
 
 
 def cmd_version(args: argparse.Namespace) -> int:
-    return emit(make(True, "version", f"agent-browser-cli {VERSION}", data={"version": VERSION}))
+    return emit(make(True, "version", f"{TOOL_NAME} {VERSION}", data={"version": VERSION}))

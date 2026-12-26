@@ -31,7 +31,7 @@ def cmd_download(args: argparse.Namespace) -> int:
                 "error_class": result.get("error") or "download_not_landed",
                 "symptoms": [result.get("error", "")],
                 "stage": "download",
-                "recovery": {"command": f"agent-browser-cli tabs --port {args.port}"},
+                "recovery": {"command": f"br tabs --port {args.port}"},
             },
         ),
     )

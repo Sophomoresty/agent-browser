@@ -158,5 +158,5 @@ def dispatch(args: argparse.Namespace) -> int:
             data["contextId"] = row["context_id"]
         return emit(make(False, args.command, exc.code, data=data, failure={
             "stage": "context", "error_class": exc.code,
-            "recovery": {"command": f"agent-browser-cli tabs --port {args.port}"},
+            "recovery": {"command": f"br tabs --port {args.port}"},
         }))

@@ -142,7 +142,7 @@ def _eval_value(d: dict) -> Any:
 def _ctx(st: dict, pid: str) -> tuple[int, None] | tuple[int, str]:
     tab = st.get("tabId")
     if not tab or _tab_url(pid, tab) is None:
-        raise RuntimeError("no active web tab; run: agent-browser-cli web open <url>")
+        raise RuntimeError("no active web tab; run: br web open <url>")
     return int(tab), ""
 
 

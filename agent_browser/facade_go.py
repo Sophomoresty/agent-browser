@@ -69,7 +69,7 @@ def cmd_go(args: argparse.Namespace) -> int:
                 tab_result["cleanup"] = after_close(context)
         return emit(make(False, "go", "failed to open page", data=tab_result, failure={
             "stage": "open", "error_class": tab_result.get("error", "tab_open_failed"),
-            "recovery": {"command": f"agent-browser-cli tabs --port {port}"},
+            "recovery": {"command": f"br tabs --port {port}"},
         }))
 
     target_id = tab_result["tab"]["id"]

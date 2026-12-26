@@ -1,15 +1,13 @@
-# agent-browser-cli
+# br
 
-Agent-facing managed Chrome CLI. 默认输出 `ab.envelope.v1` JSON, 人类说明不是主入口.
-
-这台 Darwin 上的 PATH 入口是 `agent-browser-cli` (uv tool editable → 本仓库). 不要跑 `make install-local`, 它会覆盖这个入口.
+用 `br` 操作 Agent Chrome. 默认输出 `ab.envelope.v1` JSON. 用 `make install-local` 从当前仓库更新 uv 可编辑安装. 旧脚本可继续用 `agent-browser-cli`, 两个入口共用会话, 租约和浏览器资料.
 
 ## 固定入口
 
 ```bash
-agent-browser-cli bridge-up
-agent-browser-cli bridge-health
-agent-browser-cli schema
+br bridge-up
+br bridge-health
+br schema
 ```
 
 ## Darwin 契约

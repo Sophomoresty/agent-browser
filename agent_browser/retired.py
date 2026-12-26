@@ -1,57 +1,50 @@
-"""Retired commands mapping: legacy -> replacement."""
+"""Point old clients at real, non-mutating discovery commands."""
 
 from __future__ import annotations
 
 from .config import TOOL_NAME
+from .envelope import fail
 
-RETIRED_COMMANDS = {
-    "start": f"{TOOL_NAME} bridge-up",
-    "stop": f"{TOOL_NAME} close-tab <target-id>",
-    "restart": f"{TOOL_NAME} bridge-up --force-restart",
-    "status": f"{TOOL_NAME} bridge-health",
-    "logs": f"{TOOL_NAME} doctor",
-    "wait-tabs": f"{TOOL_NAME} bridge-health",
-    "switch-tab": f"{TOOL_NAME} go <url>",
-    "open-url": f"{TOOL_NAME} go <url>",
-    "open": f"{TOOL_NAME} go <url>",
-    "observe": f"{TOOL_NAME} look",
-    "act": f"{TOOL_NAME} do @eN <action>",
-    "page-fetch": f"{TOOL_NAME} fetch <url>",
-    "wait-page": f"{TOOL_NAME} wait <condition>",
-    "execute-js": f"{TOOL_NAME} eval '<js>'",
-    "js": f"{TOOL_NAME} eval '<js>'",
-    "cdp-command": f"{TOOL_NAME} browser-cdp-command <method> --params-json <json>",
-    "cdp-batch": f"{TOOL_NAME} browser-cdp-command <method> --params-json <json>",
-    "get-cookies": "use skill tmwd-user-chrome",
-    "cookies": "use skill tmwd-user-chrome",
-    "list-extensions": f"{TOOL_NAME} bridge-health",
-    "capture-page-screenshot": f"{TOOL_NAME} screenshot",
-    "screenshot-old": f"{TOOL_NAME} screenshot",
-    "console": f"{TOOL_NAME} eval '<js>'",
-    "errors": f"{TOOL_NAME} eval '<js>'",
-    "trace": f"{TOOL_NAME} look",
-    "snapshot": f"{TOOL_NAME} look",
-    "click": f"{TOOL_NAME} do @e1 click",
-    "hover": f"{TOOL_NAME} do @e1 click",
-    "check": f"{TOOL_NAME} do @e1 click",
-    "uncheck": f"{TOOL_NAME} do @e1 click",
-    "fill": f"{TOOL_NAME} do @e1 fill --value <value>",
-    "type": f"{TOOL_NAME} do @e1 fill --value <value>",
-    "select": f"{TOOL_NAME} do @e1 fill --value <value>",
-    "get": f"{TOOL_NAME} do @e1 get",
-    "press": f"{TOOL_NAME} do @e1 press --value Enter",
-    "scroll": f"{TOOL_NAME} do @e1 scroll",
-    "wait-old": f"{TOOL_NAME} wait load",
-    "back": f"{TOOL_NAME} eval 'history.back()'",
-    "forward": f"{TOOL_NAME} eval 'history.forward()'",
-    "refresh": f"{TOOL_NAME} eval 'location.reload()'",
-    "guide": f"{TOOL_NAME} schema",
-    "discourse-extract": f"{TOOL_NAME} go <url>",
-    "bind": f"{TOOL_NAME} go <url>",
-    "unbind": f"{TOOL_NAME} close-tab <target-id>",
-    "bindings": f"{TOOL_NAME} list-tabs",
-    "print-to-pdf": "not supported",
-    "_serve": f"{TOOL_NAME} bridge-up",
-    "adapter": "legacy_command_removed: adapter subsystem deleted — see git history",
-    "site-knowledge": "legacy_command_removed: site-knowledge subsystem deleted — see git history",
+# Preserve the two historical error classes. Never suggest an action on a guessed ref.
+_LEGACY = {
+    "bridge-up --help": "start restart _serve",
+    "bridge-health": "status wait-tabs list-extensions",
+    "doctor": "logs",
+    "tabs": "switch-tab bindings",
+    "go --help": "open-url open bind discourse-extract",
+    "close-tab --help": "stop unbind",
+    "look --help": "observe trace snapshot",
+    "do --help": "act click hover check uncheck fill type select get press scroll",
+    "fetch --help": "page-fetch",
+    "wait --help": "wait-page wait-old",
+    "eval --help": "execute-js js console errors back forward refresh",
+    "browser-cdp-command --help": "cdp-command cdp-batch",
+    "screenshot --help": "capture-page-screenshot screenshot-old",
+    "schema": "guide print-to-pdf adapter site-knowledge cookies get-cookies",
 }
+_REMOVED = {
+    "doctor": "audit usage-audit extension-path ext-path engine",
+    "bridge-health": "bridge-state chrome-state",
+    "go --help": "open-and-scan",
+    "look --help": "scan-page scan inspect react diff",
+    "tabs": "tabs-cleanup browser-hygiene",
+    "task download --help": "download",
+    "do --help": "upload batch",
+    "schema": "network correlate storage-find cookie-sync sync-user-session cookie-setup vault daemon perf vitals hook capture",
+}
+
+
+def retired_command(command: str) -> int | None:
+    for routes, error in ((_LEGACY, "legacy_command_removed"), (_REMOVED, "command_removed")):
+        for destination, names in routes.items():
+            if command in names.split():
+                recovery = f"{TOOL_NAME} {destination}"
+                return fail(
+                    "args",
+                    f"command removed: {command}",
+                    error_class=error,
+                    recovery=recovery,
+                    data={"command": command, "replacement": recovery},
+                    exit_code=2,
+                )
+    return None

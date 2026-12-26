@@ -4,8 +4,6 @@ import os
 import sys
 from pathlib import Path
 
-IS_DARWIN = sys.platform == "darwin"
-
 from agent_browser.identity import (
     SESSION_ID_RE as SESSION_ID_RE,
 )
@@ -17,7 +15,8 @@ from agent_browser.identity import (
     sanitize_session_id as sanitize_session_id,
 )
 
-TOOL_NAME = "agent-browser-cli"
+IS_DARWIN = sys.platform == "darwin"
+TOOL_NAME = "br"
 VERSION = "2.0.0"
 HOME = Path.home()
 

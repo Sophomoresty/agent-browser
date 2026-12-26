@@ -97,7 +97,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "tab_not_found",
                     "symptoms": ["no matching/open page tab"],
-                    "recovery": {"command": "agent-browser-cli go <url>"},
+                    "recovery": {"command": "br go <url>"},
                 },
             ),
         )
@@ -136,7 +136,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
                 failure={
                     "error_class": "capture_failed",
                     "symptoms": ["Page.captureScreenshot returned no data"],
-                    "recovery": {"command": "agent-browser-cli screenshot --no-annotate -o <path>"},
+                    "recovery": {"command": "br screenshot --no-annotate -o <path>"},
                 },
             ),
         )

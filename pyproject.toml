@@ -20,6 +20,7 @@ dev = [
 ]
 
 [project.scripts]
+br = "agent_browser._entry:main"
 agent-browser-cli = "agent_browser._entry:main"
 
 [build-system]

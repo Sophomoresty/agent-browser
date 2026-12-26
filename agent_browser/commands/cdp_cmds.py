@@ -57,13 +57,13 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
             COMMAND,
             'params_json_invalid',
             error_class='invalid_args',
-            recovery='agent-browser-cli browser-cdp-command <method> --params-json <json-object-or-file>',
+            recovery='br browser-cdp-command <method> --params-json <json-object-or-file>',
         )
     if method in {
         "Browser.close", "Browser.setDownloadBehavior", "Page.setDownloadBehavior", "Page.close", "Page.bringToFront",
     } or method.startswith("Target.") or "browserContextId" in params:
         return fail(COMMAND, "managed lifecycle requires exact leases", error_class="managed_lifecycle_required",
-                    recovery="agent-browser-cli tabs")
+                    recovery="br tabs")
     route = resolve_command_port(args)
     if not route.get('ok'):
         return emit_route_failure(COMMAND, route, args)
@@ -85,7 +85,7 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
                 COMMAND,
                 'bridge_not_ready',
                 error_class='bridge_not_ready',
-                recovery='agent-browser-cli bridge-up',
+                recovery='br bridge-up',
             )
         result = cdp.node_cdp_call(ws_url, method, params, timeout=timeout)
     else:
@@ -99,7 +99,7 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
     failure = (
         None
         if error is None
-        else {'error_class': 'cdp_error', 'symptoms': [error], 'recovery': {'command': 'agent-browser-cli bridge-health'}}
+        else {'error_class': 'cdp_error', 'symptoms': [error], 'recovery': {'command': 'br bridge-health'}}
     )
     summary = method if error is None else method + ' failed'
     data = {**result, 'scope': scope, 'cdpPort': port}

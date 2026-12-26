@@ -9,7 +9,8 @@ import pytest
 
 from agent_browser.commands import cdp_cmds, core
 from agent_browser.config import BRIDGE_PORT, CHROME_PORT
-from agent_browser.parser import REMOVED_COMMANDS, build_parser
+from agent_browser.parser import build_parser
+from agent_browser.retired import retired_command
 
 OK_COOKIES = {'ok': True, 'response': {'id': 1, 'result': {'cookies': [{'name': 'sso'}]}}}
 
@@ -138,4 +139,4 @@ def test_parser_wiring_and_not_in_removed_table():
     )
     assert args.func is core.cmd_browser_cdp_command
     assert (args.method, args.label, args.timeout) == ('Storage.getCookies', 'us', 3.0)
-    assert 'browser-cdp-command' not in REMOVED_COMMANDS
+    assert retired_command('browser-cdp-command') is None

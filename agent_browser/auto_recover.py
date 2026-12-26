@@ -65,7 +65,7 @@ def ensure_bridge(port: int = BRIDGE_PORT) -> dict[str, Any]:
             "ok": False,
             "error": "instance_not_running",
             "port": port,
-            "recovery": "agent-browser-cli instance-up --name <n> ",
+            "recovery": "br instance-up --name <n>",
         }
 
     from agent_browser.bridge import ensure_bridge as _bridge_up
@@ -184,7 +184,7 @@ def ensure_tab(
                 "error": "sticky_target_not_owned",
                 "targetId": sticky_id,
                 "detail": ownership,
-                "recovery": "agent-browser-cli go <url>",
+                "recovery": "br go <url>",
             }
         tabs = cdp.tabs(port)
         tab = next((t for t in tabs if t.get("id") == sticky_id), None)
@@ -211,7 +211,7 @@ def ensure_tab(
         "ok": False,
         "error": "session_has_no_tab_lease",
         "sessionOwner": session_owner_str(),
-        "recovery": "agent-browser-cli go <url>",
+        "recovery": "br go <url>",
     }
 
 

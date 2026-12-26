@@ -124,7 +124,7 @@ def cmd_open_tab(args: argparse.Namespace) -> int:
             else {
                 "error_class": "tab_open_failed",
                 "symptoms": [str(result.get("error") or "")],
-                "recovery": {"command": "agent-browser-cli bridge-up "},
+                "recovery": {"command": "br bridge-up"},
             },
         ),
     )
@@ -171,7 +171,7 @@ def cmd_close_tab(args: argparse.Namespace) -> int:
             failure=None if ok else {
                 "error_class": result.get("error", "tab_cleanup_failed"),
                 "symptoms": [target_id],
-                "recovery": {"command": "agent-browser-cli list-tabs"},
+                "recovery": {"command": "br list-tabs"},
             },
         ),
     )
@@ -307,7 +307,7 @@ def cmd_session(args: argparse.Namespace) -> int:
             any(item["port"] != port for item in leases) or any(row["port"] != port for row in scopes)
         ):
             return fail("session.destroy", "session spans other ports", error_class="session_scope_mismatch",
-                        recovery=f"agent-browser-cli tabs --port {port}")
+                        recovery=f"br tabs --port {port}")
         closed: list[str] = []
         released: list[str] = []
         failed = []

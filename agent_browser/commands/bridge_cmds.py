@@ -27,7 +27,7 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
         stealth=stealth_requested,
     )
     if state.get("error") == "browser_has_context_leases":
-        return fail("bridge-up", state["error"], error_class=state["error"], recovery="agent-browser-cli tabs")
+        return fail("bridge-up", state["error"], error_class=state["error"], recovery="br tabs")
     live_state = live.start_live_bridge(args.live_port)
     state["live"] = live_state
     session_state = cdp_session.ensure_session(
@@ -52,9 +52,9 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     if isinstance(state.get("stealth"), dict):
         state["stealth"]["active"] = bool(stealth_requested and stealth_ready)
     recovery = (
-        "agent-browser-cli bridge-up --force-restart --stealth "
+        "br bridge-up --force-restart --stealth"
         if stealth_requested
-        else "agent-browser-cli bridge-up --force-restart "
+        else "br bridge-up --force-restart"
     )
     missing = (
         launch.get("missingStealthFlags")
@@ -137,9 +137,9 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         "cdpSessionTargetPortOk": session_port_ok,
     }
     recovery = (
-        "agent-browser-cli bridge-up --force-restart "
+        "br bridge-up --force-restart"
         if (session_state.get("ok") and not session_port_ok) or (launch.get("ok") and not agent_ready)
-        else "agent-browser-cli bridge-up "
+        else "br bridge-up"
     )
     if session_state.get("ok") and not session_port_ok:
         error_class = "cdp_session_target_port_mismatch"
@@ -174,14 +174,14 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
         if instance_port:
             if load_instances().get(label, {}).get("headless"):
                 return fail(command, "headless instance has no window", error_class="headless_instance",
-                            recovery="agent-browser-cli instance-list")
+                            recovery="br instance-list")
             port = instance_port
         elif label != "managed":
             return fail(
                 command,
                 f"no running instance for label '{label}'",
                 error_class="instance_not_running",
-                recovery="agent-browser-cli instance-list",
+                recovery="br instance-list",
             )
     result = bridge.set_chrome_visible(port, visible=visible)
     ok = bool(result.get("ok"))
@@ -193,7 +193,7 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
         else {
             "error_class": "chrome_window_not_found",
             "symptoms": [str(result.get("error") or "managed Chrome window not found")],
-            "recovery": {"command": "agent-browser-cli bridge-up"},
+            "recovery": {"command": "br bridge-up"},
         }
     )
     summary = ("chrome shown" if visible else "chrome hidden") if ok else "chrome visibility failed"

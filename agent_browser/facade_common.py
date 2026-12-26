@@ -56,7 +56,7 @@ def resolve_command_port(args: argparse.Namespace) -> dict:
             "ok": False,
             "error_class": "instance_not_running",
             "summary": f"instance '{label}' is not running",
-            "recovery": f"agent-browser-cli instance-up --name {label} ",
+            "recovery": f"br instance-up --name {label}",
             "label": label,
         }
     if label in LIVE_LABELS:
@@ -66,7 +66,7 @@ def resolve_command_port(args: argparse.Namespace) -> dict:
         "ok": False,
         "error_class": "unknown_label",
         "summary": f"unknown label '{label}'",
-        "recovery": "agent-browser-cli instance-list ",
+        "recovery": "br instance-list",
         "label": label,
         "available": available,
     }

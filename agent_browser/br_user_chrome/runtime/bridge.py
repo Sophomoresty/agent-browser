@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 
-VERSION = os.environ.get('BR_USER_CHROME_VERSION', '3.0.1')
+VERSION = os.environ.get('AGENT_BROWSER_USER_CHROME_VERSION', '3.0.1')
 ROOT = Path(os.environ.get('AGENT_BROWSER_USER_CHROME_HOME', str(Path.home() / '.agent-browser')))
 SOCKET = ROOT / 'bridge.sock'
 MAX_MESSAGE = 32 * 1024 * 1024

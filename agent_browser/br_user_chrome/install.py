@@ -114,7 +114,7 @@ def install(home: Path | None = None) -> dict[str, Any]:
     _copy_directory(BUNDLE_ROOT / "extension", extension)
     _copy_directory(BUNDLE_ROOT / "runtime", runtime)
 
-    python = os.environ.get("BR_USER_CHROME_PYTHON", sys.executable)
+    python = os.environ.get("AGENT_BROWSER_USER_CHROME_PYTHON", sys.executable)
     native_host = root / "native-host"
     _write_executable(
         native_host,

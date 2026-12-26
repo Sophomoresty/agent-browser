@@ -361,9 +361,12 @@ def _lease_from_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def read_leases() -> dict[str, Any]:
+def read_leases(*, owner: str | None = None, target_id: str | None = None, port: int | None = None) -> dict[str, Any]:
+    filters = {"owner": owner, "target_id": target_id, "port": port}
+    params = {key: value for key, value in filters.items() if value is not None}
+    where = " WHERE " + " AND ".join(f"{key}=:{key}" for key in params) if params else ""
     with read_connection() as connection:
-        rows = connection.execute("SELECT * FROM leases ORDER BY created_at, lease_id").fetchall()
+        rows = connection.execute("SELECT * FROM leases" + where + " ORDER BY created_at, lease_id", params).fetchall()
     return {"version": SCHEMA_VERSION, "leases": [_lease_from_row(row) for row in rows]}
 
 
@@ -495,6 +498,14 @@ def remove_lease(
     with transaction() as connection:
         rows = connection.execute(f"SELECT * FROM leases WHERE {where}", params).fetchall()
         connection.execute(f"DELETE FROM leases WHERE {where}", params)
+        for row in rows:
+            sid, tid = row["session_id"], row["target_id"]
+            connection.execute("DELETE FROM owned_tabs WHERE session_id=? AND target_id=?", (sid, tid))
+            connection.execute(
+                "DELETE FROM session_state WHERE session_id=? AND kind IN ('refs', ?) "
+                "AND json_extract(value_json, '$.targetId')=?",
+                (sid, f"refs:{row['port']}", tid),
+            )
     return [_lease_from_row(row) for row in rows]
 
 
@@ -574,11 +585,14 @@ def list_sessions() -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def delete_session(session_id: str) -> None:
+def delete_session(session_id: str, *, if_empty: bool = False) -> bool:
     with transaction() as connection:
+        if if_empty and connection.execute("SELECT 1 FROM leases WHERE session_id=?", (session_id,)).fetchone():
+            return False
         connection.execute("DELETE FROM owned_tabs WHERE session_id=?", (session_id,))
-        connection.execute("DELETE FROM leases WHERE session_id=?", (session_id,))
-        connection.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+        if not if_empty:
+            connection.execute("DELETE FROM leases WHERE session_id=?", (session_id,))
+        return connection.execute("DELETE FROM sessions WHERE session_id=?", (session_id,)).rowcount == 1
 
 
 def database_info() -> dict[str, Any]:

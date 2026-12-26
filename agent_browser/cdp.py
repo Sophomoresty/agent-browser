@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 import urllib.parse
@@ -32,12 +31,21 @@ def version(port: int) -> dict[str, Any] | None:
         return None
 
 
-def tabs(port: int) -> list[dict[str, Any]]:
+def tab_snapshot(port: int, timeout: float = 3.0) -> list[dict[str, Any]] | None:
+    """Keep a confirmed empty target list distinct from a failed or malformed response."""
     try:
-        data = http_json(port, "/json/list")
-        return data if isinstance(data, list) else []
+        rows = http_json(port, "/json/list", timeout=timeout)
     except Exception:
-        return []
+        return None
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"] for row in rows
+    ):
+        return None
+    return rows
+
+
+def tabs(port: int) -> list[dict[str, Any]]:
+    return tab_snapshot(port) or []
 
 
 def new_tab(port: int, url: str = "about:blank", *, background: bool = True) -> dict[str, Any]:
@@ -74,11 +82,25 @@ def new_tab(port: int, url: str = "about:blank", *, background: bool = True) -> 
 
 
 def close_tab(port: int, target_id: str) -> bool:
-    try:
-        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/json/close/{target_id}"), timeout=3)
-        return True
-    except Exception:
+    """Chrome acknowledges close asynchronously. Only a fresh list proves absence."""
+    if not target_id:
         return False
+    quoted = urllib.parse.quote(target_id, safe="")
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/close/{quoted}", timeout=3):
+            pass
+    except OSError:
+        # A missing target or a lost acknowledgement can still mean the tab is gone.
+        pass
+    for delay in (0, 0.05, 0.1, 0.2):
+        if delay:
+            time.sleep(delay)
+        rows = tab_snapshot(port, timeout=1.0)
+        if rows is None:
+            return False
+        if all(tab["id"] != target_id for tab in rows):
+            return True
+    return False
 
 
 def tab_cdp_call(
@@ -121,10 +143,25 @@ def eval_tab(
 def navigate_tab(port: int, target_id: str, url: str, *, timeout: float = 15.0) -> dict[str, Any]:
     result = tab_cdp_call(port, target_id, "Page.navigate", {"url": url}, timeout=timeout)
     response = result.get("response", {}).get("result", {}) if result.get("ok") else {}
-    error_text = response.get("errorText") if isinstance(response, dict) else None
+    if not isinstance(response, dict) or response.get("isDownload"):
+        return {"ok": False, "error": "not_a_document_navigation", "targetId": target_id}
+    if not result.get("ok") or result.get("response", {}).get("error"):
+        return {"ok": False, "error": "navigation_failed", "targetId": target_id}
+    error_text = response.get("errorText")
     if error_text:
         return {"ok": False, "error": str(error_text), "targetId": target_id, "url": url}
-    return {"ok": bool(result.get("ok")), "targetId": target_id, "url": url, "response": response}
+    loader = response.get("loaderId")
+    if loader:
+        deadline = time.monotonic() + min(timeout, 5.0)
+        while time.monotonic() < deadline:
+            tree = tab_cdp_call(port, target_id, "Page.getFrameTree", {}, timeout=2.0)
+            frame = tree.get("response", {}).get("result", {}).get("frameTree", {}).get("frame", {})
+            if tree.get("ok") and frame.get("loaderId") == loader:
+                break
+            time.sleep(0.1)
+        else:
+            return {"ok": False, "error": "document_not_committed", "targetId": target_id}
+    return {"ok": True, "targetId": target_id, "url": url, "response": response}
 
 
 def node_cdp_call(

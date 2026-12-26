@@ -67,6 +67,8 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
     port = int(route['port'])
     timeout = float(args.timeout)
     if method.split('.', 1)[0] in BROWSER_DOMAINS:
+        if getattr(args, "tab", None):
+            return fail(COMMAND, "browser-scoped method cannot target a tab", error_class="invalid_args")
         scope = 'browser'
         # The facade shim has no browser endpoint; talk to Chrome directly.
         if port == BRIDGE_PORT:
@@ -83,7 +85,8 @@ def cmd_browser_cdp_command(args: argparse.Namespace) -> int:
         result = cdp.node_cdp_call(ws_url, method, params, timeout=timeout)
     else:
         scope = 'page'
-        tab_result = ensure_tab(port)
+        pinned = getattr(args, "tab", None)
+        tab_result = ensure_tab(port, target_id=pinned) if pinned else ensure_tab(port)
         if not tab_result.get('ok'):
             return emit(make(False, COMMAND, 'no tab available', data=tab_result))
         result = cdp.tab_cdp_call(port, tab_result['tab']['id'], method, params, timeout=timeout)

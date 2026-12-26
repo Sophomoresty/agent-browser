@@ -4,32 +4,13 @@ import sys
 
 from .config import TOOL_NAME
 from .envelope import fail
+from .parser import REMOVED_COMMANDS, _retired_command, build_parser, subcommands
 from .retired import RETIRED_COMMANDS
-
-NEW_COMMANDS = {
-    "help", "version", "schema", "doctor", "self-test",
-    "bridge-up", "bridge-health",
-    "chrome-show", "chrome-hide",
-    "instance-up", "instance-down", "instance-list", "instance-gc",
-    "list-tabs", "tabs", "open-new-tab", "new-tab", "close-tab",
-    "browser-cdp-command",
-    "target",
-    "live",
-    "screenshot",
-    "go", "look", "do", "fetch", "eval", "wait",
-    "session",
-    "task",
-    "proxy",
-    "web",
-}
-
-
-from .parser import REMOVED_COMMANDS, _retired_command, build_parser # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    cleaned = [a for a in argv if a != ""]
+    cleaned = argv
 
     # Find command: skip flag values (args following --jq, --max-output, --allow-domains)
     flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id"}
@@ -57,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
             recovery=f"{TOOL_NAME} schema",
             exit_code=2,
         )
-    if command in NEW_COMMANDS:
+    parser = build_parser()
+    if command in subcommands(parser):
         pass # proceed to parser
     elif command in REMOVED_COMMANDS:
         from .parser import _removed_command
@@ -73,8 +55,36 @@ def main(argv: list[str] | None = None) -> int:
             recovery=f"{TOOL_NAME} schema",
             exit_code=2,
         )
-    parser = build_parser()
     args = parser.parse_args(cleaned)
+    for selector in ("tab", "label", "target_id"):
+        value = getattr(args, selector, None)
+        if value is not None and not str(value).strip():
+            return fail("args", "empty target selector", error_class="invalid_args", exit_code=2)
+    if getattr(args, "active", False):
+        from agent_browser.facade_common import LIVE_LABELS
+
+        if command not in {"go", "do", "look", "eval", "fetch"} or getattr(args, "label", None) not in LIVE_LABELS:
+            return fail("args", "--active requires a supported live page command", error_class="invalid_args", exit_code=2)
+    if getattr(args, "tab", None) and (
+        command not in {"go", "do", "look", "eval", "fetch", "wait", "screenshot", "browser-cdp-command"}
+        or getattr(args, "new_tab", False) or getattr(args, "active", False)
+        or getattr(args, "target_id", None) not in (None, args.tab)
+    ):
+        return fail("args", "conflicting or unsupported --tab selector", error_class="invalid_args", exit_code=2)
+    if getattr(args, "label", None) and command in {"open-new-tab", "new-tab", "close-tab", "target"}:
+        from agent_browser.facade_common import emit_route_failure, reject_live_label, resolve_command_port
+
+        route = resolve_command_port(args)
+        if not route["ok"]:
+            return emit_route_failure(command, route, args)
+        if route.get("live_label"):
+            return reject_live_label(command, args)
+        args.port = route["port"]
+    elif getattr(args, "label", None) and command not in {
+        "go", "do", "look", "eval", "fetch", "wait", "tabs", "list-tabs", "screenshot",
+        "browser-cdp-command", "chrome-show", "chrome-hide",
+    }:
+        return fail("args", "unsupported --label for command", error_class="invalid_args", exit_code=2)
     args.max_output = int(getattr(args, "max_output", 0) or 0)
     args.content_boundaries = bool(getattr(args, "content_boundaries", False))
     args.allow_domains = str(getattr(args, "allow_domains", "") or "")
@@ -100,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     try:
+        if command not in {"schema", "help", "version"}:
+            from agent_browser.state import migrate_legacy_state
+
+            migrate_legacy_state()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
         return 130

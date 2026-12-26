@@ -125,7 +125,7 @@ def lease_for_target(
     owner: str | None = None,
     port: int | None = None,
 ) -> dict[str, Any] | None:
-    for item in read_leases().get("leases", []):
+    for item in read_leases(target_id=target_id).get("leases", []):
         if not isinstance(item, dict) or str(item.get("targetId") or "") != target_id:
             continue
         if purpose and str(item.get("purpose") or "") != purpose:
@@ -175,46 +175,43 @@ def gc_orphan_leases(port: int = BRIDGE_PORT, *, owner: str | None = None) -> di
     """
     closed: list[str] = []
     dropped: list[str] = []
-    affected_sessions: set[str] = set()
-    live_ids = live_tab_ids(port)
+    failed: list[str] = []
+    # Take the lease snapshot first. Tabs acquired while Chrome is being queried
+    # cannot be mistaken for stale leases by this collection pass.
+    candidates = [
+        item for item in read_leases(owner=owner, port=port).get("leases", [])
+        if isinstance(item, dict) and item.get("leaseId") and item.get("targetId")
+        and (owner is None or item.get("owner") == owner)
+        and int(item.get("port") or BRIDGE_PORT) == int(port)
+    ]
+    result: dict[str, Any] = {"ok": True, "closedTabs": closed, "droppedLeases": dropped}
+    if not candidates:
+        return result
+    rows = cdp.tab_snapshot(port)
+    if rows is None:
+        return {**result, "ok": False, "error": "tab_list_unavailable"}
+    live_ids = {tab_id(row) for row in rows}
     now = now_ts()
-    for item in list(read_leases().get("leases", [])):
-        if not isinstance(item, dict):
-            continue
-        if owner is not None and str(item.get("owner") or "") != owner:
-            continue
-        if int(item.get("port") or BRIDGE_PORT) != int(port):
-            continue
-        session_id = str(
-            item.get("sessionId")
-            or _session_id_for_owner(str(item.get("owner") or ""))
-        )
-        tid = str(item.get("targetId") or "")
-        lease_id = str(item.get("leaseId") or "")
-        if tid and tid not in live_ids:
-            remove_lease(lease_id=lease_id or None, target_id=tid or None, port=port)
-            dropped.append(lease_id or tid)
-            affected_sessions.add(session_id)
-            continue
-        if item.get("protected"):
-            continue
-        ttl = float(item.get("ttlSec") or AB_SESSION_LEASE_TTL)
-        idle = now - float(item.get("updatedAt") or 0)
-        if ttl > 0 and idle > ttl:
-            if tid and cdp.close_tab(port, tid):
-                closed.append(tid)
-                append_event("tab.close", {"targetId": tid, "reason": "session_orphan"})
-            remove_lease(lease_id=lease_id or None, target_id=tid or None, port=port)
-            dropped.append(lease_id or tid)
-            affected_sessions.add(session_id)
-    if affected_sessions:
-        for session_id in affected_sessions:
-            if session_id:
-                write_owned_tabs(
-                    [tid for tid in read_owned_tabs(session_id) if tid not in set(closed)],
-                    session_id,
-                )
-    return {"closedTabs": closed, "droppedLeases": dropped}
+    for item in candidates:
+        tid, lease_id = str(item["targetId"]), str(item["leaseId"])
+        if tid in live_ids:
+            ttl = float(item.get("ttlSec") or AB_SESSION_LEASE_TTL)
+            if item.get("protected") or ttl <= 0 or now - float(item.get("updatedAt") or 0) <= ttl:
+                continue
+            if lease_for_target(tid, owner=item.get("owner"), port=port) != item:
+                continue
+            if not cdp.close_tab(port, tid):
+                failed.append(tid)
+                continue
+            closed.append(tid)
+            append_event("tab.close", {"targetId": tid, "reason": "session_orphan"})
+        if remove_lease(lease_id=lease_id, target_id=tid, owner=item.get("owner"), port=port):
+            dropped.append(lease_id)
+        else:
+            failed.append(tid)
+    if failed:
+        result.update(ok=False, error="lease_cleanup_failed", failedTargets=failed)
+    return result
 
 
 def current_session_lease(port: int = BRIDGE_PORT, *, role: str | None = None) -> dict[str, Any] | None:
@@ -222,7 +219,7 @@ def current_session_lease(port: int = BRIDGE_PORT, *, role: str | None = None) -
     me = session_owner_str()
     candidates = [
         item
-        for item in read_leases().get("leases", [])
+        for item in read_leases(owner=me, port=port).get("leases", [])
         if isinstance(item, dict)
         and str(item.get("owner") or "") == me
         and int(item.get("port") or BRIDGE_PORT) == int(port)
@@ -241,10 +238,12 @@ def current_session_lease(port: int = BRIDGE_PORT, *, role: str | None = None) -
 def active_protected_target_ids(
     owner: str | None = None, port: int = BRIDGE_PORT
 ) -> set[str]:
-    expired, protected = lease_expiry_and_protection(
-        prune_expired=True, owner=owner or session_owner_str(), port=port
-    )
-    return protected
+    resolved_owner = owner or session_owner_str()
+    return {
+        str(item["targetId"]) for item in read_leases(owner=resolved_owner, port=port).get("leases", [])
+        if item.get("owner") == resolved_owner and item.get("protected")
+        and int(item.get("port") or BRIDGE_PORT) == int(port)
+    }
 
 
 def lease_expiry_and_protection(
@@ -255,7 +254,7 @@ def lease_expiry_and_protection(
     protected: set[str] = set()
     if prune_expired:
         return prune_expired_leases(now, owner, port)
-    for item in read_leases().get("leases", []):
+    for item in read_leases(owner=owner, port=port).get("leases", []):
         if not isinstance(item, dict):
             continue
         if owner is not None and str(item.get("owner") or "") != owner:
@@ -314,7 +313,7 @@ def sync_owned_state(port: int = BRIDGE_PORT, *, owner: str | None = None) -> li
     live = live_tab_ids(port)
     all_owner_leases = [
         item
-        for item in read_leases().get("leases", [])
+        for item in read_leases(owner=resolved_owner).get("leases", [])
         if isinstance(item, dict) and str(item.get("owner") or "") == resolved_owner
     ]
     lease_owned = [
@@ -408,7 +407,7 @@ def register_target_lease(
         )
     owner_leases = [
         item
-        for item in read_leases().get("leases", [])
+        for item in read_leases(owner=resolved_owner).get("leases", [])
         if isinstance(item, dict) and str(item.get("owner") or "") == resolved_owner
     ]
     if existing is None and len(owner_leases) >= MAX_OWNED_TABS:
@@ -552,47 +551,28 @@ def release_target(
     session_id = _session_id_for_owner(resolved_owner)
     if not lease_id and not target_id:
         return {"ok": False, "error": "invalid_args", "removed": [], "closed": [], "ownedCount": len(read_owned_tabs(session_id))}
-    before_owned = [str(tid) for tid in read_owned_tabs(session_id) if str(tid)]
+    lease = next((
+        item for item in read_leases(owner=resolved_owner, target_id=target_id, port=port).get("leases", [])
+        if item.get("owner") == resolved_owner and int(item.get("port") or BRIDGE_PORT) == int(port)
+        and (not lease_id or item.get("leaseId") == lease_id)
+        and (not target_id or item.get("targetId") == target_id)
+        and (purpose is None or item.get("purpose") == purpose)
+    ), None)
+    result: dict[str, Any] = {
+        "ok": False, "removed": [], "closed": [], "closeFailed": [], "ownedCount": len(read_owned_tabs(session_id)),
+    }
+    if not lease:
+        return {**result, "error": "target_lease_not_found"}
+    tid = str(lease["targetId"])
+    if close:
+        if not cdp.close_tab(port, tid):
+            return {**result, "error": "tab_close_unconfirmed", "closeFailed": [tid]}
+        result["closed"] = [tid]
     removed = remove_lease(
-        lease_id=lease_id,
-        target_id=target_id,
-        owner=resolved_owner,
-        purpose=purpose,
-        port=port,
+        lease_id=lease["leaseId"], target_id=tid, owner=resolved_owner, purpose=purpose, port=port,
     )
     if not removed:
-        return {
-            "ok": False,
-            "error": "target_lease_not_found",
-            "removed": [],
-            "closed": [],
-            "ownedCount": len(before_owned),
-        }
-    close_ids = {str(item.get("targetId") or "") for item in removed if item.get("targetId")}
-    closed: list[str] = []
-    close_failed: list[str] = []
-    live_before = live_tab_ids(port) if close else set()
+        return {**result, "error": "target_lease_changed"}
     if close:
-        for tid in sorted(close_ids):
-            if tid and cdp.close_tab(port, tid):
-                closed.append(tid)
-                append_event("tab.close", {"targetId": tid, "reason": "lease_release"})
-            elif tid in live_before:
-                close_failed.append(tid)
-    released_ids = close_ids - set(close_failed)
-    remaining_leased = {
-        str(item.get("targetId") or "") for item in read_leases().get("leases", []) if isinstance(item, dict)
-    }
-    protected = active_protected_target_ids(resolved_owner, port)
-    owned = [
-        tid
-        for tid in sync_owned_state(port, owner=resolved_owner)
-        if not (tid in released_ids and tid not in remaining_leased and tid not in protected)
-    ]
-    return {
-        "ok": not close_failed,
-        "removed": removed,
-        "closed": closed,
-        "closeFailed": close_failed,
-        "ownedCount": len(owned),
-    }
+        append_event("tab.close", {"targetId": tid, "reason": "lease_release"})
+    return {**result, "ok": True, "removed": removed, "ownedCount": len(read_owned_tabs(session_id))}

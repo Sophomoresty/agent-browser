@@ -209,7 +209,7 @@ def test_dispatch_routes_frame(monkeypatch):
 
 
 def test_dispatch_simple_action_uses_execute_do(monkeypatch):
-    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: {"ok": True, "via": "simple", "str": s})
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, value: {"ok": True, "via": "simple"})
     r = facade_do._dispatch_action(1, "T1", _refs()[0], "click", None, _refs())
     assert r["ok"] is True and r["via"] == "simple"
 

@@ -117,7 +117,8 @@ def test_snapshot_returns_refs_and_optimized_html(monkeypatch):
     snap = result["snapshot"]
     assert snap["refs"][0]["ref"] == "@e1"
     assert snap["refs"][0]["cssSelector"] == "#submit"
-    assert "occluded" in snap["refs"][0] and "currentValue" in snap["refs"][0]
+    assert snap["refs"][0]["occluded"] is False
+    assert {"currentValue", "checked", "selectedOption"}.isdisjoint(snap["refs"][0])
     assert "onclick" not in snap["html"] # post-processed
     assert snap["counts"]["refs"] == 1
 

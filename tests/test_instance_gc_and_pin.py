@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from agent_browser import instances
@@ -75,8 +73,8 @@ class TestLabelTabPin:
             lambda port: {"ok": True, "sessions": sessions},
         )
         monkeypatch.setattr(
-            "agent_browser.label_route._active_tab_id",
-            lambda port, session_id: "200",
+            "agent_browser.label_route.label_tabs",
+            lambda label, port: {"ok": True, "result": sessions},
         )
 
     def test_pin_overrides_active_guess(self, monkeypatch):
@@ -87,7 +85,7 @@ class TestLabelTabPin:
         out = resolve_label_tab("son", prefer_tab="100")
         assert out["ok"] and out["pinned"] and out["tab"]["id"] == "100"
 
-    def test_without_pin_uses_active(self, monkeypatch):
+    def test_without_pin_uses_last_registered(self, monkeypatch):
         self._mock(monkeypatch, [
             {"id": "100", "label": "son", "url": "https://a.example/1", "title": "A"},
             {"id": "200", "label": "son", "url": "https://b.example/2", "title": "B"},

@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-
-import pytest
 
 from agent_browser import web_facade as wf
 
@@ -30,7 +27,7 @@ def test_profile_picks_connected(monkeypatch):
     assert p["ok"] and p["id"] == "live-one"
 
 
-def test_op_retries_on_url_change(monkeypatch):
+def test_snapshot_retries_on_url_change(monkeypatch):
     # first attempt URL_CHANGED, second succeeds with refreshed expectedUrl
     calls = []
 
@@ -38,14 +35,15 @@ def test_op_retries_on_url_change(monkeypatch):
         calls.append((tool, args))
         if tool == "browser_tabs":
             return {"structuredContent": {"tabs": [{"id": 7, "url": "https://x.example/b"}]}}
-        if len([c for c in calls if c[0] == "browser_evaluate"]) == 1:
+        if len([c for c in calls if c[0] == "browser_snapshot"]) == 1:
             return {"isError": True, "code": "URL_CHANGED"}
         return {"structuredContent": {"ok": True}}
 
     monkeypatch.setattr(wf, "_bridge", fake_bridge)
-    d = wf._op("pid", 7, "browser_evaluate", {"expression": "1"})
+    d = wf._op("pid", 7, "browser_snapshot", {})
     assert not d.get("isError")
-    sent = [a for t, a in calls if t == "browser_evaluate"]
+    sent = [a for t, a in calls if t == "browser_snapshot"]
+    assert len(sent) == 2
     assert sent[0]["expectedUrl"] == "https://x.example/b"
 
 

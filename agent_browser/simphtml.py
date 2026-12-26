@@ -230,7 +230,8 @@ def simphtml_snapshot(
         return res
     snap = res["snapshot"]
     refs = snap.get("refs") or []
-    refs = refs[:limit]
+    # Keep false, zero and empty input values. Only omit absent attributes.
+    refs = [{k: v for k, v in item.items() if v is not None} for item in refs[:limit]]
     html = str(snap.get("html") or "")
     optimized = ""
     if html:
@@ -257,4 +258,3 @@ def simphtml_snapshot(
     if snap.get("htmlError"):
         out["htmlError"] = snap["htmlError"]
     return {"ok": True, "snapshot": out}
-

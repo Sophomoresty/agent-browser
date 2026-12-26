@@ -29,16 +29,20 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         s for s in matching
         if not str(s.get("url") or "").startswith(("chrome://", "chrome-extension://", "devtools://"))
     ]
-    pool = scriptable or matching
-    # Reconcile against the extension's live tab list so closed tabs registered
-    # as sessions never get routed to. Best-effort: on tabs-command failure the
-    # un-reconciled pool is used as before.
+    if follow_active and prefer_tab is None:
+        active_id = _active_tab_id(port, label)
+        chosen = next((s for s in scriptable if str(s.get("id")) == str(active_id)), None)
+        if active_id is None or chosen is None:
+            return {"ok": False, "error": "active_tab_unavailable", "label": label}
+        return {"ok": True, "pinned": False, "followedActive": True,
+                "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
     live = label_tabs(label, port=port)
-    if live.get("ok") and isinstance(live.get("result"), list):
-        live_ids = {str(t.get("id")) for t in live["result"] if isinstance(t, dict)}
-        if live_ids:
-            reconciled = [s for s in pool if str(s.get("id")) in live_ids]
-            pool = reconciled or pool
+    if not live.get("ok") or not isinstance(live.get("result"), list):
+        return {"ok": False, "error": "live_tabs_unavailable", "label": label}
+    live_ids = {str(t["id"]) for t in live["result"] if isinstance(t, dict) and t.get("id") is not None}
+    pool = [s for s in scriptable if str(s.get("id")) in live_ids]
+    if not pool:
+        return {"ok": False, "error": "no_live_tab", "label": label}
     if prefer_tab is not None:
         wanted = str(prefer_tab)
         for s in pool:
@@ -47,29 +51,17 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         ids = [str(s.get("id")) for s in pool]
         return {"ok": False, "error": f"pinned tab '{wanted}' not found for label '{label}'", "available_ids": ids}
     chosen = pool[-1]
-    if follow_active:
-        active_id = _active_tab_id(port, str(matching[0]["id"]))
-        if active_id is not None:
-            for s in pool:
-                if str(s.get("id")) == str(active_id):
-                    chosen = s
-                    break
-    return {"ok": True, "pinned": False, "followedActive": bool(follow_active), "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
+    return {"ok": True, "pinned": False, "followedActive": False, "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
 
 
-def _active_tab_id(port: int, session_id: str) -> Any:
-    """Chrome's active tab in this browser. None if the tabs command fails."""
-    data = _send_command(port, session_id, {"cmd": "tabs"}, timeout=5.0)
-    result = data.get("result")
-    if not isinstance(result, list):
+def _active_tab_id(port: int, label: str) -> Any:
+    """Each Chrome window can have an active tab. Never guess between windows."""
+    data = label_tabs(label, port=port)
+    rows = data.get("result")
+    if not data.get("ok") or not isinstance(rows, list):
         return None
-    for tab in result:
-        if tab.get("active") and str(tab.get("url") or "").startswith(("http://", "https://")):
-            return tab.get("id")
-    for tab in result:
-        if tab.get("active"):
-            return tab.get("id")
-    return None
+    active = [row.get("id") for row in rows if isinstance(row, dict) and row.get("active") is True]
+    return active[0] if len(active) == 1 else None
 
 
 def label_eval(label: str, expression: str, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 20.0, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:

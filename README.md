@@ -15,7 +15,7 @@ agent-browser-cli schema
 ## Darwin 契约
 
 - 浏览器是 `~/Applications/AB Test Chrome.app` (`com.agentbrowser.testchrome`), 不是系统 Google Chrome.
-- 默认后台, 不抢焦点. 用户要看才 `chrome-show`; 看完 `chrome-hide`. 无 `--label` 的 show/hide 只动 managed 进程 pid, 不把 instance 窗一起拉出来.
+- 窗口默认可见. 仅用户点名时隐藏. 使用明确的实例名控制对应窗口.
 - 默认代理 `http://127.0.0.1:7890`. 禁止 `18701`.
 - facade 默认走 shim **19222**, Chrome CDP **19221**. `--label managed` 直连 19221.
 - `--label <instance>` 走该实例 CDP; 未运行则硬失败, 不掉进 live-bridge / 主 Chrome.
@@ -33,22 +33,13 @@ agent-browser-cli schema
 
 ## Agent 主路径
 
-```bash
-agent-browser-cli bridge-up
-agent-browser-cli bridge-health
-agent-browser-cli go https://example.com
-agent-browser-cli look
-agent-browser-cli do @e1 click
-agent-browser-cli eval 'location.href'
-agent-browser-cli instance-up --name us --proxy 'http://127.0.0.1:7890'
-agent-browser-cli go https://example.com --label us
-agent-browser-cli chrome-show --label us
-agent-browser-cli chrome-hide --label us
-agent-browser-cli instance-list
-agent-browser-cli instance-down --name us
-```
+普通导航复用本会话主页, 新开页面才加 --new-tab. 用 go 返回的 data.targetId 固定后续 look 和 do 的 --tab. go 和 look 的默认引用省略值为 null 的可选属性, 保留 false, 0 和空字符串. 执行动作前先核对最新引用. 不跨实例或会话猜测页面.
 
-用户主 Chrome 登录页仅在用户点名时: `look --label son`.
+普通页面点击前检查可见性, 禁用状态和中心点遮挡. 目标失效时重新 look, 不按相邻元素位置补点.
+
+等待失败时读取 failure.stage 与 data.do 或 data.result. 已执行或回执不明时先只读核对, 不自动重放写操作. close-tab 要求浏览器确认页面消失并成功释放租约. 部分清理失败时保留未完成项.
+
+schema 从解析器列出公开命令, self-test 做离线自检, bridge-health 才检查运行态. 帮助和命令发现不创建会话.
 
 ## 成功标准
 

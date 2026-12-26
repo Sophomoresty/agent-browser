@@ -80,6 +80,32 @@ def _retired_command(args: list[str]) -> int:
     )
 
 
+def subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+
+
+def command_surface() -> tuple[list[str], dict[str, list[str]]]:
+    """Enumerate registered leaves, grouping aliases that share a parser."""
+    commands, aliases = [], {}
+
+    def visit(parser: argparse.ArgumentParser, prefix: str) -> None:
+        children = subcommands(parser)
+        if not children:
+            commands.append(prefix)
+            return
+        seen = {}
+        for word, child in children.items():
+            path = f"{prefix} {word}".strip()
+            if child in seen:
+                aliases.setdefault(seen[child], []).append(path)
+            else:
+                seen[child] = path
+                visit(child, path)
+
+    visit(build_parser(), "")
+    return commands, aliases
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
@@ -109,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--tab",
         default=None,
-        help="Pin the tab/target id for this command. With a live label this overrides active-tab guessing; with CDP it overrides lease routing.",
+        help="Pin an exact page id. Managed CDP requires an existing lease for this session and port.",
     )
     common.add_argument(
         "--active",
@@ -146,8 +172,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--chrome-port", type=int, default=CHROME_PORT)
     p.add_argument("--live-port", type=int, default=LIVE_PORT)
     p.add_argument("--force-restart", action="store_true")
-    p.add_argument("--visible", action="store_true", help="Bring AB Test Chrome to the front (opt-in)")
-    p.add_argument("--hidden", action="store_true", help="Keep AB Test Chrome in the background (Darwin default)")
+    visibility = p.add_mutually_exclusive_group()
+    visibility.add_argument("--visible", action="store_true", help="Keep the browser visible (default)")
+    visibility.add_argument("--hidden", action="store_true", help="Hide the window when explicitly requested")
     p.add_argument("--stealth", action="store_true")
     p.set_defaults(func=core.cmd_bridge_up)
     p = sub.add_parser("bridge-health")
@@ -164,12 +191,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.add_argument("--timeout", type=float, default=10.0)
     p.set_defaults(func=core.cmd_browser_cdp_command)
-    from agent_browser.commands.instance_cmds import cmd_instance_up, cmd_instance_down, cmd_instance_list, cmd_instance_gc
+    from agent_browser.commands.instance_cmds import (
+        cmd_instance_down,
+        cmd_instance_gc,
+        cmd_instance_list,
+        cmd_instance_up,
+    )
     p = sub.add_parser("instance-up")
     p.add_argument("--name", required=True, help="Instance name (becomes the --label for routing)")
     p.add_argument("--proxy", default=None, help="Proxy URL (socks5://... or http://...). Each instance can use a different exit.")
-    p.add_argument("--visible", action="store_true", help="Bring this instance to the front")
-    p.add_argument("--hidden", action="store_true", help="Launch in the background without stealing focus")
+    visibility = p.add_mutually_exclusive_group()
+    visibility.add_argument("--visible", action="store_true", help="Keep the browser visible (default)")
+    visibility.add_argument("--hidden", action="store_true", help="Hide the window when explicitly requested")
     p.add_argument("--stealth", action="store_true")
     p.set_defaults(func=cmd_instance_up)
     p = sub.add_parser("instance-down")

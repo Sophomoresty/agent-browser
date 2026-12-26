@@ -10,6 +10,7 @@ from .bridge_chrome import (
     NODE_SHIM,
     _launch_chrome_posix,
     _load_unpacked_via_cdp,
+    _ps_quote,
     _terminate_stale_chrome_posix,
     _terminate_stale_managed_chrome,
     _turnstile_patch_windows_path,
@@ -39,8 +40,9 @@ from .state import write_bridge_state
 from .visibility import chrome_visibility_state
 from .windows_ps import run_pwsh
 
+
 def launch_chrome(
-    port: int = CHROME_PORT, *, force_restart: bool = False, visible: bool = False, stealth: bool = False
+    port: int = CHROME_PORT, *, force_restart: bool = False, visible: bool = True, stealth: bool = False
 ) -> dict[str, Any]:
     chrome = find_chrome_binary()
     if not chrome:
@@ -141,19 +143,9 @@ def ensure_bridge(
     chrome_port: int = CHROME_PORT,
     *,
     force_restart: bool = False,
-    visible: bool = False,
+    visible: bool = True,
     stealth: bool = False,
 ) -> dict[str, Any]:
-    from .state import read_bridge_state as _read_state
-    stored_visible = _read_state().get("user_visible")
-    # Explicit visible=True (chrome-show / --visible) wins. Otherwise Darwin
-    # stays in the background unless the user previously opted in.
-    if visible:
-        pass
-    elif stored_visible is True:
-        visible = True
-    else:
-        visible = False
     info = cdp.version(port)
     chrome_info = cdp.version(chrome_port)
     extension = _windows_extension_dir()
@@ -210,17 +202,22 @@ def ensure_bridge(
         force_restart = True
     if extension_port_unhealthy(chrome_port):
         force_restart = True
-    if info and not force_restart:
-        state = state_payload()
-        if visible:
-            if not launch_now.get("visibleMode", True):
-                state["show"] = set_chrome_visible(chrome_port, visible=True)
-            state["hide"] = {"ok": True, "skipped": True, "reason": "visible requested"}
-        else:
-            state["hide"] = hide_managed_chrome_if_needed(chrome_port)
-        write_bridge_state(state)
-        _persist_user_visible(visible)
+    def finish(state: dict[str, Any]) -> dict[str, Any]:
+        from .state import read_bridge_state
+
+        was_visible = read_bridge_state().get("user_visible", True)
+        if not visible or (not state["launched"] and (not was_visible or not launch_now.get("visibleMode", True))):
+            key = "show" if visible else "hide"
+            state[key] = set_chrome_visible(chrome_port, visible=visible)
+            if not state[key].get("ok"):
+                return {**state, "ok": False, "error": "visibility_failed"}
+        if state.get("ok"):
+            state["user_visible"] = visible
+            write_bridge_state(state)
         return state
+
+    if info and not force_restart:
+        return finish(state_payload())
     launched = None
     if force_restart or not chrome_info:
         launched = launch_chrome(chrome_port, force_restart=force_restart, visible=visible, stealth=stealth)
@@ -232,19 +229,12 @@ def ensure_bridge(
     tabs_now = cdp.tabs(port)
     _prune_startup_tabs(port, tabs_now)
     tab = cdp.new_tab(port, "about:blank") if info and not tabs_now else {"ok": False}
-    state = state_payload(launched=launched, shim=shim, tab=tab)
-    state["hide"] = (
-        {"ok": True, "skipped": True, "reason": "visible requested"}
-        if visible
-        else hide_managed_chrome_if_needed(chrome_port)
-    )
-    write_bridge_state(state)
-    _persist_user_visible(visible)
-    return state
+    return finish(state_payload(launched=launched, shim=shim, tab=tab))
 
 
 def _persist_user_visible(visible: bool) -> None:
-    from .state import read_bridge_state, write_bridge_state as _write_visible
+    from .state import read_bridge_state
+    from .state import write_bridge_state as _write_visible
 
     persisted = read_bridge_state()
     persisted["user_visible"] = bool(visible)
@@ -269,7 +259,7 @@ def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None)
 def chrome_should_stay_hidden(port: int = CHROME_PORT) -> bool:
     from .state import read_bridge_state
     state = read_bridge_state()
-    if state.get("user_visible", False):
+    if state.get("user_visible", True):
         return False
     if IS_DARWIN:
         return True
@@ -289,4 +279,4 @@ def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, A
 def chrome_is_user_visible() -> bool:
     from .state import read_bridge_state
 
-    return bool(read_bridge_state().get("user_visible"))
+    return bool(read_bridge_state().get("user_visible", True))

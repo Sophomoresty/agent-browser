@@ -37,7 +37,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
         data = {"value": result.get("result")} if result.get("ok") else dict(result)
         return emit(make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data))
 
-    tab_result = ensure_tab(port)
+    pinned = getattr(args, "tab", None)
+    tab_result = ensure_tab(port, target_id=pinned) if pinned else ensure_tab(port)
     if not tab_result["ok"]:
         return emit(make(False, "eval", "no tab available", data=tab_result))
 

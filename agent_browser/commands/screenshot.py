@@ -10,7 +10,7 @@ from typing import Any
 
 from agent_browser import cdp
 from agent_browser.commands.page import select_tab
-from agent_browser.config import ARTIFACT_DIR, BRIDGE_PORT
+from agent_browser.config import ARTIFACT_DIR
 from agent_browser.envelope import emit, make
 
 
@@ -77,8 +77,16 @@ def _annotate_image(png_bytes: bytes, positions: list[dict[str, Any]]) -> bytes:
 
 
 def cmd_screenshot(args: argparse.Namespace) -> int:
-    port = getattr(args, "port", BRIDGE_PORT)
-    selected = select_tab(port, url=getattr(args, "url", None), target_id=getattr(args, "target_id", None))
+    from agent_browser.facade_common import emit_route_failure, reject_live_label, resolve_command_port
+
+    route = resolve_command_port(args)
+    if not route["ok"]:
+        return emit_route_failure("screenshot", route, args)
+    if route.get("live_label"):
+        return reject_live_label("screenshot", args)
+    port = route["port"]
+    selected = select_tab(port, url=getattr(args, "url", None),
+                          target_id=getattr(args, "tab", None) or getattr(args, "target_id", None))
     if not selected.get("ok"):
         return emit(
             make(

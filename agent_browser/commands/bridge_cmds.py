@@ -3,18 +3,14 @@ from __future__ import annotations
 import argparse
 
 from agent_browser import bridge, cdp, cdp_session, live
-from agent_browser.config import CHROME_PORT, IS_DARWIN
+from agent_browser.config import CHROME_PORT
 from agent_browser.envelope import emit, fail, make
 from agent_browser.target_lifecycle import owned_view
 
 
 def cmd_bridge_up(args: argparse.Namespace) -> int:
     stealth_requested = bool(getattr(args, "stealth", False))
-    visible = False if IS_DARWIN else not bool(getattr(args, "hidden", False))
-    if bool(getattr(args, "hidden", False)):
-        visible = False
-    if bool(getattr(args, "visible", False)):
-        visible = True
+    visible = not bool(getattr(args, "hidden", False))
     state = bridge.ensure_bridge(
         args.port,
         chrome_port=args.chrome_port,
@@ -34,14 +30,14 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     state["launchDiagnostics"] = launch
     agent_ready = bool(launch.get("agentReady", launch.get("ok")))
     stealth_ready = bool(launch.get("stealthReady"))
-    hide_state = state.get("hide") if isinstance(state.get("hide"), dict) else {}
-    hide_ready = bool(getattr(args, "visible", False) or not hide_state or hide_state.get("ok"))
+    window = state.get("show" if visible else "hide", {})
+    visibility_ok = not window or bool(window.get("ok"))
     ok = (
         bool(state.get("ok"))
         and bool(session_state.get("ok"))
         and agent_ready
         and (not stealth_requested or stealth_ready)
-        and hide_ready
+        and visibility_ok
     )
     if isinstance(state.get("stealth"), dict):
         state["stealth"]["active"] = bool(stealth_requested and stealth_ready)
@@ -56,13 +52,13 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
         else launch.get("missingAgentFlags")
     )
     error_class = (
-        "chrome_window_not_hidden"
-        if not hide_ready
+        ("chrome_window_not_shown" if visible else "chrome_window_not_hidden")
+        if not visibility_ok
         else ("stale_launch_flags" if launch.get("ok") else "bridge_not_ready")
     )
     symptoms = (
-        [str(hide_state.get("error") or "managed Chrome window hide failed")]
-        if not hide_ready
+        [str(window.get("error") or "managed Chrome visibility change failed")]
+        if not visibility_ok
         else (missing or [str(session_state.get("error") or "managed Chrome launch diagnostics not ready")])
     )
     failure = None if ok else {"error_class": error_class, "symptoms": symptoms, "recovery": {"command": recovery}}
@@ -189,5 +185,3 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
     )
     summary = ("chrome shown" if visible else "chrome hidden") if ok else "chrome visibility failed"
     return emit(make(ok, command, summary, data=result, failure=failure))
-
-

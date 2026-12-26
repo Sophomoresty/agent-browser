@@ -242,7 +242,7 @@ def test_target_ownership_rejects_wrong_port(monkeypatch):
     monkeypatch.setattr(
         target_lifecycle,
         "read_leases",
-        lambda: {
+        lambda **filters: {
             "leases": [
                 {
                     "leaseId": "L1",

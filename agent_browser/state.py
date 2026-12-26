@@ -103,8 +103,8 @@ def add_owned_tabs(values: list[str], session_id: str = SESSION_ID) -> None:
     state_db.add_owned_tabs(values, session_id)
 
 
-def read_leases() -> dict[str, Any]:
-    return state_db.read_leases()
+def read_leases(*, owner: str | None = None, target_id: str | None = None, port: int | None = None) -> dict[str, Any]:
+    return state_db.read_leases(owner=owner, target_id=target_id, port=port)
 
 
 def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
@@ -181,5 +181,5 @@ def list_sessions() -> list[dict[str, Any]]:
     return state_db.list_sessions()
 
 
-def delete_session(session_id: str) -> None:
-    state_db.delete_session(session_id)
+def delete_session(session_id: str, *, if_empty: bool = False) -> bool:
+    return state_db.delete_session(session_id, if_empty=if_empty)

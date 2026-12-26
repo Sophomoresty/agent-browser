@@ -28,7 +28,8 @@ def cmd_look(args: argparse.Namespace) -> int:
         result = label_eval(label, js, timeout=10.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
         return emit(make(result.get("ok", False), "look", "ok" if result.get("ok") else "failed", data=result))
 
-    tab_result = ensure_tab(port)
+    pinned = getattr(args, "tab", None)
+    tab_result = ensure_tab(port, target_id=pinned) if pinned else ensure_tab(port)
     if not tab_result["ok"]:
         return emit(make(False, "look", "no tab available", data=tab_result))
 
@@ -60,7 +61,7 @@ def _look_simphtml(args: argparse.Namespace, port: int, tab: dict) -> int:
             True,
             "look",
             "page observed",
-            data={"url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")},
+            data={"targetId": tab["id"], "url": snap.get("url"), "title": snap.get("title"), "refs": refs, "counts": snap.get("counts")},
         ),
     )
 

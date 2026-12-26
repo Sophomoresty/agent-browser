@@ -9,7 +9,6 @@ from agent_browser import cdp
 from agent_browser.config import BRIDGE_PORT
 
 
-
 def _bypass_csp(port: int, target_id: str) -> None:
     """Best-effort: disable CSP on the tab so injected scripts (simphtml,
     monitor) run on strict-CSP sites. Failure is harmless and ignored. Called
@@ -82,12 +81,16 @@ def ensure_tab(
     *,
     url: str | None = None,
     new_tab: bool = False,
+    target_id: str | None = None,
 ) -> dict[str, Any]:
+    if target_id and new_tab:
+        return {"ok": False, "error": "conflicting_tab_selection"}
     bridge = ensure_bridge(port)
     if not bridge["ok"]:
         return bridge
 
     from agent_browser.process_fingerprint import session_owner_str
+    from agent_browser.state import read_refs, touch_lease
     from agent_browser.target_lifecycle import (
         current_session_lease,
         gc_orphan_leases,
@@ -96,12 +99,28 @@ def ensure_tab(
         target_ownership,
     )
 
-    gc_orphan_leases(port, owner=session_owner_str())
+    if target_id:
+        from agent_browser.commands.page import select_tab
+
+        selected = select_tab(port, target_id=target_id)
+        if not selected["ok"]:
+            return selected
+        lease = touch_lease(selected["lease"]["leaseId"], session_owner_str())
+        if not lease or lease.get("targetId") != target_id or int(lease.get("port") or BRIDGE_PORT) != port:
+            return {"ok": False, "error": "stale_target_lease", "targetId": target_id}
+        if url:
+            navigated = cdp.navigate_tab(port, target_id, url)
+            if not navigated.get("ok"):
+                return {"ok": False, "error": "navigation_failed", "detail": navigated}
+        return {**selected, "lease": lease, "source": "pinned"}
+
+    sticky_id = None if url else read_refs(port=port).get("targetId")
+    gc = gc_orphan_leases(port, owner=session_owner_str())
+    if gc.get("ok") is False:
+        return gc
     _adopt_owned_popups(port)
 
     if url:
-        from agent_browser.commands.page import wait_ready
-
         role = "secondary" if new_tab else "primary"
         purpose = f"go-{role}"
         if not new_tab:
@@ -124,7 +143,6 @@ def ensure_tab(
                         role="primary",
                         port=port,
                     )
-                    wait_ready(port, target_id, timeout=8.0, expected_url=url)
                     _bypass_csp(port, target_id)
                     return {"ok": True, "tab": tab, "lease": lease, "source": "primary_reused"}
 
@@ -137,9 +155,7 @@ def ensure_tab(
             role=role,
         )
         if resolved.get("ok"):
-            time.sleep(0.8)
             _bypass_csp(port, resolved["target"]["id"])
-            wait_ready(port, resolved["target"]["id"], timeout=8.0, expected_url=url)
             return {
                 "ok": True,
                 "tab": resolved["target"],
@@ -148,11 +164,7 @@ def ensure_tab(
             }
         return {"ok": False, "error": "tab_open_failed", "url": url, "detail": resolved}
 
-    # No URL: use only sticky/current state owned by this exact session.
-    from agent_browser.state import read_refs, touch_lease
-
-    refs_state = read_refs(port=port)
-    sticky_id = refs_state.get("targetId")
+    # Never replace the requested sticky target after GC or concurrent updates.
     if sticky_id:
         ownership = target_ownership(str(sticky_id), session_owner_str(), port)
         if not ownership.get("ok"):
@@ -169,7 +181,9 @@ def ensure_tab(
             lease = ownership.get("lease") or {}
             lease_id = str(lease.get("leaseId") or "")
             refreshed = touch_lease(lease_id, session_owner_str()) if lease_id else None
-            return {"ok": True, "tab": tab, "lease": refreshed or lease, "source": "sticky"}
+            if refreshed:
+                return {"ok": True, "tab": tab, "lease": refreshed, "source": "sticky"}
+        return {"ok": False, "error": "stale_sticky_target", "targetId": sticky_id}
 
     own_lease = current_session_lease(port)
     if own_lease:
@@ -179,7 +193,8 @@ def ensure_tab(
         if tab:
             lease_id = str(own_lease.get("leaseId") or "")
             refreshed = touch_lease(lease_id, session_owner_str()) if lease_id else None
-            return {"ok": True, "tab": tab, "lease": refreshed or own_lease, "source": "session_lease"}
+            if refreshed:
+                return {"ok": True, "tab": tab, "lease": refreshed, "source": "session_lease"}
 
     return {
         "ok": False,
@@ -208,7 +223,7 @@ def _adopt_owned_popups(port: int) -> list[str]:
     owner = session_owner_str()
     owned = {
         str(item.get("targetId") or "")
-        for item in read_leases().get("leases", [])
+        for item in read_leases(owner=owner, port=port).get("leases", [])
         if isinstance(item, dict) and str(item.get("owner") or "") == owner
     }
     adopted: list[str] = []

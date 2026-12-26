@@ -15,6 +15,23 @@ from agent_browser.state import append_event, read_refs
 KNOWN_ACTIONS = ("click", "fill", "type", "press", "scroll", "get", "select", "hover", "check", "upload")
 
 
+def _binding_error(port: int, binding: dict, state: dict | None = None) -> str:
+    """Treat refs as data, never as permission to switch to another tab."""
+    target_id = binding["tab"]["id"]
+    if state and (state.get("targetId") != target_id or state.get("port", port) != port):
+        return "refs_target_mismatch"
+    lease = binding.get("lease")
+    if lease is not None:
+        from agent_browser.target_lifecycle import target_ownership
+
+        current = target_ownership(target_id, port=port)
+        if not current.get("ok"):
+            return current.get("error") or "target_lease_invalid"
+        if not lease.get("leaseId") or current["lease"].get("leaseId") != lease["leaseId"]:
+            return "target_lease_changed"
+    return ""
+
+
 def cmd_do(args: argparse.Namespace) -> int:
     from agent_browser.facade_common import emit_route_failure, resolve_command_port
 
@@ -38,14 +55,17 @@ def cmd_do(args: argparse.Namespace) -> int:
     if label:
         return _cmd_do_label(args, label, ref, action, value)
 
-    tab_result = ensure_tab(port)
+    tab_result = ensure_tab(port, target_id=args.tab) if getattr(args, "tab", None) else ensure_tab(port)
     if not tab_result["ok"]:
         return emit(make(False, "do", "no tab available", data=tab_result))
 
-    tab = tab_result["tab"]
+    target_id = tab_result["tab"]["id"]
     refs_state = read_refs(port=port)
+    mismatch = _binding_error(port, tab_result, refs_state)
+    if mismatch:
+        return emit(make(False, "do", mismatch, data={"targetId": target_id},
+                         failure={"stage": "binding", "error_class": mismatch}))
     refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
-    target_id = refs_state.get("targetId") or tab["id"]
     frame = getattr(args, "frame", None)
 
     if not ref:
@@ -99,8 +119,7 @@ def cmd_do(args: argparse.Namespace) -> int:
         sel = _wait_selector(wait_target, refs)
         satisfied = wait_for_ref(port, target_id, sel, timeout=10.0)
         wait_info = {"target": wait_target, "selector": sel, "satisfied": satisfied}
-        if not satisfied:
-            result = {**result, "ok": False, "error": f"wait target not found: {wait_target}", "wait": wait_info}
+    timed_out = wait_info is not None and not wait_info["satisfied"]
 
     monitor_changes = None
     if monitor_on:
@@ -126,20 +145,23 @@ def cmd_do(args: argparse.Namespace) -> int:
             "visible_delta": int(after.get("textLength") or 0) - int(before.get("textLength") or 0),
         }
 
-    append_event("do", {"ref": ref, "action": action, "ok": result.get("ok")})
+    ok = bool(result.get("ok")) and not timed_out
+    append_event("do", {"ref": ref, "action": action, "ok": ok})
 
     return emit(
         make(
-            result.get("ok", False),
+            ok,
             "do",
-            "action done" if result.get("ok") else "action failed",
+            "action completed but wait timed out" if timed_out else "action done" if ok else "action failed",
+            failure=({"stage": "wait", "error_class": "wait_timeout"} if timed_out else
+                     {"stage": "do", "error_class": result.get("error") or "action_failed"} if not ok else None),
             data={
                 "ref": ref,
                 "action": action,
                 "result": result,
                 "changes": changes,
-                "monitorChanges": monitor_changes,
-                "wait": wait_info,
+                **({"monitorChanges": monitor_changes} if monitor_changes is not None else {}),
+                **({"wait": wait_info} if wait_info is not None else {}),
             },
         ),
     )
@@ -215,7 +237,7 @@ def _press_via_cdp(port: int, target_id: str, css: str, idx: int, key: str) -> d
   const idx = {int(idx)};
   let e = null;
   if (css) {{ try {{ e = document.querySelector(css); }} catch (err) {{ e = null; }} }}
-  if (!e) {{
+  if (!css) {{
     const sel = {json.dumps(_INTERACTIVE_SEL)};
     const visible = (x) => {{ const s = getComputedStyle(x), r = x.getBoundingClientRect();
       return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) > 0 && r.width > 0 && r.height > 0; }};
@@ -225,6 +247,7 @@ def _press_via_cdp(port: int, target_id: str, css: str, idx: int, key: str) -> d
   if (!e) return {{ok: false, error: 'element_gone'}};
   e.scrollIntoView({{block: 'center'}});
   e.focus();
+  if (document.activeElement !== e) return {{ok:false, error:'focus_failed'}};
   return {{ok: true, tag: e.tagName.toLowerCase()}};
 }})()
 """
@@ -295,35 +318,42 @@ def _dispatch_action(
             ref_idx = 0
         return _press_via_cdp(port, target_id, css, ref_idx, str(value) if value else "Enter")
 
-    do_str = f"{action} {ref_str}" + (f" {value}" if value else "")
-    return _execute_do(port, target_id, do_str, refs)
+    return _execute_do(port, target_id, ref_obj, action, value)
 
 
 def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
     """Run multiple actions in one call: --batch '[{"ref":"@e1","action":"fill","value":"x"},{"ref":"@e2","action":"click"}]'.
-    Steps run sequentially on the sticky tab; refs are re-read before each step so a
-    DOM change from an earlier step is reflected. Stops at the first failed step
-    unless the step has continueOnError:true."""
+    Pin the initial tab, lease and refs for the whole batch. Binding changes
+    always stop execution, even for steps with continueOnError:true."""
     try:
         steps = json.loads(args.batch)
     except (json.JSONDecodeError, TypeError) as exc:
         return emit(make(False, "do", "invalid --batch JSON", data={"error": str(exc)}))
-    if not isinstance(steps, list) or not steps:
-        return emit(make(False, "do", "--batch must be a non-empty array"))
+    if not isinstance(steps, list) or not steps or any(not isinstance(s, dict) for s in steps):
+        return emit(make(False, "do", "--batch must be a non-empty array of objects"))
 
-    tab_result = ensure_tab(port)
+    tab_result = ensure_tab(port, target_id=args.tab) if getattr(args, "tab", None) else ensure_tab(port)
     if not tab_result["ok"]:
         return emit(make(False, "do", "no tab available", data=tab_result))
 
+    target_id = tab_result["tab"]["id"]
+    initial = None
     results = []
     all_ok = True
     for i, step in enumerate(steps):
+        refs_state = read_refs(port=port)
+        mismatch = _binding_error(port, tab_result, refs_state)
+        if initial is not None and refs_state != initial and not mismatch:
+            mismatch = "refs_changed"
+        if mismatch:
+            return emit(make(False, "do", mismatch,
+                             data={"targetId": target_id, "steps": len(steps), "results": results},
+                             failure={"stage": "binding", "step": i, "error_class": mismatch}))
+        initial = refs_state
         ref = str(step.get("ref") or "")
         action = str(step.get("action") or "click")
         value = step.get("value")
-        refs_state = read_refs(port=port)
         refs = refs_state.get("refs", []) if isinstance(refs_state.get("refs"), list) else []
-        target_id = refs_state.get("targetId") or tab_result["tab"]["id"]
         try:
             idx = int(ref.lstrip("@e")) - 1
         except ValueError:
@@ -359,25 +389,16 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
 
 
 def _parse_do_parts(do_str: str) -> tuple[str, str, Any]:
-    parts = do_str.strip().split()
+    parts = do_str.split(maxsplit=2)
     if not parts:
         return "", "", None
-    action = parts[0] if parts[0] in KNOWN_ACTIONS else "click"
-    ref_str = ""
-    val = None
-    for i, part in enumerate(parts):
-        if part.startswith("@e"):
-            ref_str = part
-        elif part in KNOWN_ACTIONS:
-            action = part
-        elif val is None:
-            if action in ("fill", "type") and ref_str:
-                val = " ".join(parts[i:])
-                break
-            val = part
-    if not ref_str:
-        ref_str = parts[1] if len(parts) > 1 and parts[1].startswith("@e") else ""
-    return ref_str, action, val
+    if len(parts) == 1:
+        return parts[0] if parts[0].startswith("@e") else "", "click", None
+    first, second = parts[:2]
+    ref, action = (first, second) if first.startswith("@e") else (second, first)
+    if not ref.startswith("@e") or action not in KNOWN_ACTIONS:
+        return "", "", None
+    return ref, action, parts[2] if len(parts) == 3 else None
 
 
 def _execute_do_dispatch(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -388,7 +409,7 @@ def _execute_do_dispatch(port: int, target_id: str, do_str: str, refs: list[dict
     """
     ref_str, action, val = _parse_do_parts(do_str)
     if not action:
-        return {"ok": False, "error": "empty action"}
+        return {"ok": False, "error": "invalid or empty action"}
     if not ref_str:
         return {"ok": False, "error": "no ref in action string"}
     try:
@@ -401,52 +422,16 @@ def _execute_do_dispatch(port: int, target_id: str, do_str: str, refs: list[dict
     return _dispatch_action(port, target_id, ref_obj, action, val, refs)
 
 
-def _execute_do(port: int, target_id: str, do_str: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
-    parts = do_str.strip().split()
-    if not parts:
-        return {"ok": False, "error": "empty action"}
-
-    action = parts[0] if parts[0] not in ("@e",) and not parts[0].startswith("@e") else "click"
-    ref_str = ""
-    val = None
-
-    for i, p in enumerate(parts):
-        if p.startswith("@e"):
-            ref_str = p
-        elif p in ("click", "fill", "type", "press", "scroll", "get"):
-            action = p
-        else:
-            if action in ("fill", "type") and ref_str:
-                val = " ".join(parts[i:])
-                break
-            elif val is None:
-                val = p
-
-    if not ref_str:
-        ref_str = parts[1] if len(parts) > 1 and parts[1].startswith("@e") else ""
-    if not ref_str:
-        return {"ok": False, "error": "no ref in action string"}
-
-    try:
-        idx = int(ref_str.lstrip("@e")) - 1
-    except ValueError:
-        return {"ok": False, "error": f"invalid ref: {ref_str}"}
-
-    if idx < 0 or idx >= len(refs):
-        return {"ok": False, "error": f"ref {ref_str} out of range (max @e{len(refs)})"}
-
-    # Locate the element by the ref's cssSelector (from simphtml/look), falling
-    # back to DOM-order idx over the same interactive selector when the ref has
-    # no selector or the selector no longer matches. This keeps `do` aligned with
-    # the ref numbering `look` produced instead of a fragile bare index.
-    css_selector = ""
-    ref_obj = refs[idx] if isinstance(refs[idx], dict) else {}
+def _execute_do(port: int, target_id: str, ref_obj: dict, action: str, val: Any) -> dict[str, Any]:
+    # Keep user values opaque. They may contain spaces, action names or "@eN".
+    ref = str(ref_obj.get("ref", ""))
+    if not ref.startswith("@e") or not ref[2:].isdecimal() or int(ref[2:]) < 1:
+        return {"ok": False, "error": "invalid ref"}
+    idx = int(ref[2:]) - 1
     css_selector = str(ref_obj.get("cssSelector") or "")
-
     if action == "click":
-        real_click = _real_click(port, target_id, css_selector, idx)
-        if real_click.get("ok"):
-            return real_click
+        # Do not bypass hit testing or repeat an action after a lost reply.
+        return _real_click(port, target_id, css_selector, idx)
 
     payload = json.dumps({"idx": idx, "action": action, "value": val, "css": css_selector})
     script = _DO_SCRIPT.replace("__SELECTOR__", json.dumps(_INTERACTIVE_SEL)).replace("__PAYLOAD__", payload)
@@ -464,7 +449,7 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
 
     This preserves browser user-gesture semantics, which plain `element.click()`
     does not. OAuth popup flows and other gesture-gated actions depend on this.
-    Falls back to the same selector/index resolution model as `_DO_SCRIPT`.
+    Use ordinal lookup only for snapshots without a CSS selector.
     """
     payload = json.dumps({"idx": idx, "css": css_selector})
     rect_script = """
@@ -473,17 +458,21 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
   const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
   let e = null;
   if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
-  if (!e || !visible(e)) {
-    const nodes = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible).slice(0,200);
-    e = nodes[idx] || e;
-  }
+  if (!css) e = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible)[idx];
   if (!e) return {ok:false, error:'element_gone'};
-  e.scrollIntoView({block:'center'});
+  if (!visible(e)) return {ok:false, error:'element_hidden'};
+  e.scrollIntoView({block:'center',behavior:'instant'});
+  if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]'))
+    return {ok:false, error:'element_disabled'};
   const r = e.getBoundingClientRect();
+  const x = (Math.max(0,r.left) + Math.min(innerWidth,r.right))/2;
+  const y = (Math.max(0,r.top) + Math.min(innerHeight,r.bottom))/2;
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight)
+    return {ok:false, error:'element_offscreen'};
+  if (getComputedStyle(e).pointerEvents === 'none' || !e.contains(document.elementFromPoint(x,y)))
+    return {ok:false, error:'element_obscured'};
   return {
-    ok:true,
-    x:r.left + r.width/2,
-    y:r.top + r.height/2,
+    ok:true, x, y,
     tag:e.tagName.toLowerCase(),
     url:location.href
   };
@@ -536,7 +525,7 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
         timeout=8.0,
     )
     if not pressed.get("ok"):
-        return {"ok": False, "error": pressed.get("error", "mouse_press_failed")}
+        return {"ok": False, "dispatchAttempted": True, "error": pressed.get("error", "mouse_press_failed")}
     released = cdp.tab_cdp_call(
         port,
         target_id,
@@ -545,7 +534,7 @@ def _real_click(port: int, target_id: str, css_selector: str, idx: int) -> dict[
         timeout=8.0,
     )
     if not released.get("ok"):
-        return {"ok": False, "error": released.get("error", "mouse_release_failed")}
+        return {"ok": False, "dispatchAttempted": True, "error": released.get("error", "mouse_release_failed")}
     return {
         "ok": True,
         "action": "click",
@@ -567,13 +556,10 @@ _DO_SCRIPT = """
   const visible = (e) => { const s=getComputedStyle(e),r=e.getBoundingClientRect(); return s.display!=='none'&&s.visibility!=='hidden'&&parseFloat(s.opacity)>0&&r.width>0&&r.height>0; };
   let e = null;
   if (css) { try { e = document.querySelector(css); } catch(err) { e = null; } }
-  if (!e || !visible(e)) {
-    const nodes = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible).slice(0,200);
-    e = nodes[idx] || e;
-  }
+  if (!css) e = Array.from(document.querySelectorAll(__SELECTOR__)).filter(visible)[idx];
   if (!e) return {ok:false, error:'element_gone'};
-  e.scrollIntoView({block:'center'});
-  if (action === 'click') { e.click(); return {ok:true, action, tag:e.tagName.toLowerCase(), url:location.href}; }
+  if (!visible(e)) return {ok:false, error:'element_hidden'};
+  e.scrollIntoView({block:'center',behavior:'instant'});
   if (action === 'fill' || action === 'type') { e.focus(); e.value = value || ''; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true, action, tag:e.tagName.toLowerCase()}; }
   if (action === 'press') { e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',{key:value||'Enter',bubbles:true})); e.dispatchEvent(new KeyboardEvent('keyup',{key:value||'Enter',bubbles:true})); return {ok:true, action, key:value||'Enter'}; }
   if (action === 'get') return {ok:true, action, text:(e.innerText||e.value||'').trim().slice(0,500), href:e.href||null, tag:e.tagName.toLowerCase()};

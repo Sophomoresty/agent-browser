@@ -27,14 +27,14 @@ def _stub_do(monkeypatch):
 
 def test_do_batch_runs_all_steps(_stub_do, monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: calls.append(s) or {"ok": True, "tag": "a"})
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, val: calls.append((action, val)) or {"ok": True, "tag": "a"})
     facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"fill","value":"x"}]'))
     out = capsys.readouterr().out
-    assert len(calls) == 2 and "2/2 ok" in out
+    assert calls == [("click", None), ("fill", "x")] and "2/2 ok" in out
 
 
 def test_do_batch_stops_on_failure(_stub_do, monkeypatch, capsys):
-    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: {"ok": False, "error": "boom"})
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, val: {"ok": False, "error": "boom"})
     facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"click"}]'))
     out = capsys.readouterr().out
     assert "0/2 ok" in out # second step not attempted after first fails
@@ -42,7 +42,7 @@ def test_do_batch_stops_on_failure(_stub_do, monkeypatch, capsys):
 
 def test_do_batch_continue_on_error(_stub_do, monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, s, refs: seen.append(s) or {"ok": False, "error": "x"})
+    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, val: seen.append(action) or {"ok": False, "error": "x"})
     facade_do.cmd_do(
         _do_args(batch='[{"ref":"@e1","action":"click","continueOnError":true},{"ref":"@e2","action":"click"}]')
     )

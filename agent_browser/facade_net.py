@@ -40,8 +40,11 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 
     port = route["port"]
 
-    tab_result = ensure_tab(port)
+    pinned = getattr(args, "tab", None)
+    tab_result = ensure_tab(port, target_id=pinned) if pinned else ensure_tab(port)
     if not tab_result["ok"]:
+        if pinned or tab_result.get("error") != "session_has_no_tab_lease":
+            return emit(make(False, "fetch", "no tab available", data=tab_result))
         scratch = ensure_tab(port, url="about:blank")
         if not scratch.get("ok"):
             return emit(make(False, "fetch", "no tab available", data=tab_result))

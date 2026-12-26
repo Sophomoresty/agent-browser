@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import argparse
 import time
-from typing import Any
 from urllib.parse import urlparse
 
 from agent_browser import cdp
 from agent_browser.auto_recover import ensure_tab
 from agent_browser.commands.page import page_snapshot, wait_ready
-from agent_browser.envelope import emit, make
+from agent_browser.envelope import emit, fail, make
 from agent_browser.facade_common import _execute_wait
-from agent_browser.facade_do import _execute_do_dispatch
+from agent_browser.facade_do import _binding_error, _execute_do_dispatch
 from agent_browser.state import write_refs
 
 
@@ -25,7 +24,7 @@ def _snapshot_refs(port: int, target_id: str, limit: int = 80) -> dict:
     if result.get("ok"):
         return result["snapshot"]
     filter_opts = {"interactive_only": True, "compact": True, "max_depth": 0, "selector": "", "include_urls": True}
-    fallback = page_snapshot(port, target_id, mode="refs", limit=limit, filter_opts=filter_opts)
+    fallback = page_snapshot(port, target_id, mode="refs", limit=limit, filter_opts=filter_opts, write_state=False)
     return fallback.get("snapshot", {}) if fallback.get("ok") else {}
 
 
@@ -39,6 +38,10 @@ def cmd_go(args: argparse.Namespace) -> int:
     port, label = route["port"], route.get("live_label")
 
     if label:
+        if (getattr(args, "new_tab", False) or getattr(args, "do", None) is not None
+                or getattr(args, "wait_for", None) is not None):
+            return fail("go", "live navigation does not support --new-tab, --do or --wait",
+                        error_class="invalid_args", exit_code=2)
         from agent_browser.label_route import label_navigate
         result = label_navigate(label, url, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
         return emit(make(result.get("ok", False), "go", "page loaded" if result.get("ok") else "failed", data=result))
@@ -52,84 +55,56 @@ def cmd_go(args: argparse.Namespace) -> int:
         if host
     }
 
-    tab_result = ensure_tab(port, url=url, new_tab=bool(getattr(args, "new_tab", False)))
+    pin = {"target_id": args.tab} if getattr(args, "tab", None) else {}
+    tab_result = ensure_tab(port, url=url, new_tab=bool(getattr(args, "new_tab", False)), **pin)
     if not tab_result["ok"]:
         return emit(make(False, "go", "failed to open page", data=tab_result))
 
-    tab = tab_result["tab"]
-    ready = wait_ready(port, tab["id"], timeout=8.0, expected_url=url)
-    navigation = _navigation_check(port, tab["id"], expected_url=url, allowed_hosts=allowed_hosts)
+    target_id = tab_result["tab"]["id"]
+    ready = wait_ready(port, target_id, timeout=8.0, expected_url=url)
+    data = {"targetId": target_id, "ready": ready}
+    if tab_result.get("lease"):
+        data["lease"] = tab_result["lease"]
+    if tab_result.get("source"):
+        data["tabSource"] = tab_result["source"]
 
-    snap = _snapshot_refs(port, tab["id"])
-    refs = snap.get("refs", [])
-    write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
+    def finish(snap, summary, stage="", error=""):
+        refs = snap.get("refs", [])
+        write_refs({"targetId": target_id, "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
+        data.update({k: snap[k] for k in ("url", "title", "counts") if k in snap})
+        data["refs"] = refs
+        failure = {"stage": stage, "error_class": error, "symptoms": [summary]} if stage else None
+        return emit(make(not stage, "go", summary, data=data, failure=failure))
 
-    # Golden path: --do and --wait
-    do_action = getattr(args, "do", None)
-    wait_cond = getattr(args, "wait_for", None)
-
+    if not ready.get("ok"):
+        return finish({}, "page load timeout", "ready", "ready_timeout")
+    navigation = _navigation_check(port, target_id, expected_url=url, allowed_hosts=allowed_hosts)
+    data["navigation"] = navigation
     if not navigation.get("ok"):
-        summary = _go_failure_summary(ready, navigation, None)
-        return emit(
-            make(
-                False,
-                "go",
-                summary,
-                data={
-                    "targetId": tab["id"],
-                    "url": snap.get("url"),
-                    "title": snap.get("title"),
-                    "refs": refs,
-                    "counts": snap.get("counts"),
-                    "lease": tab_result.get("lease"),
-                    "tabSource": tab_result.get("source"),
-                    "ready": ready,
-                    "navigation": navigation,
-                },
-                failure={"error_class": "navigation_failed", "symptoms": [summary]},
-            ),
-        )
+        error = navigation.get("error") or "navigation failed"
+        reason = "chrome error page" if error == "chrome_error_page" else error
+        return finish({}, f"page load failed: {reason}", "navigation", "navigation_failed")
 
-    do_result: dict[str, Any] | None = None
-    if do_action:
-        do_result = _execute_do_dispatch(port, tab["id"], do_action, refs)
-        # Surface the do result in BOTH output paths. Previously a do failure
-        # was swallowed in envelope mode (the function fell through to a
-        # blanket make(True, "go", ...) below), making the user/agent think
-        # the click landed when it actually did not.
-        if wait_cond:
-            _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
-        snap = _snapshot_refs(port, tab["id"]) or snap
-        refs = snap.get("refs", [])
-        write_refs({"targetId": tab["id"], "url": snap.get("url"), "refs": refs, "generated_at": time.time()}, port=port)
-    elif wait_cond:
-        _execute_wait(port, tab["id"], wait_cond, timeout=10.0)
-        snap = _snapshot_refs(port, tab["id"]) or snap
-        refs = snap.get("refs", [])
-
-    nav_ok = bool(ready.get("ok")) and bool(navigation.get("ok"))
-    overall_ok = nav_ok and (True if do_result is None else bool(do_result.get("ok")))
-    summary = "page loaded" if overall_ok else _go_failure_summary(ready, navigation, do_result)
-    return emit(
-            make(
-                overall_ok,
-                "go",
-                summary,
-                data={
-                    "targetId": tab["id"],
-                    "url": snap.get("url"),
-                    "title": snap.get("title"),
-                    "refs": refs,
-                    "counts": snap.get("counts"),
-                "lease": tab_result.get("lease"),
-                "tabSource": tab_result.get("source"),
-                "ready": ready,
-                "navigation": navigation,
-                **({"do": do_result} if do_result is not None else {}),
-            },
-            failure=None if overall_ok else {"error_class": "navigation_failed", "symptoms": [summary]},
-        ),
-    )
+    action = getattr(args, "do", None)
+    condition = getattr(args, "wait_for", None)
+    if action:
+        before = _snapshot_refs(port, target_id)
+        mismatch = _binding_error(port, tab_result)
+        if mismatch:
+            return emit(make(False, "go", mismatch, data=data, failure={"stage": "binding", "error_class": mismatch}))
+        data["do"] = _execute_do_dispatch(port, target_id, action, before.get("refs", []))
+        if not data["do"].get("ok"):
+            return finish(_snapshot_refs(port, target_id), "page loaded but action failed", "do", "action_failed")
+    if condition:
+        satisfied = _execute_wait(port, target_id, condition, timeout=10.0)
+        data["wait"] = {"condition": condition, "satisfied": satisfied}
+        if not satisfied:
+            summary = "action completed but wait timed out" if action else "page loaded but wait timed out"
+            return finish(_snapshot_refs(port, target_id), summary, "wait", "wait_timeout")
+    snap = _snapshot_refs(port, target_id)
+    if not snap:
+        return finish({}, "page snapshot failed", "snapshot", "snapshot_failed")
+    return finish(snap, "page loaded")
 
 
 def _navigation_check(
@@ -192,16 +167,3 @@ def _host_allowed(host: str, allowed_hosts: set[str] | None) -> bool:
         return False
     host = host.lower().strip()
     return any(host == allowed or host.endswith("." + allowed) for allowed in allowed_hosts)
-
-
-def _go_failure_summary(ready: dict[str, object], navigation: dict[str, object], do_result: dict[str, object] | None) -> str:
-    if not bool(ready.get("ok")):
-        return "page load timeout"
-    if not bool(navigation.get("ok")):
-        err = str(navigation.get("error") or "navigation failed")
-        if err == "chrome_error_page":
-            return "page load failed: chrome error page"
-        return f"page load failed: {err}"
-    if do_result is not None and not bool(do_result.get("ok")):
-        return "page loaded but action failed"
-    return "page loaded"

@@ -86,7 +86,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
     value = getattr(args, "value", None)
     timeout = float(getattr(args, "timeout", 15.0) or 15.0)
 
-    tab_result = ensure_tab(port)
+    pinned = getattr(args, "tab", None)
+    tab_result = ensure_tab(port, target_id=pinned) if pinned else ensure_tab(port)
     if not tab_result["ok"]:
         return emit(make(False, "wait", "no tab available"))
 

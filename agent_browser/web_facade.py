@@ -2,7 +2,7 @@
 
 One command, one action. Lease, session, URL sentinel and stale element refs
 are managed internally: every tab op re-reads the live URL, and URL_CHANGED or
-a stale ref triggers one refresh+retry. The CLI keeps the working tab id in
+only read operations may retry. The CLI keeps the working tab id in
 STATE_DIR/web.json so separate invocations share one browsing context.
 
 Bridge: ~/.tmwd/tools/tmwd_bridge/cli.py (ga-web-kit). Profile is discovered
@@ -11,11 +11,10 @@ per call so a Chrome restart with a new profile id still routes.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .config import STATE_DIR
 from .envelope import emit, make
@@ -88,8 +87,10 @@ def _tab_url(pid: str, tab_id: int) -> str | None:
 
 
 def _op(pid: str, tab_id: int, tool: str, args: dict[str, Any],
-        wait: float = 0.5, retries: int = 2) -> dict:
-    """Tab op with live-URL sentinel and automatic retry."""
+        wait: float = 0.5, retries: int = 2, timeout: int = 90) -> dict:
+    """Only safe reads may be replayed after a bridge failure."""
+    if tool not in {"browser_snapshot", "browser_screenshot"}:
+        retries = 0
     for attempt in range(retries + 1):
         url = _tab_url(pid, tab_id)
         if url is None:
@@ -97,7 +98,9 @@ def _op(pid: str, tab_id: int, tool: str, args: dict[str, Any],
                     "message": f"tab {tab_id} no longer exists"}
         full = {"profileId": pid, "tabId": tab_id, "expectedUrl": url}
         full.update(args)
-        d = _bridge(tool, full)
+        d = _bridge(tool, full, timeout=timeout)
+        if (d.get("structuredContent") or {}).get("ok") is False:
+            return {**d, "isError": True}
         if not d.get("isError"):
             time.sleep(wait)
             return d
@@ -172,9 +175,12 @@ def cmd_web(args) -> int:
 
     if sub == "release":
         tab = st.get("tabId")
-        _state_save({})
         if tab:
-            _op(pid, int(tab), "browser_release", {})
+            released = _op(pid, int(tab), "browser_release", {})
+            if released.get("isError") or (released.get("structuredContent") or {}).get("ok") is False:
+                return emit(make(False, "web.release", "release not confirmed", data=released,
+                                 failure={"error_class": "release_failed"}))
+        _state_save({})
         return emit(make(True, "web.release", "released", data={"tabId": tab}))
 
     tab, _ = _ctx(st, pid)
@@ -182,6 +188,8 @@ def cmd_web(args) -> int:
     if sub == "read":
         d = _op(pid, tab, "browser_evaluate",
                 {"expression": f"document.body.innerText.slice(0,{int(args.chars)})"})
+        if d.get("isError") or (d.get("structuredContent") or {}).get("ok") is False:
+            return emit(make(False, "web.read", "read failed", data=d, failure={"error_class": "read_failed"}))
         return emit(make(True, "web.read", "ok", data={"text": _eval_value(d), "tabId": tab}))
 
     if sub == "eval":
@@ -204,19 +212,22 @@ def cmd_web(args) -> int:
                     "el.click();return JSON.stringify({found:true,tag:el.tagName.toLowerCase(),text:(el.innerText||'').slice(0,40)})})()")
             d = _op(pid, tab, "browser_evaluate", {"expression": expr}, wait=1.2)
             v = _eval_value(d)
-            if isinstance(v, dict) and v.get("found"):
+            if d.get("isError") or not isinstance(v, dict):
+                return emit(make(False, "web.click", "click not confirmed",
+                                 failure={"error_class": "click_unconfirmed"}))
+            if v.get("found"):
                 return emit(make(True, "web.click", f"synthetic-clicked '{args.text}'",
                                  data={"mode": "dom", "detail": v}))
-            if not (v is None):
-                return emit(make(False, "web.click",
-                                 f"'{args.text}' not found for DOM click; retry with --trusted if the page rejects synthetic events",
-                                 data={"failure": {"error_class": "element_not_found", "mode": "dom"}}))
-        for attempt in range(3):
+            return emit(make(False, "web.click", f"'{args.text}' not found for DOM click",
+                             data={"failure": {"error_class": "element_not_found", "mode": "dom"}}))
+        for _ in range(3):
             e = _find(_elements(pid, tab), args.text, args.tag)
             if e:
                 d = _op(pid, tab, "browser_click", {"ref": e["ref"]}, wait=1.2)
-                if not d.get("isError"):
-                    return emit(make(True, "web.click", f"clicked '{args.text}'",
+                if d.get("isError"):
+                    return emit(make(False, "web.click", "click not confirmed",
+                                     failure={"error_class": "click_unconfirmed"}))
+                return emit(make(True, "web.click", f"clicked '{args.text}'",
                                      data={"ref": e["ref"], "tag": e.get("tag"), "mode": "trusted"}))
             time.sleep(0.8)
         return emit(make(False, "web.click", f"element not clickable: '{args.text}'",
@@ -224,12 +235,14 @@ def cmd_web(args) -> int:
                                            "text": args.text}}))
 
     if sub == "fill":
-        for attempt in range(3):
+        for _ in range(3):
             e = _find(_elements(pid, tab), args.match, "input")
             if e:
                 d = _op(pid, tab, "browser_fill", {"ref": e["ref"], "value": args.value})
-                if not d.get("isError"):
-                    return emit(make(True, "web.fill", f"filled '{args.match}'", data={"ref": e["ref"]}))
+                if d.get("isError"):
+                    return emit(make(False, "web.fill", "fill not confirmed",
+                                     failure={"error_class": "fill_unconfirmed"}))
+                return emit(make(True, "web.fill", f"filled '{args.match}'", data={"ref": e["ref"]}))
             time.sleep(0.8)
         return emit(make(False, "web.fill", f"input not found: '{args.match}'",
                          data={"failure": {"error_class": "input_not_found"}}))

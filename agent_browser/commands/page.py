@@ -64,7 +64,7 @@ def _sticky_or_first(tabs: list[dict[str, Any]], *, port: int = BRIDGE_PORT) -> 
 
         sticky_id = read_refs(port=port).get("targetId")
     except Exception:
-        sticky_id = None
+        return {"ok": False, "tab": None, "error": "refs_unavailable"}
     if sticky_id:
         ownership = target_ownership(str(sticky_id), session_owner_str(), port)
         if not ownership.get("ok"):
@@ -72,6 +72,7 @@ def _sticky_or_first(tabs: list[dict[str, Any]], *, port: int = BRIDGE_PORT) -> 
         sticky = next((t for t in page_tabs if t.get("id") == sticky_id), None)
         if sticky:
             return {"ok": True, "tab": sticky, "error": None, "lease": ownership.get("lease")}
+        return {"ok": False, "tab": None, "error": "stale_sticky_target", "targetId": sticky_id}
     from agent_browser.target_lifecycle import current_session_lease
 
     lease = current_session_lease(port)
@@ -94,7 +95,7 @@ def wait_ready(port: int, target_id: str, *, timeout: float = 10.0, expected_url
         )
         if isinstance(value, dict):
             last = value
-            if (not expected_url or value.get("url") != "about:blank") and value.get("readyState") in {
+            if (not expected_url or (expected_url == "about:blank") == (value.get("url") == "about:blank")) and value.get("readyState") in {
                 "interactive",
                 "complete",
             }:

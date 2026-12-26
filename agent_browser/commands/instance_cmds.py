@@ -5,16 +5,11 @@ from __future__ import annotations
 import argparse
 
 from agent_browser import instances
-from agent_browser.config import IS_DARWIN
 from agent_browser.envelope import emit, make
 
 
 def cmd_instance_up(args: argparse.Namespace) -> int:
-    visible = False if IS_DARWIN else not bool(getattr(args, "hidden", False))
-    if bool(getattr(args, "hidden", False)):
-        visible = False
-    if bool(getattr(args, "visible", False)):
-        visible = True
+    visible = not bool(getattr(args, "hidden", False))
     result = instances.instance_up(
         name=args.name,
         proxy=getattr(args, "proxy", None),

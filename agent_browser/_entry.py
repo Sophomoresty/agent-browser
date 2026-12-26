@@ -35,9 +35,6 @@ def _resolve_cli_session(argv: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     actual_argv = list(sys.argv[1:] if argv is None else argv)
     _resolve_cli_session(actual_argv)
-    from agent_browser.state import migrate_legacy_state
-
-    migrate_legacy_state()
     from agent_browser.cli import main as cli_main
 
     return cli_main(actual_argv)

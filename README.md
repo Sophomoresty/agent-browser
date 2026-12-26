@@ -43,7 +43,7 @@ br schema do
 - 按任务选择范围. 同一登录态复用主页, 并排开页加 `--new-tab`. `go <url> --limit 20` 限制首屏引用数.
 - 同一进程中的临时独立登录用 `go <url> --context new`. 保存 `data.contextId`, 续用 `--context ID`, 同组加页用 `--context ID --new-tab`. 回共享主页用 `--context default`. 独立持久账号或独立进程配置才开命名实例.
 - 所有操作固定会话和路由, 用 `data.targetId` 指定 `--tab ID`. `tabs` 只读列出本会话上下文和剩余时间. 资源已失效时重新核验, 避免隐式回退到共享页.
-- 结束用 `session close-context ID`. 最后一个页面关闭或空闲 1800 秒后自动释放. 创建时可用 `--context-ttl` 指定 1 到 86400 秒. 正在执行的任务受租约保护. 按需启动的本机进程负责保活和回收, 全部释放后退出. 连接中断由 Chrome 的 `disposeOnDetach` 兜底.
+- 结束用 `session close-context ID`. 最后一个页面关闭或空闲 1800 秒后自动释放. 创建时可用 `--context-ttl` 指定 1 到 86400 秒. 普通托管标签的默认租约也是 1800 秒. 所有租约释放后, agent Chrome 默认再空闲 60 秒自动退出. 可用 `AB_MANAGED_IDLE_SHUTDOWN=秒` 调整, 设为 `0` 表示立即退出. 个人 Chrome (`--user`) 永不由此回收.
 - 下载绑定 `task download URL --tab ID --output FILE`, 检查文件长度和摘要. 显式选择的页面决定登录态.
 
 ## 聚焦观察与动作

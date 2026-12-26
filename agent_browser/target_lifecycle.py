@@ -523,4 +523,8 @@ def release_target(
         return {**result, "error": "target_lease_changed"}
     if close:
         append_event("tab.close", {"targetId": tid, "reason": "lease_release"})
-    return {**result, "ok": True, "removed": removed, "ownedCount": len(read_owned_tabs(session_id))}
+    result = {**result, "ok": True, "removed": removed, "ownedCount": len(read_owned_tabs(session_id))}
+    from .bridge_reaper import touch
+
+    touch()
+    return result

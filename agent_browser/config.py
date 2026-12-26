@@ -85,7 +85,7 @@ OWNERSHIP_FILE = STATE_DIR / "owned-tabs.json"
 LEASES_FILE = STATE_DIR / "target-leases.json"
 # Per-session: agent's view of the page (sticky tab + element refs + events).
 MAX_OWNED_TABS = int(os.environ.get("AGENT_BROWSER_MAX_OWNED_TABS", "8"))
-AB_PRIMARY_LEASE_TTL = float(os.environ.get("AB_PRIMARY_LEASE_TTL", "86400"))
+AB_PRIMARY_LEASE_TTL = float(os.environ.get("AB_PRIMARY_LEASE_TTL", "1800"))
 AB_SECONDARY_LEASE_TTL = float(os.environ.get("AB_SECONDARY_LEASE_TTL", "1800"))
 AB_SESSION_LEASE_TTL = AB_PRIMARY_LEASE_TTL
 CDP_HTTP_PID_FILE = STATE_DIR / "cdp-http.pid"

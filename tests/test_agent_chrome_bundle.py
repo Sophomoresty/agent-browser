@@ -15,6 +15,7 @@ from agent_browser import darwin_chrome as mac
 def _bundle(path, bundle_id, version="1.2", name="Chrome"):
     exe = path / "Contents/MacOS/Google Chrome"
     exe.parent.mkdir(parents=True)
+    (path / "Contents/Resources").mkdir(parents=True)
     exe.write_bytes(b"fixture")
     info = dict(
         CFBundleIdentifier=bundle_id,
@@ -63,6 +64,7 @@ def test_migration_prunes_copy_only_and_preserves_identity(apps):
         assert (src / mac.FRAMEWORK / "Versions/0.1").is_dir()
         assert mac._info(src)["CFBundleName"] == "Chrome"
     assert not (mac.DST_APP / mac.FRAMEWORK / "Versions/0.1").exists()
+    assert (mac.DST_APP / "Contents/Resources/app.icns").read_bytes() == mac.ICON_ASSET.read_bytes()
     assert [c.args[1] for c in apps.call_args_list[1:]] == ["--verify", "--force", "--verify", "-f"]
     assert "--deep" not in apps.call_args_list[2].args
     apps.reset_mock()

@@ -310,6 +310,27 @@ def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, An
     return {"ok": bool(info), "pid": proc.pid, "port": listen_port, "target_port": target_port}
 
 
+def stop_shim(listen_port: int) -> dict[str, Any]:
+    """Stop only the shim recorded by this state directory."""
+    pid = None
+    try:
+        pid = int(CDP_HTTP_PID_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return {"ok": True, "stopped": False, "port": listen_port}
+    try:
+        if pid_alive(pid):
+            os.kill(pid, signal.SIGTERM)
+            deadline = time.monotonic() + 3
+            while pid_alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if pid_alive(pid):
+                os.kill(pid, signal.SIGKILL)
+            return {"ok": not pid_alive(pid), "stopped": True, "pid": pid, "port": listen_port}
+    except OSError as exc:
+        return {"ok": False, "stopped": False, "pid": pid, "port": listen_port, "error": type(exc).__name__}
+    return {"ok": True, "stopped": False, "pid": pid, "port": listen_port}
+
+
 def _turnstile_patch_windows_path() -> str | None:
     """Always co-load turnstilePatch (MAIN-world screenX/Y) with managed-extension.
 

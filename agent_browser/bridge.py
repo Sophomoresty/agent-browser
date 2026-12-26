@@ -208,6 +208,7 @@ def ensure_bridge(
         force_restart = True
 
     def finish(state: dict[str, Any]) -> dict[str, Any]:
+        from .bridge_reaper import schedule
         from .state import read_bridge_state
 
         was_visible = read_bridge_state().get("user_visible", True)
@@ -222,6 +223,7 @@ def ensure_bridge(
         if state.get("ok"):
             state.setdefault("user_visible", visible)
             write_bridge_state(state)
+            schedule(chrome_port, port)
         return state
 
     if info and not force_restart:

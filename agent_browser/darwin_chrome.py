@@ -20,6 +20,7 @@ DST_APP = HOME / "Applications" / f"{APP_NAME}.app"
 PROFILE_DISPLAY_NAME = APP_NAME
 LEGACY_APP = HOME / "Applications/AB Test Chrome.app"
 FRAMEWORK = Path("Contents/Frameworks/Google Chrome Framework.framework")
+ICON_ASSET = Path(__file__).with_name("assets") / "agent-browser.icns"
 REGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 
@@ -80,6 +81,11 @@ def _prepare(source: Path, app: Path, version: str) -> None:
                 raise ValueError("unknown Chrome framework entry")
             shutil.rmtree(item)
     _verify(app / FRAMEWORK)
+    if not ICON_ASSET.is_file():
+        raise ValueError(f"missing Agent Chrome icon: {ICON_ASSET}")
+    resources = app / "Contents/Resources"
+    resources.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ICON_ASSET, resources / "app.icns")
     info.update(CFBundleName=APP_NAME, CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID)
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
     _run("/usr/bin/codesign", "--force", "--sign", "-", str(app))

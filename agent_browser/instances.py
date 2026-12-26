@@ -147,7 +147,7 @@ def _instance_up_darwin(
     if not chrome:
         return {"ok": False, "error": "chrome binary not found"}
 
-    ext_paths = [ext_path, *bridge.extra_extension_paths()]
+    ext_paths = [ext_path]
     args = bridge.posix_chrome_args(
         port=port,
         profile=profile,
@@ -314,11 +314,7 @@ def instance_up(
     else:
         args.append("--window-position=100,100")
 
-    ext_paths = [ext_path]
-    turnstile = bridge._turnstile_patch_windows_path()
-    if turnstile and turnstile not in ext_paths:
-        ext_paths.append(turnstile)
-    args.append(f"--load-extension={','.join(ext_paths)}")
+    args.append(f"--load-extension={ext_path}")
     args.append("about:blank")
 
     args_literal = ",".join(bridge._ps_quote(a) for a in args)

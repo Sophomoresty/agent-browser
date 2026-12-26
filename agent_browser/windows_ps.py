@@ -11,7 +11,7 @@ from typing import Any
 
 
 def _host_json_path() -> Path | None:
-    user = os.environ.get("WIN_USER") or os.environ.get("USER") or "Sophomores"
+    user = os.environ.get("WIN_USER") or os.environ.get("USER") or Path.home().name
     path = Path("/mnt/c/Users") / user / "AppData/Local/win-exec-host/host.json"
     return path if path.exists() else None
 

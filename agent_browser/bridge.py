@@ -13,9 +13,7 @@ from .bridge_chrome import (
     _ps_quote,
     _terminate_stale_chrome_posix,
     _terminate_stale_managed_chrome,
-    _turnstile_patch_windows_path,
     chrome_launch_diagnostics,
-    extra_extension_paths,
     pid_alive,
     posix_chrome_args,
     posix_spawn_chrome,
@@ -100,13 +98,7 @@ def launch_chrome(
     if configured_proxy:
         args.append(f"--proxy-server={configured_proxy}")
         args.append("--proxy-bypass-list=127.0.0.1;localhost;*.local")
-    ext_paths = [extension["windows_path"]]
-    turnstile_win = _turnstile_patch_windows_path()
-    if turnstile_win and turnstile_win not in ext_paths:
-        ext_paths.append(turnstile_win)
-    args.append(f"--load-extension={','.join(ext_paths)}")
-    if turnstile_win:
-        extension = {**extension, "turnstile_patch": turnstile_win}
+    args.append(f"--load-extension={extension['windows_path']}")
 
     args.append("about:blank")
     terminated = (

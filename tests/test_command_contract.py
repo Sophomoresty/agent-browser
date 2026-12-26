@@ -169,7 +169,6 @@ def test_instance_launch_has_no_status_page_or_proxy_in_url(monkeypatch, tmp_pat
 
     monkeypatch.setattr(instances, "HOME", tmp_path)
     monkeypatch.setattr(bridge, "find_chrome_binary", lambda: tmp_path / "chrome")
-    monkeypatch.setattr(bridge, "extra_extension_paths", lambda: [])
     argv = []
     monkeypatch.setattr(bridge, "posix_spawn_chrome", lambda app, args: argv.extend(args))
     monkeypatch.setattr(
@@ -197,6 +196,7 @@ def test_instance_launch_has_no_status_page_or_proxy_in_url(monkeypatch, tmp_pat
     assert "--no-startup-window" in argv
     assert not any(x.startswith(("data:", "about:")) for x in argv)
     assert "--proxy-server=http://127.0.0.1:7890" in argv
+    assert [arg for arg in argv if arg.startswith("--load-extension=")] == [f"--load-extension={tmp_path}"]
 
 
 def test_concurrent_instances_publish_distinct_ports(tmp_path, monkeypatch):

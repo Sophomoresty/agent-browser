@@ -12,11 +12,7 @@ from typing import Any
 from . import cdp
 from . import proxy as proxy_state
 from .bridge_extension import _sync_extension_dir, set_extension_health
-from .bridge_paths import (
-    IS_DARWIN,
-    _wsl_access_path,
-    _wsl_to_windows_path,
-)
+from .bridge_paths import IS_DARWIN
 from .config import CDP_HTTP_PID_FILE, CDP_HTTP_SCRIPT, CHROME_PORT, CHROME_PROFILE, STATE_DIR
 from .windows_ps import run_pwsh
 
@@ -331,43 +327,6 @@ def stop_shim(listen_port: int) -> dict[str, Any]:
     return {"ok": True, "stopped": False, "pid": pid, "port": listen_port}
 
 
-def _turnstile_patch_windows_path() -> str | None:
-    """Always co-load turnstilePatch (MAIN-world screenX/Y) with managed-extension.
-
-    Cloudflare Turnstile detects CDP clicks where screenX==clientX (chromium #40280325).
-    Without this extension, managed challenges on grok.com stick.
-    """
-    env = os.environ.get("AGENT_BROWSER_TURNSTILE_PATCH")
-    candidates: list[Path] = []
-    if env:
-        candidates.append(Path(env))
-    try:
-        from .config import WINDOWS_HOME
-
-        candidates.append(WINDOWS_HOME / "AppData/Local/agent-browser-cli/turnstilePatch")
-    except Exception:
-        pass
-    user = os.environ.get("USER", "Sophomores")
-    candidates.append(Path("/mnt/c/Users") / user / "AppData/Local/agent-browser-cli/turnstilePatch")
-    candidates.append(Path.home() / ".codex/skills/turnstile-bypass/assets/turnstilePatch")
-    for cand in candidates:
-        wsl = cand
-        try:
-            accessed = _wsl_access_path(cand)
-            if accessed is not None:
-                wsl = accessed
-        except Exception:
-            pass
-        try:
-            if wsl.is_dir() and (wsl / "manifest.json").is_file():
-                win = _wsl_to_windows_path(wsl)
-                if win:
-                    return win
-        except Exception:
-            continue
-    return None
-
-
 def _load_unpacked_via_cdp(port: int, ext_paths: list[str]) -> list[dict[str, Any]]:
     """Chrome 142+ branded builds ignore --load-extension. Load via CDP instead."""
     info = cdp.version(port) or {}
@@ -388,13 +347,6 @@ def _load_unpacked_via_cdp(port: int, ext_paths: list[str]) -> list[dict[str, An
             }
         )
     return out
-
-
-def extra_extension_paths() -> list[str]:
-    turnstile = Path.home() / ".codex/skills/turnstile-bypass/assets/turnstilePatch"
-    if turnstile.is_dir() and (turnstile / "manifest.json").is_file():
-        return [str(turnstile)]
-    return []
 
 
 def posix_chrome_args(
@@ -487,7 +439,7 @@ def _launch_chrome_posix(
     terminated = (
         _terminate_stale_chrome_posix(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
     )
-    ext_paths = [str(ext_dest), *extra_extension_paths()]
+    ext_paths = [str(ext_dest)]
     configured_proxy = proxy_state.get_proxy()
     args = posix_chrome_args(
         port=port,

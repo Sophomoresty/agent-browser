@@ -13,6 +13,18 @@ from agent_browser import bridge_paths
 from agent_browser import darwin_chrome as mac
 
 
+@pytest.mark.parametrize("asset", [mac.ICON_ASSET, mac.ICON_ASSET.with_name("agent-browser-icon.png")])
+def test_dock_artwork_fills_the_system_mask(asset):
+    """Transparent margins make macOS place the artwork on a second gray tile."""
+    from PIL import Image
+
+    with Image.open(asset) as image:
+        image.load()
+        assert image.width == image.height >= 1024
+        if "A" in image.getbands():
+            assert image.getchannel("A").getextrema() == (255, 255)
+
+
 def _bundle(path, bundle_id, version="1.2", name="Chrome"):
     exe = path / "Contents/MacOS/Google Chrome"
     exe.parent.mkdir(parents=True)

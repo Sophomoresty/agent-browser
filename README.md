@@ -1,6 +1,18 @@
 # Agent Browser
 
-Agent Browser 面向 Agent 提供托管 Chrome 和用户主 Chrome 的统一自动化入口. `br` 是短命令, 正式命令为 `agent-browser`, `agent-browser-cli` 继续作为兼容入口. 默认输出 `ab.envelope.v1` 单行 JSON, 以退出码和 `ok` 为准.
+[![CI](https://github.com/Sophomoresty/agent-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/Sophomoresty/agent-browser/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Agent Browser 是面向 coding agent 的本地浏览器自动化运行时. 它把托管 Chrome 和用户主 Chrome 放在同一套命令, JSON, MCP 和生命周期契约下.
+
+- 正式命令是 `agent-browser`
+- `br` 是短命令别名
+- `agent-browser-cli` 是兼容入口
+- 默认输出是 `ab.envelope.v1` 单行 JSON
+- 用户主 Chrome 永远由用户管理, Agent Browser 只通过扩展和租约访问
+- 托管 Chrome 和本地 runtime 都会在空闲后自动退出
+
+项目仓库是 [github.com/Sophomoresty/agent-browser](https://github.com/Sophomoresty/agent-browser). `br` 不是产品名称, 只是为了让 Agent 的日常调用更短.
 
 ## 安装和接入
 
@@ -20,6 +32,28 @@ br --user go https://example.com --profile "$PROFILE" --new-tab
 ```
 
 需要 MCP 时, 在 Agent 配置中使用 `br mcp`. 该入口使用本机用户 Chrome 桥接, 不需要手写 Python 路径或环境变量.
+
+## Agent 工具接入
+
+Agent Browser 同时支持 Cursor, Codex, Claude Code 和其他支持本地命令或 stdio MCP 的 Agent 工具.
+
+| Agent 工具 | 推荐入口 | 适用场景 |
+| --- | --- | --- |
+| Cursor | `br mcp` | MCP 工具调用和项目内浏览器任务 |
+| Codex | `br mcp` 或 `br schema` | MCP 调用, 脚本编排和机器可读命令发现 |
+| Claude Code | `br mcp` | MCP 工具调用和长期会话中的页面租约 |
+| 其他 Agent | `agent-browser ...` | 直接调用单行 JSON CLI |
+
+MCP 配置只需要把命令设置为 `br`, 参数设置为 `mcp`. 如果 Agent 工具不支持 MCP, 直接执行 `br schema` 获取命令和参数契约.
+
+```json
+{
+  "command": "br",
+  "args": ["mcp"]
+}
+```
+
+具体配置文件位置由 Cursor, Codex 或 Claude Code 自己管理. 仓库不要求手写 Python 路径, 虚拟环境路径或代理变量.
 
 ## 固定入口
 
@@ -102,3 +136,30 @@ br schema do
 本仓库的本机回归不是跨机器性能承诺. 在同一 macOS, 同一回环页面和相同六步流程上, 最近一次结果为 Agent Browser 约 281 ms, Vercel agent-browser 0.45.1 约 140 ms, Playwright CLI 0.1.27 约 1867 ms. Vercel agent-browser 的常驻 daemon 方案是有效参考, Agent Browser 已采用同类本地常驻控制面.
 
 Agent Browser 的差异化能力集中在用户 Chrome 安全边界和生命周期管理. `--user` 路由要求精确 profile, tab 和 session, 通过租约阻止误操作和隐式抢占. 托管 Chrome 与用户 Chrome 分离, 过期租约和空闲托管进程自动回收, stale ref 和不明回执默认停止. 这些能力与通用浏览器自动化速度无关, 是本项目面向 Agent 接入的核心取舍.
+
+## 贡献
+
+欢迎使用 Cursor, Codex, Claude Code 或其他 coding agent 参与贡献. 贡献可以是代码, 测试, 文档, Agent 接入示例, MCP 兼容性修复, 生命周期问题复现或竞品基准.
+
+提交前执行下面的检查.
+
+```bash
+uv sync --locked --extra dev
+make ci
+make build
+```
+
+涉及用户主 Chrome 时, 额外执行真实回归. 它只使用临时 profile, 不连接个人 Chrome.
+
+```bash
+node tests/real_user_chrome.cjs
+python3 "$HOME/.codex/skills/local-cli-contract/scripts/audit_clis.py" "$PWD"
+```
+
+提交说明请包含变更范围, 验证命令和已知边界. 不要把本机性能数据写成跨机器承诺, 不要提交 cookies, profile 数据, token, 截图中的个人信息或本地状态文件.
+
+详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md), 开源发布约束见 [docs/open-source.md](docs/open-source.md).
+
+## 许可证
+
+Agent Browser 使用 MIT License. 详见 [LICENSE](LICENSE).

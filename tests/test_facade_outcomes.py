@@ -29,8 +29,15 @@ def managed(monkeypatch):
     monkeypatch.setattr(do, "append_event", Mock())
     monkeypatch.setattr(do, "read_refs", Mock(return_value=_snapshot("#current")))
     monkeypatch.setattr(do, "_dispatch_action", Mock(return_value={"ok": True}))
-    return SimpleNamespace(url="https://test.invalid/", port=1, tab="T1", do="click @e1",
-                           wait_for="selector:#done", ref="@e1", monitor=False)
+    return SimpleNamespace(
+        url="https://test.invalid/",
+        port=1,
+        tab="T1",
+        do="click @e1",
+        wait_for="selector:#done",
+        ref="@e1",
+        monitor=False,
+    )
 
 
 def test_ready_timeout_never_dispatches(managed, capsys):
@@ -75,8 +82,16 @@ def test_single_do_rejects_foreign_refs(managed, capsys):
     do._dispatch_action.assert_not_called()
 
 
-@pytest.mark.parametrize("drift", ["refs_target_mismatch", "refs_changed", "target_lease_changed",
-                                    "target_owned_by_other_session", "target_port_mismatch"])
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "refs_target_mismatch",
+        "refs_changed",
+        "target_lease_changed",
+        "target_owned_by_other_session",
+        "target_port_mismatch",
+    ],
+)
 def test_batch_stops_despite_continue_on_error(managed, monkeypatch, capsys, drift):
     managed.batch = json.dumps([{"ref": "@e1", "continueOnError": True}] * 3)
     lease = {"leaseId": "L1"}
@@ -132,13 +147,18 @@ def _input_replies(rect):
 @pytest.mark.parametrize("event", ["mousePressed", "mouseReleased"])
 def test_uncertain_click_is_not_replayed(input_socket, event):
     count = 4 if event == "mousePressed" else 5
-    input_socket.recv.side_effect = (_input_replies({"ok": True, "x": 10, "y": 10}) +
-                                     [json.dumps({"id": i, "result": {}}) for i in range(3, count)] + [TimeoutError()])
+    input_socket.recv.side_effect = (
+        _input_replies({"ok": True, "x": 10, "y": 10})
+        + [json.dumps({"id": i, "result": {}}) for i in range(3, count)]
+        + [TimeoutError()]
+    )
     result = do._execute_do(1, "T1", _snapshot("#btn")["refs"][0], "click", None)
     assert not result["ok"] and result["dispatchAttempted"] and result["event"] == event
     assert input_socket.send.call_count == count
     assert [json.loads(c.args[0])["method"] for c in input_socket.send.call_args_list[:2]] == [
-        "Emulation.setFocusEmulationEnabled", "Runtime.evaluate"]
+        "Emulation.setFocusEmulationEnabled",
+        "Runtime.evaluate",
+    ]
 
 
 @pytest.mark.parametrize("reason", ["element_disabled", "element_obscured", "element_gone", "element_hidden"])
@@ -187,7 +207,8 @@ def test_refs_keep_false_zero_and_empty_values(monkeypatch):
     item = {"ref": "@e1", "currentValue": "", "checked": False, "offset": 0, "href": None}
     monkeypatch.setattr(simphtml, "_eval_simphtml", Mock(return_value={"ok": True, "snapshot": {"refs": [item]}}))
     assert simphtml.simphtml_snapshot(1, "T")["snapshot"]["refs"] == [
-        {"ref": "@e1", "currentValue": "", "checked": False, "offset": 0}]
+        {"ref": "@e1", "currentValue": "", "checked": False, "offset": 0}
+    ]
 
 
 def test_invalid_batch_shape_fails_before_first_click(managed):

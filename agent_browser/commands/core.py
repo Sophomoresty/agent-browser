@@ -15,31 +15,37 @@ from agent_browser.target_lifecycle import current_session_lease, matching_tab, 
 
 def cmd_bridge_health(args):
     from agent_browser.commands.bridge_cmds import cmd_bridge_health as _impl
+
     return _impl(args)
 
 
 def cmd_bridge_up(args):
     from agent_browser.commands.bridge_cmds import cmd_bridge_up as _impl
+
     return _impl(args)
 
 
 def cmd_chrome_visibility(args):
     from agent_browser.commands.bridge_cmds import cmd_chrome_visibility as _impl
+
     return _impl(args)
 
 
 def cmd_browser_cdp_command(args):
     from agent_browser.commands.cdp_cmds import cmd_browser_cdp_command as _impl
+
     return _impl(args)
 
 
 def cmd_live(args):
     from agent_browser.commands.live_cmds import cmd_live as _impl
+
     return _impl(args)
 
 
 def cmd_task(args):
     from agent_browser.commands.tasks import cmd_task as _impl
+
     return _impl(args)
 
 

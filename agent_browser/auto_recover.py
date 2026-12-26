@@ -118,8 +118,11 @@ def ensure_tab(
         role = "secondary" if new_tab else "primary"
         purpose = f"go-{role}"
         if not new_tab:
-            primary = (current_session_lease(port, role="primary", context_id=context_id)
-                       if context_id else current_session_lease(port, role="primary"))
+            primary = (
+                current_session_lease(port, role="primary", context_id=context_id)
+                if context_id
+                else current_session_lease(port, role="primary")
+            )
             if primary:
                 target_id = str(primary.get("targetId") or "")
                 tab = next((item for item in cdp.tabs(port) if str(item.get("id") or "") == target_id), None)
@@ -157,8 +160,12 @@ def ensure_tab(
                 "lease": resolved.get("lease"),
                 "source": "secondary_opened" if new_tab else "primary_opened",
             }
-        return {"ok": False, "error": resolved.get("error", "tab_open_failed"), "detail": resolved,
-                **({"targetId": resolved["targetId"]} if resolved.get("targetId") else {})}
+        return {
+            "ok": False,
+            "error": resolved.get("error", "tab_open_failed"),
+            "detail": resolved,
+            **({"targetId": resolved["targetId"]} if resolved.get("targetId") else {}),
+        }
 
     # Never replace the requested sticky target after GC or concurrent updates.
     if sticky_id:
@@ -210,8 +217,11 @@ def _adopt_owned_popups(port: int, *, snapshot: tuple[dict, set[str]] | None = N
 
     owner = session_owner_str()
     owned = {row["targetId"]: row.get("contextId", "") for row in read_leases(owner=owner, port=port)["leases"]}
-    valid = {row["context_id"] for row in context_store.owned(port)
-             if not row["error"] and time.time() - row["updated_at"] < row["ttl_sec"]}
+    valid = {
+        row["context_id"]
+        for row in context_store.owned(port)
+        if not row["error"] and time.time() - row["updated_at"] < row["ttl_sec"]
+    }
     if not owned and not valid:
         return []
     targets, isolated = snapshot or browser_context.inventory(port)
@@ -237,9 +247,14 @@ def _adopt_owned_popups(port: int, *, snapshot: tuple[dict, set[str]] | None = N
             continue
         try:
             register_target_lease(
-                {**item, "id": tid}, owner=owner, purpose=f"popup:{opener}" if opener else "context-page",
+                {**item, "id": tid},
+                owner=owner,
+                purpose=f"popup:{opener}" if opener else "context-page",
                 policy="opener-owned" if opener else "context-owned",
-                ttl_sec=AB_SECONDARY_LEASE_TTL, role="secondary", context_id=scope, port=port,
+                ttl_sec=AB_SECONDARY_LEASE_TTL,
+                role="secondary",
+                context_id=scope,
+                port=port,
             )
         except RuntimeError as exc:
             if str(exc).startswith("tab_capacity_exhausted"):

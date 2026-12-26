@@ -1,4 +1,5 @@
 """Browser-level CDP with exact context ownership and positive cleanup confirmation."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -19,9 +20,15 @@ def endpoint_path(port: int, info: dict | None) -> str:
     value = info.get("webSocketDebuggerUrl") if isinstance(info, dict) else None
     try:
         url = urlsplit(value if isinstance(value, str) else "")
-        valid = (url.scheme == "ws" and url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == port
-                 and url.path.startswith("/devtools/browser/") and url.path.count("/") == 3 and url.path.rsplit("/", 1)[1]
-                 and not (url.username or url.password or url.query or url.fragment))
+        valid = (
+            url.scheme == "ws"
+            and url.hostname in ("127.0.0.1", "localhost", "::1")
+            and url.port == port
+            and url.path.startswith("/devtools/browser/")
+            and url.path.count("/") == 3
+            and url.path.rsplit("/", 1)[1]
+            and not (url.username or url.password or url.query or url.fragment)
+        )
     except ValueError:
         valid = False
     if not valid:
@@ -34,16 +41,23 @@ class Browser(cdp.Connection):
 
     def ids(self) -> set[str]:
         ids = self.call("Target.getBrowserContexts").get("browserContextIds")
-        if (not isinstance(ids, list) or not all(isinstance(cid, str) and cid for cid in ids)
-                or len(ids) != len(set(ids))):
+        if (
+            not isinstance(ids, list)
+            or not all(isinstance(cid, str) and cid for cid in ids)
+            or len(ids) != len(set(ids))
+        ):
             raise ContextError("context_list_unavailable")
         return set(ids)
 
     def targets(self) -> dict[str, dict]:
         rows = self.call("Target.getTargets").get("targetInfos")
         if not isinstance(rows, list) or any(
-            not isinstance(row, dict) or not isinstance(row.get("targetId"), str) or not row["targetId"]
-            or not row.get("type") or (row["type"] == "page" and not row.get("browserContextId")) for row in rows
+            not isinstance(row, dict)
+            or not isinstance(row.get("targetId"), str)
+            or not row["targetId"]
+            or not row.get("type")
+            or (row["type"] == "page" and not row.get("browserContextId"))
+            for row in rows
         ):
             raise ContextError("context_targets_unavailable")
         keyed = {row["targetId"]: row for row in rows}
@@ -62,8 +76,9 @@ def browser(port: int):
 
 
 def pages(targets: dict, context_id: str) -> set[str]:
-    return {tid for tid, info in targets.items()
-            if info.get("browserContextId") == context_id and info["type"] == "page"}
+    return {
+        tid for tid, info in targets.items() if info.get("browserContextId") == context_id and info["type"] == "page"
+    }
 
 
 def dispose(row: sqlite3.Row, *, reason: str = "explicit") -> dict:
@@ -91,8 +106,13 @@ def dispose(row: sqlite3.Row, *, reason: str = "explicit") -> dict:
         finally:
             client.close()
     removed = store.forget(row)
-    return {"contextId": cid, "disposed": True, "reason": reason,
-            "closedTabs": sorted(closed), "leasesRemoved": len(removed)}
+    return {
+        "contextId": cid,
+        "disposed": True,
+        "reason": reason,
+        "closedTabs": sorted(closed),
+        "leasesRemoved": len(removed),
+    }
 
 
 def check(row: sqlite3.Row, *, target_id: str = "") -> None:

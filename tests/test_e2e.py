@@ -2,6 +2,7 @@
 
 AB_E2E=1 python -m pytest tests/test_e2e.py -q
 """
+
 from __future__ import annotations
 
 import json
@@ -62,9 +63,13 @@ def ab(tmp_path):
 
     def call(*args, code=0, session=env["AB_SESSION_ID"], timeout=25):
         proc = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", _RUNNER, *args], cwd=ROOT,
-            env={**env, "AB_SESSION_ID": session}, stdin=subprocess.DEVNULL,
-            text=True, capture_output=True, timeout=timeout,
+            [sys.executable, "-I", "-B", "-c", _RUNNER, *args],
+            cwd=ROOT,
+            env={**env, "AB_SESSION_ID": session},
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
         )
         assert len(proc.stdout.splitlines()) == 1, (args[:1], proc.returncode, proc.stderr[-300:])
         payload = json.loads(proc.stdout)
@@ -87,12 +92,15 @@ def test_jq_filter(ab):
     assert ab("--jq", ".ok", "schema") is True
 
 
-@pytest.mark.parametrize(("args", "error"), [
-    ((), "missing_command"),
-    (("nonexistent",), "unknown_command"),
-    (("network", "start"), "command_removed"),
-    (("version", "--compact"), "invalid_args"),
-])
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ((), "missing_command"),
+        (("nonexistent",), "unknown_command"),
+        (("network", "start"), "command_removed"),
+        (("version", "--compact"), "invalid_args"),
+    ],
+)
 def test_rejected_arguments(ab, args, error):
     assert ab(*args, code=2)["failure"]["error_class"] == error
 
@@ -177,7 +185,10 @@ def test_login_flow(ab, managed):
     ab("do", ids["u"], "fill", "--value", "alice", "--tab", target)
     ab("do", ids["p"], "fill", "--value", "pw", "--tab", target)
     ab("do", ids["s"], "click", "--wait", "#welcome", "--tab", target)
-    assert ab("eval", "document.querySelector('#welcome').textContent", "--tab", target)["data"]["value"] == "Welcome alice"
+    assert (
+        ab("eval", "document.querySelector('#welcome').textContent", "--tab", target)["data"]["value"]
+        == "Welcome alice"
+    )
 
 
 def test_form_submit(ab, managed, tmp_path):
@@ -219,12 +230,16 @@ def test_action_succeeded_but_wait_failed(ab, managed, tmp_path):
     assert result["failure"]["stage"] == "wait" and result["data"]["do"]["ok"] is True
     assert ab("eval", "window.count", "--tab", target)["data"]["value"] == 1
 
+
 def test_enter_submits_in_background(ab, managed):
     target = managed(_LOGIN_HTML)
     ids = refs(ab, target)
     ab("do", ids["u"], "fill", "--value", "local", "--tab", target)
     ab("do", ids["p"], "press", "Enter", "--tab", target)
-    assert ab("eval", "document.getElementById('welcome').textContent", "--tab", target)["data"]["value"] == "Welcome local"
+    assert (
+        ab("eval", "document.getElementById('welcome').textContent", "--tab", target)["data"]["value"]
+        == "Welcome local"
+    )
 
 
 @pytest.fixture
@@ -240,16 +255,20 @@ def local_site():
             self.send_response(200)
             if self.path == "/download":
                 # Only return our synthetic cookie, never other cookies on the origin.
-                found = next((v.split("=", 1)[1] for v in self.headers.get("Cookie", "").split("; ")
-                              if v.startswith(key + "=")), "empty")
+                found = next(
+                    (v.split("=", 1)[1] for v in self.headers.get("Cookie", "").split("; ") if v.startswith(key + "=")),
+                    "empty",
+                )
                 body = found.encode() + bytes(range(256)) * 1400
                 self.send_header("Content-Type", "application/octet-stream")
             else:
                 self.send_header("Content-Type", "text/html")
-                body = (b"<title>Temporary test</title><button id=inc onclick='window.n=(window.n||0)+1'>"
-                        b"Add</button><input id=secret type=password value=synthetic-value><input id=user>"
-                        b"""<button id=popup onclick="window.open('/popup','_blank')">Popup</button>"""
-                        b"<a id=detached href=/detached target=_blank rel=noopener>Open</a>")
+                body = (
+                    b"<title>Temporary test</title><button id=inc onclick='window.n=(window.n||0)+1'>"
+                    b"Add</button><input id=secret type=password value=synthetic-value><input id=user>"
+                    b"""<button id=popup onclick="window.open('/popup','_blank')">Popup</button>"""
+                    b"<a id=detached href=/detached target=_blank rel=noopener>Open</a>"
+                )
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -293,8 +312,9 @@ def test_context_routes_and_download(ab, managed, local_site, tmp_path):
     assert ab("go", url, code=1)["failure"]["error_class"] == "context_required"
     assert ab("go", url, "--tab", tid)["data"]["contextId"] == cid
     for page, value in [(tid, b"private"), (t, b"empty")]:
-        out = ab("task", "download", url + "download", "--tab", page, "--out-dir", str(tmp_path),
-                 "--filename", "result.bin")["data"]
+        out = ab(
+            "task", "download", url + "download", "--tab", page, "--out-dir", str(tmp_path), "--filename", "result.bin"
+        )["data"]
         expected = value + bytes(range(256)) * 1400
         assert Path(out["path"]).read_bytes() == expected
         assert out["size"] == len(expected) and out["sha256"] == hashlib.sha256(expected).hexdigest()
@@ -326,9 +346,12 @@ def test_context_concurrency(ab, managed, local_site):
         foreign_tabs = ab("tabs", session=foreign)["data"]["tabs"]
         assert {tid, sibling["targetId"]}.isdisjoint(t["id"] for t in foreign_tabs)
         for args in [
-            ("eval", "1", "--tab", tid), ("go", url, "--context", cid),
-            ("target", "adopt", "--target-id", tid), ("close-tab", tid),
-            ("session", "close-context", cid), ("session", "destroy", mine["lease"]["sessionId"], "--force"),
+            ("eval", "1", "--tab", tid),
+            ("go", url, "--context", cid),
+            ("target", "adopt", "--target-id", tid),
+            ("close-tab", tid),
+            ("session", "close-context", cid),
+            ("session", "destroy", mine["lease"]["sessionId"], "--force"),
         ]:
             assert not ab(*args, code=1, session=foreign)["ok"]
         clean = ab("session", "close-context", cid)["data"]
@@ -349,6 +372,7 @@ def test_background_expiry_without_a_follow_up_command(ab, managed, local_site, 
     assert data["lease"]["ttlSec"] == 2
     assert ab("eval", "await new Promise(r=>setTimeout(r,2200));return true", "--tab", tid)["data"]["value"]
     with sqlite3.connect(tmp_path / "state" / "state.sqlite3") as conn:
+
         def updated():
             return conn.execute("SELECT updated_at FROM context_leases WHERE context_id=?", (cid,)).fetchone()
 
@@ -433,7 +457,11 @@ def test_scoped_diff_survives_reorder_but_not_replacement(ab, managed):
     assert [r["ref"] for r in data["refs"]] == ["@e2", "@e3"]
     assert ab(*view)["data"]["refs"] == []
     assert ab("do", "@e1", "click", *tab, code=1)["failure"]["error_class"] == "ref_not_found"
-    ab("eval", """document.querySelector('#panel').insertAdjacentHTML('afterbegin','<button id=new>New</button>')""", *tab)
+    ab(
+        "eval",
+        """document.querySelector('#panel').insertAdjacentHTML('afterbegin','<button id=new>New</button>')""",
+        *tab,
+    )
     ab("do", "@e3", "click", "--no-monitor", *tab)
     assert ab("eval", "window.n", *tab)["data"]["value"] == 1
     assert next(r for r in ab(*view)["data"]["refs"] if r.get("id") == "new")["ref"] == "@e4"
@@ -460,7 +488,11 @@ def test_scoped_text_html_and_errors(ab, managed):
     assert "中文🌿内容" in simple and "Other" not in simple and "hidden-text" not in simple
     ab("do", "@e2", "fill", "confirmed", "--no-monitor", *tab)
     assert ab("do", "@e2", "get", "--no-monitor", *tab)["data"]["result"]["text"] == "confirmed"
-    for selector, error in [("[", "invalid_selector"), ("#absent", "selector_not_found"), ("button", "selector_ambiguous")]:
+    for selector, error in [
+        ("[", "invalid_selector"),
+        ("#absent", "selector_not_found"),
+        ("button", "selector_ambiguous"),
+    ]:
         reply = ab("look", "-s", selector, *tab, code=1)
         assert reply["failure"]["error_class"] == error and "refs" not in reply["data"]
     assert ab("do", "@e3", "click", *tab, code=1)["failure"]["error_class"] == "ref_not_found"
@@ -506,9 +538,18 @@ def test_replaced_form_fields_block_writes(ab, managed, tmp_path):
     f = tmp_path / "sample.txt"
     f.write_text("local fixture")
     ab("eval", "document.querySelector('form').innerHTML=document.querySelector('form').innerHTML", *tab)
-    for name, action, value in [("n", "fill", "wrong"), ("z", "select", "large"), ("f", "upload", str(f)),
-                                ("n", "press", "Enter"), ("g", "hover", "")]:
+    for name, action, value in [
+        ("n", "fill", "wrong"),
+        ("z", "select", "large"),
+        ("f", "upload", str(f)),
+        ("n", "press", "Enter"),
+        ("g", "hover", ""),
+    ]:
         blocked = ab("do", ids[name], action, "--value", value, "--no-monitor", *tab, code=1)
         assert blocked["failure"]["error_class"] == "stale_ref"
-    result = ab("eval", "[document.getElementById('n').value,document.getElementById('z').value,document.getElementById('f').files.length]", *tab)
+    result = ab(
+        "eval",
+        "[document.getElementById('n').value,document.getElementById('z').value,document.getElementById('f').files.length]",
+        *tab,
+    )
     assert result["data"]["value"] == ["", "small", 0]

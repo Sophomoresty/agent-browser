@@ -8,7 +8,9 @@ from agent_browser import live
 from agent_browser.config import LIVE_PORT
 
 
-def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
+def resolve_label_tab(
+    label: str, *, port: int = LIVE_PORT, prefer_tab: str | int | None = None, follow_active: bool = False
+) -> dict[str, Any]:
     """Require one unambiguous candidate, a verified pin or explicit active selection."""
     sessions = _get_sessions(port)
     if not sessions.get("ok"):
@@ -18,7 +20,8 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         available = list({s.get("label") for s in sessions.get("sessions", [])})
         return {"ok": False, "error": f"no sessions for label '{label}'", "available_labels": available}
     scriptable = [
-        s for s in matching
+        s
+        for s in matching
         if not str(s.get("url") or "").startswith(("chrome://", "chrome-extension://", "devtools://"))
     ]
     if follow_active and prefer_tab is None:
@@ -26,8 +29,12 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         chosen = next((s for s in scriptable if str(s.get("id")) == str(active_id)), None)
         if active_id is None or chosen is None:
             return {"ok": False, "error": "active_tab_unavailable", "label": label}
-        return {"ok": True, "pinned": False, "followedActive": True,
-                "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
+        return {
+            "ok": True,
+            "pinned": False,
+            "followedActive": True,
+            "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")},
+        }
     listing = label_tabs(label, port=port)
     if not listing.get("ok") or not isinstance(listing.get("result"), list):
         return {"ok": False, "error": "live_tabs_unavailable", "label": label}
@@ -39,13 +46,22 @@ def resolve_label_tab(label: str, *, port: int = LIVE_PORT, prefer_tab: str | in
         wanted = str(prefer_tab)
         for s in pool:
             if str(s.get("id")) == wanted:
-                return {"ok": True, "pinned": True, "tab": {"id": s["id"], "url": s.get("url", ""), "title": s.get("title", "")}}
+                return {
+                    "ok": True,
+                    "pinned": True,
+                    "tab": {"id": s["id"], "url": s.get("url", ""), "title": s.get("title", "")},
+                }
         ids = [str(s.get("id")) for s in pool]
         return {"ok": False, "error": f"pinned tab '{wanted}' not found for label '{label}'", "available_ids": ids}
     if len(pool) != 1:
         return {"ok": False, "error": "tab_required", "available_ids": [str(s["id"]) for s in pool]}
     chosen = pool[0]
-    return {"ok": True, "pinned": False, "followedActive": False, "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")}}
+    return {
+        "ok": True,
+        "pinned": False,
+        "followedActive": False,
+        "tab": {"id": chosen["id"], "url": chosen.get("url", ""), "title": chosen.get("title", "")},
+    }
 
 
 def _active_tab_id(port: int, label: str) -> Any:
@@ -58,7 +74,16 @@ def _active_tab_id(port: int, label: str) -> Any:
     return active[0] if len(active) == 1 else None
 
 
-def label_eval(label: str, expression: str, *, session_id: str | None = None, port: int = LIVE_PORT, timeout: float = 20.0, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
+def label_eval(
+    label: str,
+    expression: str,
+    *,
+    session_id: str | None = None,
+    port: int = LIVE_PORT,
+    timeout: float = 20.0,
+    prefer_tab: str | int | None = None,
+    follow_active: bool = False,
+) -> dict[str, Any]:
     """Evaluate JS on a tab belonging to the given label."""
     if not session_id:
         tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab, follow_active=follow_active)
@@ -70,7 +95,15 @@ def label_eval(label: str, expression: str, *, session_id: str | None = None, po
     return _send_command(port, session_id, expression, timeout=timeout)
 
 
-def label_navigate(label: str, url: str, *, session_id: str | None = None, port: int = LIVE_PORT, prefer_tab: str | int | None = None, follow_active: bool = False) -> dict[str, Any]:
+def label_navigate(
+    label: str,
+    url: str,
+    *,
+    session_id: str | None = None,
+    port: int = LIVE_PORT,
+    prefer_tab: str | int | None = None,
+    follow_active: bool = False,
+) -> dict[str, Any]:
     """Navigate a tab to a URL via the extension."""
     if not session_id:
         tab = resolve_label_tab(label, port=port, prefer_tab=prefer_tab, follow_active=follow_active)

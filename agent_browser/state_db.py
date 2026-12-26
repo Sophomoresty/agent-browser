@@ -148,25 +148,17 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
-    owned_columns = {
-        str(row[1]) for row in connection.execute("PRAGMA table_info(owned_tabs)").fetchall()
-    }
+    owned_columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(owned_tabs)").fetchall()}
     if "session_id" not in owned_columns:
         try:
-            connection.execute(
-                "ALTER TABLE owned_tabs ADD COLUMN session_id TEXT NOT NULL DEFAULT ''"
-            )
+            connection.execute("ALTER TABLE owned_tabs ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
-    lease_columns = {
-        str(row[1]) for row in connection.execute("PRAGMA table_info(leases)").fetchall()
-    }
+    lease_columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(leases)").fetchall()}
     if "port" not in lease_columns:
         try:
-            connection.execute(
-                "ALTER TABLE leases ADD COLUMN port INTEGER NOT NULL DEFAULT 0"
-            )
+            connection.execute("ALTER TABLE leases ADD COLUMN port INTEGER NOT NULL DEFAULT 0")
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
@@ -189,9 +181,7 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
                     OR (newer.updated_at=older.updated_at AND newer.rowid > older.rowid))
            )"""
     )
-    connection.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS leases_target_unique_idx ON leases(target_id)"
-    )
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS leases_target_unique_idx ON leases(target_id)")
     connection.execute(
         """UPDATE owned_tabs
            SET session_id=COALESCE(
@@ -200,12 +190,9 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
            )
            WHERE session_id=''"""
     )
+    connection.execute("CREATE INDEX IF NOT EXISTS owned_tabs_session_idx ON owned_tabs(session_id, position)")
     connection.execute(
-        "CREATE INDEX IF NOT EXISTS owned_tabs_session_idx ON owned_tabs(session_id, position)"
-    )
-    connection.execute(
-        "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (str(SCHEMA_VERSION),),
     )
 
@@ -446,19 +433,22 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
             (target_id,),
         ).fetchone()
         if existing and str(existing["owner"]) != owner:
-            raise RuntimeError(
-                f"target_owned_by_other_session:{existing['owner']}:{target_id}"
-            )
+            raise RuntimeError(f"target_owned_by_other_session:{existing['owner']}:{target_id}")
         if existing and existing["port"] != port:
             raise RuntimeError(f"target_port_conflict:{existing['port']}:{port}:{target_id}")
         if existing and existing["context_id"] != context_id:
             raise RuntimeError("target_context_mismatch")
-        if context_id and not connection.execute(
-            "SELECT 1 FROM context_leases WHERE context_id=? AND session_id=? AND port=? AND error=''",
-            (context_id, session_id, port),
-        ).fetchone():
+        if (
+            context_id
+            and not connection.execute(
+                "SELECT 1 FROM context_leases WHERE context_id=? AND session_id=? AND port=? AND error=''",
+                (context_id, session_id, port),
+            ).fetchone()
+        ):
             raise RuntimeError("context_lease_mismatch")
-        if connection.execute("SELECT 1 FROM leases WHERE lease_id=? AND target_id<>?", (lease_id, target_id)).fetchone():
+        if connection.execute(
+            "SELECT 1 FROM leases WHERE lease_id=? AND target_id<>?", (lease_id, target_id)
+        ).fetchone():
             raise RuntimeError("target_lease_conflict")
         if existing is None:
             owner_count = int(
@@ -493,12 +483,23 @@ def upsert_lease(lease: dict[str, Any]) -> dict[str, Any]:
                 owner_ppid_start=excluded.owner_ppid_start, updated_at=excluded.updated_at,
                 ttl_sec=excluded.ttl_sec, protected=excluded.protected""",
             (
-                lease_id, target_id, owner, session_id, port, context_id,
-                str(lease.get("purpose") or "general"), str(lease.get("role") or "secondary"),
-                str(lease.get("policy") or "reuse"), str(lease.get("url") or ""), str(lease.get("title") or ""),
-                int(lease.get("ownerPpid") or 0), int(lease.get("ownerPpidStart") or 0),
-                float(lease.get("createdAt") or time.time()), float(lease.get("updatedAt") or time.time()),
-                float(lease.get("ttlSec") or 0), int(bool(lease.get("protected"))),
+                lease_id,
+                target_id,
+                owner,
+                session_id,
+                port,
+                context_id,
+                str(lease.get("purpose") or "general"),
+                str(lease.get("role") or "secondary"),
+                str(lease.get("policy") or "reuse"),
+                str(lease.get("url") or ""),
+                str(lease.get("title") or ""),
+                int(lease.get("ownerPpid") or 0),
+                int(lease.get("ownerPpidStart") or 0),
+                float(lease.get("createdAt") or time.time()),
+                float(lease.get("updatedAt") or time.time()),
+                float(lease.get("ttlSec") or 0),
+                int(bool(lease.get("protected"))),
             ),
         )
         stored = connection.execute(
@@ -514,8 +515,10 @@ def clear_target_refs(connection: sqlite3.Connection, session: str, port: int, t
     where = "WHERE session_id=? AND kind IN ('refs', ?) AND json_extract(value_json, '$.targetId')=?"
     key = (session, f"refs:{port}", tid)
     if context:
-        connection.execute("UPDATE session_state SET value_json=?, updated_at=? " + where,
-                           (_json_dump({"contextGone": context}), time.time(), *key))
+        connection.execute(
+            "UPDATE session_state SET value_json=?, updated_at=? " + where,
+            (_json_dump({"contextGone": context}), time.time(), *key),
+        )
     else:
         connection.execute("DELETE FROM session_state " + where, key)
 
@@ -563,7 +566,11 @@ def import_legacy_targets(targets: list[dict[str, Any]]) -> int:
     with transaction() as connection:
         connection.executemany(
             "INSERT OR IGNORE INTO legacy_targets(target_id,source,metadata_json,discovered_at) VALUES(?,?,?,?)",
-            [(str(item["targetId"]), str(item.get("source") or "v1"), _json_dump(item), now) for item in targets if item.get("targetId")],
+            [
+                (str(item["targetId"]), str(item.get("source") or "v1"), _json_dump(item), now)
+                for item in targets
+                if item.get("targetId")
+            ],
         )
         row = connection.execute("SELECT COUNT(*) FROM legacy_targets").fetchone()
     return int(row[0])
@@ -642,7 +649,7 @@ def observed_tabs(port: int, tabs: list[dict]) -> int:
 def database_info(*, readonly: bool = False) -> dict[str, Any]:
     if readonly and not STATE_DB_FILE.exists():
         return {"path": str(STATE_DB_FILE), "initialized": False}
-    with (inspection() if readonly else read_connection()) as connection:
+    with inspection() if readonly else read_connection() as connection:
         integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
         journal = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
         if readonly and journal == "delete":
@@ -655,4 +662,10 @@ def database_info(*, readonly: bool = False) -> dict[str, Any]:
             name: int(connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
             for name in ("sessions", "leases", "context_leases", "owned_tabs", "events", "legacy_targets")
         }
-    return {"path": str(Path(STATE_DB_FILE)), "schemaVersion": SCHEMA_VERSION, "journalMode": journal, "integrity": integrity, "counts": tables}
+    return {
+        "path": str(Path(STATE_DB_FILE)),
+        "schemaVersion": SCHEMA_VERSION,
+        "journalMode": journal,
+        "integrity": integrity,
+        "counts": tables,
+    }

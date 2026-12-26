@@ -43,7 +43,14 @@ def migrate_legacy_state() -> None:
     backup_dir = STATE_DIR / "migration-backups" / f"v1-{timestamp}"
     backup_dir.mkdir(parents=True, exist_ok=True)
     copied: list[str] = []
-    for path in (BRIDGE_STATE_FILE, OWNERSHIP_FILE, LEASES_FILE, STATE_DIR / "bindings.json", STATE_DIR / "observe-refs.json", STATE_DIR / "events.json"):
+    for path in (
+        BRIDGE_STATE_FILE,
+        OWNERSHIP_FILE,
+        LEASES_FILE,
+        STATE_DIR / "bindings.json",
+        STATE_DIR / "observe-refs.json",
+        STATE_DIR / "events.json",
+    ):
         if not path.is_file():
             continue
         shutil.copy2(path, backup_dir / path.name)
@@ -67,7 +74,9 @@ def migrate_legacy_state() -> None:
         targets[str(item["targetId"])] = {**item, "source": "target-leases.json", "legacyUnowned": True}
     for target_id in legacy_owned if isinstance(legacy_owned, list) else []:
         if target_id:
-            targets.setdefault(str(target_id), {"targetId": str(target_id), "source": "owned-tabs.json", "legacyUnowned": True})
+            targets.setdefault(
+                str(target_id), {"targetId": str(target_id), "source": "owned-tabs.json", "legacyUnowned": True}
+            )
     legacy_count = state_db.import_legacy_targets(list(targets.values()))
     write_json(
         backup_dir / "manifest.json",

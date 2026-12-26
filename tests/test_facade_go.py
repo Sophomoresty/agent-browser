@@ -31,6 +31,7 @@ def test_navigation_check_flags_chrome_error(monkeypatch):
     r = facade_go._navigation_check(1, "T1", expected_url="https://x.example/")
     assert r["ok"] is False and r["error"] == "chrome_error_page"
 
+
 def test_navigation_check_flags_http_status(monkeypatch):
     monkeypatch.setattr(
         facade_go.cdp,
@@ -55,6 +56,7 @@ def test_navigation_check_flags_http_status(monkeypatch):
     r = facade_go._navigation_check(1, "T1", expected_url="https://x.example/")
     assert r["ok"] is False and r["error"] == "http_404"
 
+
 def test_navigation_check_flags_host_mismatch(monkeypatch):
     monkeypatch.setattr(
         facade_go.cdp,
@@ -78,6 +80,7 @@ def test_navigation_check_flags_host_mismatch(monkeypatch):
     )
     r = facade_go._navigation_check(1, "T1", expected_url="https://good.example/")
     assert r["ok"] is False and r["error"] == "url_host_mismatch"
+
 
 def test_navigation_check_allows_sanctioned_cross_domain_redirect(monkeypatch):
     monkeypatch.setattr(
@@ -108,6 +111,7 @@ def test_navigation_check_allows_sanctioned_cross_domain_redirect(monkeypatch):
     )
     assert r["ok"] is True and r["details"]["redirected"] is True
 
+
 def test_execute_do_dispatch_uses_rich_dispatcher(monkeypatch):
     called = {}
 
@@ -118,11 +122,18 @@ def test_execute_do_dispatch_uses_rich_dispatcher(monkeypatch):
     r = facade_go._execute_do_dispatch(1, "T1", "press @e1 Enter", {"refs": refs, "snapshotId": "doc/1"})
     assert r["ok"] is True and called.get("ok") is True
 
+
 def test_cmd_go_envelope_fails_on_navigation_error(monkeypatch):
     monkeypatch.setattr(facade_go, "ensure_tab", lambda *a, **k: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade_go, "wait_ready", lambda *a, **k: {"ok": True, "state": {"url": "chrome-error://chromewebdata/"}})
+    monkeypatch.setattr(
+        facade_go, "wait_ready", lambda *a, **k: {"ok": True, "state": {"url": "chrome-error://chromewebdata/"}}
+    )
     monkeypatch.setattr(facade_go, "_navigation_check", lambda *a, **k: {"ok": False, "error": "chrome_error_page"})
-    monkeypatch.setattr(facade_go, "_snapshot_refs", lambda *a, **k: {"url": "chrome-error://chromewebdata/", "title": "", "refs": [], "counts": {}})
+    monkeypatch.setattr(
+        facade_go,
+        "_snapshot_refs",
+        lambda *a, **k: {"url": "chrome-error://chromewebdata/", "title": "", "refs": [], "counts": {}},
+    )
     monkeypatch.setattr(facade_go, "write_refs", lambda *a, **k: None)
     monkeypatch.setattr(facade_go, "emit", lambda payload: payload)
 
@@ -130,11 +141,14 @@ def test_cmd_go_envelope_fails_on_navigation_error(monkeypatch):
     payload = facade_go.cmd_go(args)
     assert payload["ok"] is False and payload["failure"]["error_class"] == "navigation_failed"
 
+
 def test_cmd_go_includes_target_id_in_envelope(monkeypatch):
     monkeypatch.setattr(facade_go, "ensure_tab", lambda *a, **k: {"ok": True, "tab": {"id": "T1"}})
     monkeypatch.setattr(facade_go, "wait_ready", lambda *a, **k: {"ok": True, "state": {"url": "https://x/"}})
     monkeypatch.setattr(facade_go, "_navigation_check", lambda *a, **k: {"ok": True, "details": {"url": "https://x/"}})
-    monkeypatch.setattr(facade_go, "_snapshot_refs", lambda *a, **k: {"url": "https://x/", "title": "x", "refs": [], "counts": {}})
+    monkeypatch.setattr(
+        facade_go, "_snapshot_refs", lambda *a, **k: {"url": "https://x/", "title": "x", "refs": [], "counts": {}}
+    )
     monkeypatch.setattr(facade_go, "write_refs", lambda *a, **k: None)
     monkeypatch.setattr(facade_go, "emit", lambda payload: payload)
 

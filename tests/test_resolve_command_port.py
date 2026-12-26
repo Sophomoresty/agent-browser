@@ -25,7 +25,9 @@ def test_managed_label_uses_chrome_port(monkeypatch):
 
 def test_running_instance_uses_instance_port(monkeypatch):
     monkeypatch.setattr("agent_browser.instances.load_instances", lambda: {"us": {"port": 19231}})
-    monkeypatch.setattr("agent_browser.instances.running_port_for_label", lambda label: 19231 if label == "us" else None)
+    monkeypatch.setattr(
+        "agent_browser.instances.running_port_for_label", lambda label: 19231 if label == "us" else None
+    )
     route = resolve_command_port(_args(label="us"))
     assert route == {"ok": True, "port": 19231, "live_label": None}
 

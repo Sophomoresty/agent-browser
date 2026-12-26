@@ -1,4 +1,5 @@
 """One on-demand keeper per state database. No network listener, cron job or persistent installation."""
+
 from __future__ import annotations
 
 import os
@@ -34,12 +35,21 @@ def _start() -> None:
             return
         root = str(Path(__file__).resolve().parents[1])
         bootstrap = "import sys; sys.path.insert(0, sys.argv[1]); from agent_browser.context_keeper import run; run(int(sys.argv[2]))"
-        env = {"AGENT_BROWSER_STATE_DIR": str(db.STATE_DIR.resolve()), "AB_SESSION_ID": "context-keeper",
-               "PATH": os.defpath, "NO_PROXY": "127.0.0.1,localhost"}
+        env = {
+            "AGENT_BROWSER_STATE_DIR": str(db.STATE_DIR.resolve()),
+            "AB_SESSION_ID": "context-keeper",
+            "PATH": os.defpath,
+            "NO_PROXY": "127.0.0.1,localhost",
+        }
         subprocess.Popen(
             [sys.executable, "-I", "-B", "-c", bootstrap, root, str(lock.fileno())],
-            cwd=db.STATE_DIR, env=env, start_new_session=True, pass_fds=(lock.fileno(),),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=db.STATE_DIR,
+            env=env,
+            start_new_session=True,
+            pass_fds=(lock.fileno(),),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
 
 
@@ -146,8 +156,12 @@ def _wakeups(lock_fd: int):
         yield lambda seconds: time.sleep(min(POLL, seconds))
         return
     with closing(select.kqueue()) as events:
-        note = select.kevent(lock_fd, filter=select.KQ_FILTER_VNODE,
-                             flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=select.KQ_NOTE_ATTRIB)
+        note = select.kevent(
+            lock_fd,
+            filter=select.KQ_FILTER_VNODE,
+            flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+            fflags=select.KQ_NOTE_ATTRIB,
+        )
         events.control([note], 0, 0)
         yield lambda seconds: events.control(None, 1, seconds)
 
@@ -173,8 +187,11 @@ def run(lock_fd: int) -> None:
                     row = rows.get(lease)
                     if row and not row["context_id"]:
                         continue
-                    if row and not row["error"] and time.monotonic() < next_check[lease] and (
-                        time.time() - row["updated_at"] < row["ttl_sec"]
+                    if (
+                        row
+                        and not row["error"]
+                        and time.monotonic() < next_check[lease]
+                        and (time.time() - row["updated_at"] < row["ttl_sec"])
                     ):
                         continue
                     if row and _sweep(conn, lease, client):
@@ -187,8 +204,9 @@ def run(lock_fd: int) -> None:
                 # Wake on new requests and explicit disposal. Otherwise only
                 # check the nearest expiry or inspect externally closed pages.
                 now, wall = time.monotonic(), time.time()
-                deadline = min(min(next_check[key] - now,
-                                   rows[key]["updated_at"] + rows[key]["ttl_sec"] - wall) for key in live)
+                deadline = min(
+                    min(next_check[key] - now, rows[key]["updated_at"] + rows[key]["ttl_sec"] - wall) for key in live
+                )
                 wait(max(POLL, deadline))
     finally:
         for client in live.values():

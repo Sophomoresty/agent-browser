@@ -137,8 +137,13 @@ def dispatch_input(
                 client.call(method, _timeout=8, **event)
             return value
     except ContextError as exc:
-        return {"ok": False, "error": "input_unconfirmed" if attempted else exc.code, "event": stage,
-                "dispatchAttempted": attempted, "detail": exc.code}
+        return {
+            "ok": False,
+            "error": "input_unconfirmed" if attempted else exc.code,
+            "event": stage,
+            "dispatchAttempted": attempted,
+            "detail": exc.code,
+        }
 
 
 def eval_tab(

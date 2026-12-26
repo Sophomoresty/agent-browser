@@ -40,11 +40,7 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     )
     if isinstance(state.get("stealth"), dict):
         state["stealth"]["active"] = bool(stealth_requested and stealth_ready)
-    recovery = (
-        "br bridge-up --force-restart --stealth"
-        if stealth_requested
-        else "br bridge-up --force-restart"
-    )
+    recovery = "br bridge-up --force-restart --stealth" if stealth_requested else "br bridge-up --force-restart"
     missing = (
         launch.get("missingStealthFlags")
         if stealth_requested and not stealth_ready
@@ -58,7 +54,16 @@ def cmd_bridge_up(args: argparse.Namespace) -> int:
     symptoms = (
         [str(window.get("error") or "managed Chrome visibility change failed")]
         if not visibility_ok
-        else (missing or [str(state.get("error") or state.get("live", {}).get("error") or "managed Chrome launch diagnostics not ready")])
+        else (
+            missing
+            or [
+                str(
+                    state.get("error")
+                    or state.get("live", {}).get("error")
+                    or "managed Chrome launch diagnostics not ready"
+                )
+            ]
+        )
     )
     failure = None if ok else {"error_class": error_class, "symptoms": symptoms, "recovery": {"command": recovery}}
     return emit(
@@ -98,7 +103,8 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
         and bool(ext.get("ok"))
         and bool(launch.get("ok"))
         and agent_ready
-        and same_browser and probe_ok
+        and same_browser
+        and probe_ok
     )
     data = {
         "port": args.port,
@@ -151,8 +157,12 @@ def cmd_chrome_visibility(args: argparse.Namespace) -> int:
         instance_port = running_port_for_label(label)
         if instance_port:
             if load_instances().get(label, {}).get("headless"):
-                return fail(command, "headless instance has no window", error_class="headless_instance",
-                            recovery="br instance-list")
+                return fail(
+                    command,
+                    "headless instance has no window",
+                    error_class="headless_instance",
+                    recovery="br instance-list",
+                )
             port = instance_port
         elif label != "managed":
             return fail(

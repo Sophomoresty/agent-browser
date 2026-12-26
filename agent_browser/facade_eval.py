@@ -32,10 +32,19 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
     if label:
         from agent_browser.label_route import label_eval
+
         prefer_tab = getattr(args, "tab", None)
-        result = label_eval(label, expression, timeout=timeout, prefer_tab=prefer_tab, follow_active=bool(getattr(args, "active", False)))
+        result = label_eval(
+            label,
+            expression,
+            timeout=timeout,
+            prefer_tab=prefer_tab,
+            follow_active=bool(getattr(args, "active", False)),
+        )
         data = {"value": result.get("result")} if result.get("ok") else dict(result)
-        return emit(make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data))
+        return emit(
+            make(result.get("ok", False), "eval", "eval done" if result.get("ok") else "eval failed", data=data)
+        )
 
     pinned = getattr(args, "tab", None)
     tab_result = ensure_tab(port, target_id=pinned) if pinned else ensure_tab(port)
@@ -152,7 +161,7 @@ def _has_top_level_semicolon(s: str) -> bool:
     depth = 0
     i = 0
     n = len(s)
-    quote = None # active string delimiter: ' " `
+    quote = None  # active string delimiter: ' " `
     while i < n:
         c = s[i]
         if quote:

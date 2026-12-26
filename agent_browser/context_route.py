@@ -1,4 +1,5 @@
 """Apply the same owner, browser generation and expiry checks before every page operation."""
+
 from __future__ import annotations
 
 import argparse
@@ -15,8 +16,22 @@ from agent_browser.process_fingerprint import session_owner_str
 from agent_browser.target_lifecycle import lease_for_target
 
 PAGE_COMMANDS = {
-    "go", "look", "do", "fetch", "eval", "wait", "screenshot", "browser-cdp-command", "task",
-    "open-new-tab", "new-tab", "close-tab", "target", "session", "tabs", "list-tabs",
+    "go",
+    "look",
+    "do",
+    "fetch",
+    "eval",
+    "wait",
+    "screenshot",
+    "browser-cdp-command",
+    "task",
+    "open-new-tab",
+    "new-tab",
+    "close-tab",
+    "target",
+    "session",
+    "tabs",
+    "list-tabs",
 }
 
 
@@ -51,10 +66,10 @@ def _inspect(args: argparse.Namespace) -> None:
         return
     args.contexts = list(ours.values())
     args.visible_targets = {
-        tid for tid, tab in targets.items()
-        if tab["type"] == "page" and (
-            tab.get("browserContextId") not in isolated or tab.get("browserContextId") in ours
-        )
+        tid
+        for tid, tab in targets.items()
+        if tab["type"] == "page"
+        and (tab.get("browserContextId") not in isolated or tab.get("browserContextId") in ours)
     }
     # /json/list can include service workers belonging to another context.
     # Filter the actual reply against this exact snapshot before returning it.
@@ -156,7 +171,16 @@ def dispatch(args: argparse.Namespace) -> int:
         data = {"error": exc.code, "port": args.port, **exc.data}
         if row is not None:
             data["contextId"] = row["context_id"]
-        return emit(make(False, args.command, exc.code, data=data, failure={
-            "stage": "context", "error_class": exc.code,
-            "recovery": {"command": f"br tabs --port {args.port}"},
-        }))
+        return emit(
+            make(
+                False,
+                args.command,
+                exc.code,
+                data=data,
+                failure={
+                    "stage": "context",
+                    "error_class": exc.code,
+                    "recovery": {"command": f"br tabs --port {args.port}"},
+                },
+            )
+        )

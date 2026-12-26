@@ -11,8 +11,22 @@ from .envelope import fail
 ACTIVE_COMMANDS = frozenset({"go", "do", "look", "eval", "fetch"})
 TAB_COMMANDS = ACTIVE_COMMANDS | {"wait", "screenshot", "browser-cdp-command", "task"}
 MANAGED_COMMANDS = frozenset({"open-new-tab", "new-tab", "close-tab", "target", "task", "session"})
-USER_COMMANDS = frozenset({"doctor", "bridge-health", "tabs", "list-tabs", "go", "look", "do",
-                           "eval", "fetch", "screenshot", "release", "browser-cdp-command"})
+USER_COMMANDS = frozenset(
+    {
+        "doctor",
+        "bridge-health",
+        "tabs",
+        "list-tabs",
+        "go",
+        "look",
+        "do",
+        "eval",
+        "fetch",
+        "screenshot",
+        "release",
+        "browser-cdp-command",
+    }
+)
 LABEL_COMMANDS = TAB_COMMANDS | MANAGED_COMMANDS | {"tabs", "list-tabs", "chrome-show", "chrome-hide"}
 
 
@@ -100,21 +114,40 @@ def build_parser() -> argparse.ArgumentParser:
             existing_parents.append(common)
         child = _orig_add(name, *a, parents=existing_parents, **kw)
         # Keep explicit JSON errors for unsupported routes, but never advertise them.
-        child.add_argument("--label", action=_ExactRoute,
-                           help="Route to managed or a running instance"
-                           if name in LABEL_COMMANDS else argparse.SUPPRESS)
-        child.add_argument("--tab", action=_ExactRoute,
-                           help="Pin the exact page leased by this session" if name in TAB_COMMANDS or name == "release" else argparse.SUPPRESS)
-        child.add_argument("--active", action="store_true",
-                           help="Confirm acquisition of a specific active --user tab with go --tab" if name == "go" else argparse.SUPPRESS)
+        child.add_argument(
+            "--label",
+            action=_ExactRoute,
+            help="Route to managed or a running instance" if name in LABEL_COMMANDS else argparse.SUPPRESS,
+        )
+        child.add_argument(
+            "--tab",
+            action=_ExactRoute,
+            help="Pin the exact page leased by this session"
+            if name in TAB_COMMANDS or name == "release"
+            else argparse.SUPPRESS,
+        )
+        child.add_argument(
+            "--active",
+            action="store_true",
+            help="Confirm acquisition of a specific active --user tab with go --tab"
+            if name == "go"
+            else argparse.SUPPRESS,
+        )
         if name in USER_COMMANDS or name == "web":
-            child.add_argument("--user", action="store_true", default=argparse.SUPPRESS,
-                               help="Use the user's Chrome via TMWD")
-            child.add_argument("--profile", dest="inner_profile", action=_ExactRoute, default=argparse.SUPPRESS,
-                               metavar="PROFILE", help="Exact connected TMWD profile ID or name")
+            child.add_argument(
+                "--user", action="store_true", default=argparse.SUPPRESS, help="Use the user's Chrome via TMWD"
+            )
+            child.add_argument(
+                "--profile",
+                dest="inner_profile",
+                action=_ExactRoute,
+                default=argparse.SUPPRESS,
+                metavar="PROFILE",
+                help="Exact connected TMWD profile ID or name",
+            )
         return child
 
-    sub.add_parser = _add_with_common # type: ignore[assignment]
+    sub.add_parser = _add_with_common  # type: ignore[assignment]
 
     for name in ("schema", "help"):
         p = sub.add_parser(name)
@@ -156,9 +189,12 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_instance_list,
         cmd_instance_up,
     )
+
     p = sub.add_parser("instance-up")
     p.add_argument("--name", required=True, help="Instance name (becomes the --label for routing)")
-    p.add_argument("--proxy", default=None, help="Proxy URL (socks5://... or http://...). Each instance can use a different exit.")
+    p.add_argument(
+        "--proxy", default=None, help="Proxy URL (socks5://... or http://...). Each instance can use a different exit."
+    )
     visibility = p.add_mutually_exclusive_group()
     visibility.add_argument("--visible", action="store_true", help="Keep the browser visible (default)")
     visibility.add_argument("--hidden", action="store_true", help="Hide the window when explicitly requested")
@@ -171,7 +207,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("instance-list")
     p.set_defaults(func=cmd_instance_list)
     p = sub.add_parser("instance-gc")
-    p.add_argument("--idle-min", type=float, default=120.0, help="Stop instances with no lease activity for this many minutes")
+    p.add_argument(
+        "--idle-min", type=float, default=120.0, help="Stop instances with no lease activity for this many minutes"
+    )
     p.add_argument("--dry-run", action="store_true", help="Report what would stop without stopping")
     p.add_argument("--exclude", default="", help="Comma-separated instance names to keep")
     p.set_defaults(func=cmd_instance_gc)
@@ -186,6 +224,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("release", help="Return a tab leased via --user without closing it")
     p.add_argument("--close-created", action="store_true", help="Only close an inactive tab created by this session")
     from agent_browser.web_facade import cmd_web
+
     p.set_defaults(func=cmd_web)
     p = sub.add_parser("close-tab")
     p.add_argument("target_id")
@@ -205,7 +244,14 @@ def build_parser() -> argparse.ArgumentParser:
     task_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="task_command", required=True)
     td = task_sub.add_parser("download")
     td.add_argument("url")
-    td.add_argument("--tab", dest="inner_tab", metavar="TAB", action=_ExactRoute, default=argparse.SUPPRESS, help="Fetch with this exact leased page and its credentials")
+    td.add_argument(
+        "--tab",
+        dest="inner_tab",
+        metavar="TAB",
+        action=_ExactRoute,
+        default=argparse.SUPPRESS,
+        help="Fetch with this exact leased page and its credentials",
+    )
     destination = td.add_mutually_exclusive_group(required=True)
     destination.add_argument("--out-dir")
     destination.add_argument("-o", "--output")
@@ -247,11 +293,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("go")
     p.add_argument("url")
-    p.add_argument("--allow-user-navigation", action="store_true",
-                   help="Allow changing the URL of an explicitly pinned --user tab")
+    p.add_argument(
+        "--allow-user-navigation", action="store_true", help="Allow changing the URL of an explicitly pinned --user tab"
+    )
     p.add_argument("--do", default=None, dest="do")
     p.add_argument("--wait", default=None, dest="wait_for")
-    p.add_argument("--new-tab", action="store_true", help="Open a secondary leased tab instead of reusing the session primary")
+    p.add_argument(
+        "--new-tab", action="store_true", help="Open a secondary leased tab instead of reusing the session primary"
+    )
     p.add_argument("--limit", type=int, default=80, help="Maximum interactive refs to collect and return")
     p.add_argument("--context", help="new = disposable storage, ID = this session's context, default = shared profile")
     p.add_argument("--context-ttl", type=int, help="Idle seconds for --context new (default 1800)")
@@ -261,7 +310,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--selector", "-s", help="Scope to one matching CSS root, including the root")
     p.add_argument("--diff", action="store_true", help="Return changed refs and removed IDs since the same observation")
     p.add_argument("--depth", "-d", type=int, default=0, help="AX tree depth with --a11y (0 = unlimited)")
-    p.add_argument("--limit", type=int, help="Max refs or AX rows (80), text characters (4000) or simplified HTML characters (12000)")
+    p.add_argument(
+        "--limit",
+        type=int,
+        help="Max refs or AX rows (80), text characters (4000) or simplified HTML characters (12000)",
+    )
     p.add_argument("--all", action="store_true", help="Include non-interactive AX rows with --a11y")
     views = p.add_mutually_exclusive_group()
     views.add_argument("--text", action="store_true", help="Read visible text in the selected scope, preserving refs")
@@ -277,7 +330,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--wait", default=None, help="After the action, wait for @eN or a CSS selector to appear (max 10s)")
     p.add_argument("--frame", default=None, help="Run the action inside the iframe matched by this CSS selector")
     monitoring = p.add_mutually_exclusive_group()
-    monitoring.add_argument("--monitor", dest="monitor", action="store_true", default=True, help="Report DOM changes (default on)")
+    monitoring.add_argument(
+        "--monitor", dest="monitor", action="store_true", default=True, help="Report DOM changes (default on)"
+    )
     monitoring.add_argument("--no-monitor", dest="monitor", action="store_false", help="Skip DOM change monitoring")
     p.add_argument("--batch", default=None, help='JSON array of steps: [{"ref":"@e1","action":"fill","value":"x"},...]')
     p.add_argument("--port", type=int, default=FACADE_PORT)
@@ -313,7 +368,11 @@ def build_parser() -> argparse.ArgumentParser:
     wc = web_sub.add_parser("click")
     wc.add_argument("text")
     wc.add_argument("--tag", default=None)
-    wc.add_argument("--trusted", action="store_true", help="Use the debugger click channel; on sensitive hosts only when explicitly asked")
+    wc.add_argument(
+        "--trusted",
+        action="store_true",
+        help="Use the debugger click channel; on sensitive hosts only when explicitly asked",
+    )
     wc.set_defaults(func=cmd_web)
     wf = web_sub.add_parser("fill")
     wf.add_argument("match")
@@ -327,8 +386,14 @@ def build_parser() -> argparse.ArgumentParser:
     wrel = web_sub.add_parser("release")
     wrel.set_defaults(func=cmd_web)
     for child in web_sub.choices.values():
-        child.add_argument("--profile", dest="web_profile", action=_ExactRoute, default=argparse.SUPPRESS,
-                           metavar="PROFILE", help="Exact TMWD profile ID or name")
+        child.add_argument(
+            "--profile",
+            dest="web_profile",
+            action=_ExactRoute,
+            default=argparse.SUPPRESS,
+            metavar="PROFILE",
+            help="Exact TMWD profile ID or name",
+        )
         child.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
     # Shared-Chrome session commands.
@@ -353,8 +418,14 @@ def build_parser() -> argparse.ArgumentParser:
     sd.set_defaults(func=_cmd_session)
     for group in (target_sub, task_sub, ss):
         for command in group.choices.values():
-            command.add_argument("--label", dest="inner_label", action=_ExactRoute, default=argparse.SUPPRESS,
-                                 metavar="LABEL", help="Managed Chrome or a running named instance")
+            command.add_argument(
+                "--label",
+                dest="inner_label",
+                action=_ExactRoute,
+                default=argparse.SUPPRESS,
+                metavar="LABEL",
+                help="Managed Chrome or a running named instance",
+            )
 
     # Proxy commands
     def _cmd_proxy(args):

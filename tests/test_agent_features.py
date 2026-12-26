@@ -21,13 +21,21 @@ def _do_args(batch=None, ref=None, action="click", value=None):
 @pytest.fixture
 def _stub_do(monkeypatch):
     monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade_do, "read_refs", lambda **k: {"targetId": "T1", "snapshotId": "doc/1", "refs": [{"ref": "@e1"}, {"ref": "@e2"}]})
+    monkeypatch.setattr(
+        facade_do,
+        "read_refs",
+        lambda **k: {"targetId": "T1", "snapshotId": "doc/1", "refs": [{"ref": "@e1"}, {"ref": "@e2"}]},
+    )
     monkeypatch.setattr(facade_do, "append_event", lambda *a, **k: None)
 
 
 def test_do_batch_runs_all_steps(_stub_do, monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, val: calls.append((action, val)) or {"ok": True, "tag": "a"})
+    monkeypatch.setattr(
+        facade_do,
+        "_execute_do",
+        lambda port, tid, obj, action, val: calls.append((action, val)) or {"ok": True, "tag": "a"},
+    )
     facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"fill","value":"x"}]'))
     out = capsys.readouterr().out
     assert calls == [("click", None), ("fill", "x")] and "2/2 ok" in out
@@ -37,16 +45,18 @@ def test_do_batch_stops_on_failure(_stub_do, monkeypatch, capsys):
     monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, val: {"ok": False, "error": "boom"})
     facade_do.cmd_do(_do_args(batch='[{"ref":"@e1","action":"click"},{"ref":"@e2","action":"click"}]'))
     out = capsys.readouterr().out
-    assert "0/2 ok" in out # second step not attempted after first fails
+    assert "0/2 ok" in out  # second step not attempted after first fails
 
 
 def test_do_batch_continue_on_error(_stub_do, monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(facade_do, "_execute_do", lambda port, tid, obj, action, val: seen.append(action) or {"ok": False, "error": "x"})
+    monkeypatch.setattr(
+        facade_do, "_execute_do", lambda port, tid, obj, action, val: seen.append(action) or {"ok": False, "error": "x"}
+    )
     facade_do.cmd_do(
         _do_args(batch='[{"ref":"@e1","action":"click","continueOnError":true},{"ref":"@e2","action":"click"}]')
     )
-    assert len(seen) == 2 # both attempted despite first failing
+    assert len(seen) == 2  # both attempted despite first failing
 
 
 def test_do_batch_invalid_json(_stub_do, capsys):

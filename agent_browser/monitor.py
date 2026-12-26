@@ -47,9 +47,7 @@ def start_monitor(port: int, target_id: str, *, interval_ms: int = 400) -> bool:
     """Inject change_monitor.js and snapshot the baseline. Returns True only when
     the monitor actually started (its _state exists), not merely that the eval ran."""
     inject = _load_monitor_js()
-    expr = (
-        f"{inject}\n;(window.__ab_mon ? (window.__ab_mon.start({interval_ms}), Boolean(window.__ab_mon._state)) : false)"
-    )
+    expr = f"{inject}\n;(window.__ab_mon ? (window.__ab_mon.start({interval_ms}), Boolean(window.__ab_mon._state)) : false)"
     res = _eval(port, target_id, expr, timeout=_MON_TIMEOUT)
     return bool(res.get("ok") and res.get("value") is True)
 

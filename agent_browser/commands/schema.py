@@ -32,8 +32,13 @@ def _describe(topic: list[str]) -> int:
     for word in topic:
         child = subcommands(parser).get(word)
         if child is None:
-            return fail("schema", "unknown command path", error_class="unknown_command",
-                        recovery=f"{TOOL_NAME} schema", exit_code=2)
+            return fail(
+                "schema",
+                "unknown command path",
+                error_class="unknown_command",
+                recovery=f"{TOOL_NAME} schema",
+                exit_code=2,
+            )
         parser = child
 
     data: dict = {"command": " ".join(topic)}
@@ -64,8 +69,10 @@ def _describe(topic: list[str]) -> int:
             for group in parser._mutually_exclusive_groups
         ]
     from agent_browser.parser import USER_COMMANDS
+
     if topic[0] in USER_COMMANDS:
         from agent_browser.web_facade import user_schema
+
         data["user"] = user_schema(topic[0])
     if topic == ["do"]:
         from agent_browser.facade_do import KNOWN_ACTIONS
@@ -148,17 +155,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "launchAgentReady": launch_ready,
         "tabCount": len(cdp.tabs(BRIDGE_PORT)),
         "managedExtension": ext,
-        "launch": {k: launch[k] for k in ("ok", "agentReady", "port", "missingAgentFlags", "visibleMode", "headless")
-                   if k in launch},
+        "launch": {
+            k: launch[k]
+            for k in ("ok", "agentReady", "port", "missingAgentFlags", "visibleMode", "headless")
+            if k in launch
+        },
         "maxOwnedTabs": MAX_OWNED_TABS,
         "stateDatabase": database,
     }
-    ok = devtools and bool(ext.get("ok")) and launch_ready and (database.get("initialized") is False or database.get("integrity") == "ok")
-    recovery = (
-        "br bridge-up --force-restart"
-        if devtools and launch.get("ok") and not launch_ready
-        else "br bridge-up"
+    ok = (
+        devtools
+        and bool(ext.get("ok"))
+        and launch_ready
+        and (database.get("initialized") is False or database.get("integrity") == "ok")
     )
+    recovery = "br bridge-up --force-restart" if devtools and launch.get("ok") and not launch_ready else "br bridge-up"
     error_class = (
         "stale_launch_flags"
         if devtools and launch.get("ok") and not launch_ready
@@ -212,28 +223,41 @@ def cmd_self_test(args: argparse.Namespace) -> int:
         },
         {
             "name": "sqlite_wal_integrity",
-            "ok": database.get("initialized") is False or (
-                database.get("integrity") == "ok" and database.get("journalMode") == "wal"
-            ),
+            "ok": database.get("initialized") is False
+            or (database.get("integrity") == "ok" and database.get("journalMode") == "wal"),
             "detail": database,
         },
-        {"name": "non_default_session_identity", "ok": bool(SESSION_ID) and SESSION_ID != "default", "sessionId": SESSION_ID},
+        {
+            "name": "non_default_session_identity",
+            "ok": bool(SESSION_ID) and SESSION_ID != "default",
+            "sessionId": SESSION_ID,
+        },
         {
             "name": "page_handlers_registered",
-            "ok": all(name in registered and callable(registered[name].get_default("func"))
-                      for name in ("go", "look", "do", "eval", "fetch", "wait", "release")),
+            "ok": all(
+                name in registered and callable(registered[name].get_default("func"))
+                for name in ("go", "look", "do", "eval", "fetch", "wait", "release")
+            ),
         },
         {
             "name": "target_handlers_registered",
-            "ok": all(f"target {name}" in schema and name in target and callable(target[name].get_default("func"))
-                      for name in ("current", "adopt")),
+            "ok": all(
+                f"target {name}" in schema and name in target and callable(target[name].get_default("func"))
+                for name in ("current", "adopt")
+            ),
         },
     ]
     ok = all(c["ok"] for c in checks)
     return emit(
-        make(ok, "self-test", f"{sum(c['ok'] for c in checks)}/{len(checks)} checks passed", data={"checks": checks},
-             failure=None if ok else {"error_class": "self_test_failed",
-                                      "symptoms": [c["name"] for c in checks if not c["ok"]]}),
+        make(
+            ok,
+            "self-test",
+            f"{sum(c['ok'] for c in checks)}/{len(checks)} checks passed",
+            data={"checks": checks},
+            failure=None
+            if ok
+            else {"error_class": "self_test_failed", "symptoms": [c["name"] for c in checks if not c["ok"]]},
+        ),
     )
 
 

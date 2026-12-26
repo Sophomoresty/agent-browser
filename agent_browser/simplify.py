@@ -5,19 +5,11 @@ from __future__ import annotations
 import re
 from html.parser import HTMLParser
 
-_VOID = frozenset(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"])
+_VOID = frozenset(
+    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+)
 _REMOVE_TAGS = frozenset(
-    [
-        "script",
-        "style",
-        "svg",
-        "noscript",
-        "iframe",
-        "template",
-        "link",
-        "meta",
-        "head",
-        "comment"]
+    ["script", "style", "svg", "noscript", "iframe", "template", "link", "meta", "head", "comment"]
 )
 
 _SEMANTIC_TAGS = frozenset(
@@ -54,7 +46,8 @@ _SEMANTIC_TAGS = frozenset(
         "figcaption",
         "blockquote",
         "code",
-        "pre"]
+        "pre",
+    ]
 )
 
 _KEEP_ATTRS = frozenset(
@@ -72,7 +65,8 @@ _KEEP_ATTRS = frozenset(
         "method",
         "title",
         "data-e2e",
-        "data-testid"]
+        "data-testid",
+    ]
 )
 
 
@@ -86,8 +80,14 @@ class _SimplifyParser(HTMLParser):
         tag_lower = tag.lower()
         attr_dict = dict(attrs)
         style = re.sub(r"\s+", "", attr_dict.get("style") or "").lower()
-        if (self._skip_stack or tag_lower in _REMOVE_TAGS or attr_dict.get("aria-hidden") == "true"
-                or "hidden" in attr_dict or "display:none" in style or "visibility:hidden" in style):
+        if (
+            self._skip_stack
+            or tag_lower in _REMOVE_TAGS
+            or attr_dict.get("aria-hidden") == "true"
+            or "hidden" in attr_dict
+            or "display:none" in style
+            or "visibility:hidden" in style
+        ):
             # Void tags such as meta or input never receive a closing tag.
             if tag_lower not in _VOID:
                 self._skip_stack.append(tag_lower)

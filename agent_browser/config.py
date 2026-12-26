@@ -20,6 +20,7 @@ TOOL_NAME = "br"
 VERSION = "2.0.0"
 HOME = Path.home()
 
+
 def _infer_windows_home() -> Path:
     explicit = os.environ.get("AGENT_BROWSER_WINDOWS_HOME")
     if explicit:
@@ -29,7 +30,8 @@ def _infer_windows_home() -> Path:
         os.environ.get("AGENT_BROWSER_WINDOWS_USER"),
         os.environ.get("USERNAME"),
         os.environ.get("USER"),
-        HOME.name]
+        HOME.name,
+    ]
     if users_root.is_dir():
         entries = [p for p in users_root.iterdir() if p.is_dir()]
         for name in preferred:
@@ -91,9 +93,7 @@ CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
 LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))
 USER_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_USER_CHROME_PROFILE", "Default")
 if IS_DARWIN:
-    _default_user_cookies = (
-        HOME / "Library/Application Support/Google/Chrome" / USER_CHROME_PROFILE / "Cookies"
-    )
+    _default_user_cookies = HOME / "Library/Application Support/Google/Chrome" / USER_CHROME_PROFILE / "Cookies"
 else:
     _default_user_cookies = (
         WINDOWS_HOME / "AppData/Local/Google/Chrome/User Data" / USER_CHROME_PROFILE / "Network/Cookies"

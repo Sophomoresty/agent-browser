@@ -70,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         args.user = True
     if args.user:
         from agent_browser.web_facade import validate_user_args
+
         invalid = validate_user_args(args, argv)
         if invalid:
             return fail("args", invalid, error_class="invalid_args", exit_code=2)
@@ -77,9 +78,14 @@ def main(argv: list[str] | None = None) -> int:
         return fail("args", "user profile operations require --user", error_class="invalid_args", exit_code=2)
     if command == "do" and args.frame and args.wait:
         return fail("args", "frame actions require a separate wait", error_class="invalid_args", exit_code=2)
-    if command == "do" and args.batch is not None and any(
-            arg is not None for arg in (args.ref, args.positional_value, args.value, args.wait, args.frame)):
-        return fail("args", "do --batch takes step arguments inside the JSON array", error_class="invalid_args", exit_code=2)
+    if (
+        command == "do"
+        and args.batch is not None
+        and any(arg is not None for arg in (args.ref, args.positional_value, args.value, args.wait, args.frame))
+    ):
+        return fail(
+            "args", "do --batch takes step arguments inside the JSON array", error_class="invalid_args", exit_code=2
+        )
     if command == "session" and args.session_command == "destroy":
         args.scoped_destroy = bool(args.label or args.port is not None)
     if command == "look" and args.limit is None:
@@ -90,18 +96,40 @@ def main(argv: list[str] | None = None) -> int:
         from agent_browser.facade_common import LIVE_LABELS
 
         scoped = args.selector is not None or args.diff
-        if (args.selector is not None and not args.selector.strip()
-                or scoped and args.a11y or args.diff and (args.text or args.simplified)
-                or args.depth < 0 or (args.depth or args.all) and not args.a11y
-                or args.label in LIVE_LABELS and (scoped or args.a11y or args.simplified or args.text)):
-            return fail("args", "incompatible look options", error_class="invalid_args",
-                        recovery=f"{TOOL_NAME} schema look", exit_code=2)
+        if (
+            args.selector is not None
+            and not args.selector.strip()
+            or scoped
+            and args.a11y
+            or args.diff
+            and (args.text or args.simplified)
+            or args.depth < 0
+            or (args.depth or args.all)
+            and not args.a11y
+            or args.label in LIVE_LABELS
+            and (scoped or args.a11y or args.simplified or args.text)
+        ):
+            return fail(
+                "args",
+                "incompatible look options",
+                error_class="invalid_args",
+                recovery=f"{TOOL_NAME} schema look",
+                exit_code=2,
+            )
     context = getattr(args, "context", None)
     ttl = getattr(args, "context_ttl", None)
-    if (context is not None and (args.tab or args.active or (context == "new" and args.new_tab))
-            or ttl is not None and (context != "new" or not 1 <= ttl <= 86400)):
-        return fail("args", "conflicting --context selector or invalid idle seconds (1-86400 with new)",
-                    error_class="invalid_args", exit_code=2)
+    if (
+        context is not None
+        and (args.tab or args.active or (context == "new" and args.new_tab))
+        or ttl is not None
+        and (context != "new" or not 1 <= ttl <= 86400)
+    ):
+        return fail(
+            "args",
+            "conflicting --context selector or invalid idle seconds (1-86400 with new)",
+            error_class="invalid_args",
+            exit_code=2,
+        )
     for selector in ("tab", "label", "target_id", "context", "context_id"):
         value = getattr(args, selector, None)
         if value is not None and not str(value).strip():
@@ -110,10 +138,13 @@ def main(argv: list[str] | None = None) -> int:
         from agent_browser.facade_common import LIVE_LABELS
 
         if command not in ACTIVE_COMMANDS or getattr(args, "label", None) not in LIVE_LABELS:
-            return fail("args", "--active requires a supported live page command", error_class="invalid_args", exit_code=2)
+            return fail(
+                "args", "--active requires a supported live page command", error_class="invalid_args", exit_code=2
+            )
     if getattr(args, "tab", None) and (
         (command not in TAB_COMMANDS and command != "release")
-        or getattr(args, "new_tab", False) or (getattr(args, "active", False) and not args.user)
+        or getattr(args, "new_tab", False)
+        or (getattr(args, "active", False) and not args.user)
         or getattr(args, "target_id", None) not in (None, args.tab)
     ):
         return fail("args", "conflicting or unsupported --tab selector", error_class="invalid_args", exit_code=2)
@@ -156,9 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.user:
             from agent_browser.web_facade import cmd_web
+
             return cmd_web(args)
         if command in {"doctor", "self-test", "bridge-health", "instance-list"} or (
-                command == "proxy" and args.proxy_command == "get"):
+            command == "proxy" and args.proxy_command == "get"
+        ):
             return int(args.func(args) or 0)
         if command not in {"schema", "help", "version"}:
             from agent_browser.state import migrate_legacy_state

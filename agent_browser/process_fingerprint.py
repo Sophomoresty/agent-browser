@@ -8,6 +8,7 @@ session-id that stays constant across multiple ab calls in the same agent.
 ppid fingerprint is retained for diagnostics only — it is no longer used
 as a lease ownership key.
 """
+
 from __future__ import annotations
 
 import os

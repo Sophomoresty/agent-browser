@@ -35,4 +35,5 @@ __all__ = [
     "_looks_like_statements",
     "_has_top_level_semicolon",
     "_exc_text",
-    "_clarify_eval_error"]
+    "_clarify_eval_error",
+]

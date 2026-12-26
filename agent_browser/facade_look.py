@@ -21,8 +21,15 @@ def cmd_look(args: argparse.Namespace) -> int:
 
     if label:
         from agent_browser.label_route import label_eval
+
         js = "JSON.stringify({url:location.href,title:document.title,text:(document.body&&document.body.innerText||'').slice(0,3000)})"
-        result = label_eval(label, js, timeout=10.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
+        result = label_eval(
+            label,
+            js,
+            timeout=10.0,
+            prefer_tab=getattr(args, "tab", None),
+            follow_active=bool(getattr(args, "active", False)),
+        )
         return emit(make(result.get("ok", False), "look", "ok" if result.get("ok") else "failed", data=result))
 
     pinned = getattr(args, "tab", None)
@@ -40,9 +47,14 @@ def cmd_look(args: argparse.Namespace) -> int:
 
 def snapshot_state(target: str, snap: dict, limit: int, selector: str = "") -> dict:
     return {
-        "targetId": target, "url": snap.get("url", ""), "refs": snap.get("refs", []),
-        "documentId": snap.get("documentId", ""), "snapshotId": snap.get("snapshotId", ""),
-        "limit": limit, "selector": selector, "generated_at": time.time(),
+        "targetId": target,
+        "url": snap.get("url", ""),
+        "refs": snap.get("refs", []),
+        "documentId": snap.get("documentId", ""),
+        "snapshotId": snap.get("snapshotId", ""),
+        "limit": limit,
+        "selector": selector,
+        "generated_at": time.time(),
     }
 
 
@@ -82,8 +94,9 @@ def _look_simphtml(args: argparse.Namespace, port: int, tab: dict) -> int:
         data = {"targetId": target, **({"matches": matches} if matches is not None else {})}
         if not view:
             write_refs(snapshot_state(target, {}, limit, selector), port=port)
-        return emit(make(False, "look", "snapshot failed", data=data,
-                         failure={"stage": "snapshot", "error_class": error}))
+        return emit(
+            make(False, "look", "snapshot failed", data=data, failure={"stage": "snapshot", "error_class": error})
+        )
 
     snap = result["snapshot"]
     if view:
@@ -95,9 +108,13 @@ def _look_simphtml(args: argparse.Namespace, port: int, tab: dict) -> int:
 
             raw = snap["html"]
             simple = simplify_html(raw)
-            data.update(simplified=simple[:limit], truncated=len(simple) > limit,
-                        reduction=f"{estimate_token_reduction(raw, simple):.0%}",
-                        original_chars=len(raw), simplified_chars=len(simple))
+            data.update(
+                simplified=simple[:limit],
+                truncated=len(simple) > limit,
+                reduction=f"{estimate_token_reduction(raw, simple):.0%}",
+                original_chars=len(raw),
+                simplified_chars=len(simple),
+            )
         return emit(make(True, "look", "page content", data=data))
 
     state = snapshot_state(target, snap, limit, selector)

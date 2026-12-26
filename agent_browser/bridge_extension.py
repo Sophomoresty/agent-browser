@@ -62,7 +62,8 @@ def _sanitize_extension_identity(directory: Path) -> dict[str, Any]:
         "ljq" + "-ind",
         "t" + "mwd-self-reload",
         "t" + "mwd-ws-probe",
-        "t" + "mwd-ws-keepalive"]
+        "t" + "mwd-ws-keepalive",
+    ]
     replacements = {
         old_tokens[0]: "Agent Browser Bridge",
         old_tokens[1]: "AgentBrowser-WS",
@@ -312,4 +313,3 @@ def _sync_extension_dir(destination: Path | None, label: str = "managed") -> dic
             "destination": str(destination),
             "copied": copied,
         }
-

@@ -1,4 +1,5 @@
 """Durable BrowserContext leases. SQLite is the authority, never a guessed Chrome tab."""
+
 from __future__ import annotations
 
 import os
@@ -68,10 +69,12 @@ def pending(port: int, browser_id: str, ttl: int) -> str:
     lease = uuid.uuid4().hex
     with db.transaction() as conn:
         now = time.time()
-        conn.execute("INSERT OR IGNORE INTO sessions(session_id,created_at,updated_at) VALUES(?,?,?)",
-                     (SESSION_ID, now, now))
-        conn.execute("DELETE FROM context_leases WHERE context_id IS NULL AND updated_at<?",
-                     (time.time() - START_TIMEOUT,))
+        conn.execute(
+            "INSERT OR IGNORE INTO sessions(session_id,created_at,updated_at) VALUES(?,?,?)", (SESSION_ID, now, now)
+        )
+        conn.execute(
+            "DELETE FROM context_leases WHERE context_id IS NULL AND updated_at<?", (time.time() - START_TIMEOUT,)
+        )
         conn.execute(
             "INSERT INTO context_leases(lease_id, session_id, port, browser_id, updated_at, ttl_sec) VALUES(?,?,?,?,?,?)",
             (lease, SESSION_ID, port, browser_id, time.time(), ttl),
@@ -86,11 +89,14 @@ def cancel(lease: str) -> None:
 
 def publish(lease: str, *, context_id: str | None = None, error: str = "") -> bool:
     with db.transaction() as conn:
-        return conn.execute(
-            "UPDATE context_leases SET context_id=?,error=?,updated_at=? "
-            "WHERE lease_id=? AND context_id IS NULL AND error=''",
-            (context_id, error, time.time(), lease),
-        ).rowcount == 1
+        return (
+            conn.execute(
+                "UPDATE context_leases SET context_id=?,error=?,updated_at=? "
+                "WHERE lease_id=? AND context_id IS NULL AND error=''",
+                (context_id, error, time.time(), lease),
+            ).rowcount
+            == 1
+        )
 
 
 def refresh(row: sqlite3.Row) -> None:
@@ -120,8 +126,9 @@ def reconcile_pages(row: sqlite3.Row, live: set[str]) -> None:
         ).fetchall()
     for lease in leases:
         if lease["target_id"] not in live:
-            db.remove_lease(lease_id=lease["lease_id"], target_id=lease["target_id"],
-                            owner=lease["owner"], port=row["port"])
+            db.remove_lease(
+                lease_id=lease["lease_id"], target_id=lease["target_id"], owner=lease["owner"], port=row["port"]
+            )
 
 
 def forget(row: sqlite3.Row) -> list[str]:

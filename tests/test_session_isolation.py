@@ -20,6 +20,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
+
 def _run(code: str, *, session: str | None, state_dir: Path) -> dict:
     env = {
         "PATH": "/usr/bin:/bin",
@@ -38,7 +39,9 @@ def _run(code: str, *, session: str | None, state_dir: Path) -> dict:
     assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
+
 # --- path resolution -------------------------------------------------------
+
 
 def test_session_identity_is_explicit_and_database_is_global(tmp_path):
     out = _run(
@@ -57,6 +60,7 @@ def test_session_identity_is_explicit_and_database_is_global(tmp_path):
     assert "sessions/agent-a" in out["session_dir"]
     assert "sessions" not in out["database"]
 
+
 def test_global_files_not_session_scoped(tmp_path):
     out = _run(
         """
@@ -74,6 +78,7 @@ def test_global_files_not_session_scoped(tmp_path):
     for key in ("leases", "owned", "bridge", "database"):
         assert "sessions" not in out[key], (key, out[key])
 
+
 def test_unset_session_is_derived_not_shared_default(tmp_path):
     out = _run(
         """
@@ -86,7 +91,9 @@ def test_unset_session_is_derived_not_shared_default(tmp_path):
     assert out["sid"].startswith("proc-")
     assert out["sid"] != "default"
 
+
 # --- actual write isolation ------------------------------------------------
+
 
 def test_refs_writes_do_not_clobber_across_sessions(tmp_path):
     code = """
@@ -115,6 +122,7 @@ def test_refs_writes_do_not_clobber_across_sessions(tmp_path):
     assert (tmp_path / "state.sqlite3").exists()
     assert not (tmp_path / "sessions" / "agent-a" / "observe-refs.json").exists()
 
+
 def test_events_isolated_per_session(tmp_path):
     code = """
         import json
@@ -128,6 +136,7 @@ def test_events_isolated_per_session(tmp_path):
     # agent-b's first event sees only its own log (seq 1), not agent-a's two.
     assert b["seq"] == 1
     assert len(b["events"]) == 1
+
 
 def test_leases_shared_across_sessions(tmp_path):
     # Session A writes a lease; session B must see it (global protection).
@@ -158,6 +167,7 @@ def test_leases_shared_across_sessions(tmp_path):
     )
     ids = [item.get("targetId") for item in b.get("leases", [])]
     assert "T1" in ids
+
 
 def test_owned_tabs_are_isolated_across_sessions(tmp_path):
     _run(
@@ -192,7 +202,9 @@ def test_owned_tabs_are_isolated_across_sessions(tmp_path):
     )
     assert set(a["owned"]) == {"T1", "T2"}
 
+
 # --- session id validation (in _entry) -------------------------------------
+
 
 def _entry_rc(session: str) -> int:
     proc = subprocess.run(
@@ -205,19 +217,25 @@ def _entry_rc(session: str) -> int:
     )
     return proc.returncode
 
+
 def test_valid_session_id_accepted():
     assert _entry_rc("agent-1_A") == 0
+
 
 def test_path_traversal_session_id_rejected():
     assert _entry_rc("../evil") == 2
 
+
 def test_slash_session_id_rejected():
     assert _entry_rc("a/b") == 2
+
 
 def test_overlong_session_id_rejected():
     assert _entry_rc("x" * 65) == 2
 
+
 # --- legacy migration ------------------------------------------------------
+
 
 def test_migration_backs_up_legacy_files_without_deleting_them(tmp_path):
     # Seed legacy top-level files (pre-isolation layout).
@@ -243,6 +261,7 @@ def test_migration_backs_up_legacy_files_without_deleting_them(tmp_path):
     assert out["sticky"] == "T_AFTER"
     assert (tmp_path / "state.sqlite3").exists()
 
+
 def test_migration_is_idempotent(tmp_path):
     (tmp_path).mkdir(parents=True, exist_ok=True)
     (tmp_path / "observe-refs.json").write_text("{}", encoding="utf-8")
@@ -258,7 +277,9 @@ def test_migration_is_idempotent(tmp_path):
     assert (tmp_path / "observe-refs.json").exists()
     assert len(list((tmp_path / "migration-backups").glob("v1-*/manifest.json"))) == 1
 
+
 # --- security: config-boundary sanitization -------------------------------
+
 
 def test_config_sanitizes_hostile_session_id_on_direct_import(tmp_path):
     # Bypass _entry entirely: a hostile AB_SESSION_ID must NOT escape STATE_DIR.
@@ -282,7 +303,9 @@ def test_config_sanitizes_hostile_session_id_on_direct_import(tmp_path):
     assert str(tmp_path) in out["session_dir"]
     assert ".." not in out["session_dir"]
 
+
 # --- concurrency: global owned-tabs must not lose updates ------------------
+
 
 def test_owned_tabs_concurrent_registration_no_lost_update(tmp_path):
     # Many processes each register a distinct tab simultaneously; with locking,
@@ -312,5 +335,5 @@ def test_owned_tabs_concurrent_registration_no_lost_update(tmp_path):
     assert out["owned"][0] == "TAB_000"
     assert out["owned"][-1] == "TAB_039"
 
-# --- daemon must not serve a foreign session -------------------------------
 
+# --- daemon must not serve a foreign session -------------------------------

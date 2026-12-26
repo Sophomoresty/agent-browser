@@ -229,7 +229,9 @@ def test_auto_recover_rejects_existing_unhealthy_leftover(monkeypatch, tmp_path)
     monkeypatch.setattr(bridge, "STATE_DIR", tmp_path)
     bridge.set_extension_health(19221, ok=False, error="extension_load_failed")
     monkeypatch.setattr(auto_recover.cdp, "version", lambda port: {"Browser": "Chrome"})
-    monkeypatch.setattr(bridge, "_terminate_stale_chrome_posix", lambda port: {"ok": False, "terminated": 0, "port_alive": True})
+    monkeypatch.setattr(
+        bridge, "_terminate_stale_chrome_posix", lambda port: {"ok": False, "terminated": 0, "port_alive": True}
+    )
     started = []
     monkeypatch.setattr("agent_browser.bridge.ensure_bridge", lambda **k: started.append(k) or {"ok": True})
     result = auto_recover.ensure_bridge(19221)
@@ -301,8 +303,9 @@ def test_visibility_managed_port_may_unhide(monkeypatch):
     monkeypatch.setattr("agent_browser.instances._port_process", lambda port: (4242, None))
     monkeypatch.setattr(
         "agent_browser.darwin_chrome.set_app_foreground",
-        lambda visible, pid=None: calls.append((visible, pid))
-        or {"ok": True, "hidden": not visible, "transport": "nsrunningapplication"},
+        lambda visible, pid=None: (
+            calls.append((visible, pid)) or {"ok": True, "hidden": not visible, "transport": "nsrunningapplication"}
+        ),
     )
     result = visibility.chrome_visibility_state(port=CHROME_PORT, visible=True)
     assert result["ok"] is True
@@ -340,14 +343,19 @@ def test_stopping_instance_does_not_signal_recycled_pid_or_zombie(monkeypatch):
     before = f"Sat Dec 26 11:05:10 2026 {args}"
     after = f"Sat Dec 26 11:05:12 2026 {args}"
     lines = iter([before, before, after])
+
     def fake_run(cmd, **kwargs):
         if cmd[0] == "pgrep":
             return SimpleNamespace(stdout="301 302 303 304")
-        return SimpleNamespace(stdout={
-            "302": before.replace("19331", "193310"),
-            "303": "Sat Dec 26 11:05:10 2026 <defunct>",
-            "304": before + " --type=renderer",
-        }.get(cmd[2]) or next(lines))
+        return SimpleNamespace(
+            stdout={
+                "302": before.replace("19331", "193310"),
+                "303": "Sat Dec 26 11:05:10 2026 <defunct>",
+                "304": before + " --type=renderer",
+            }.get(cmd[2])
+            or next(lines)
+        )
+
     sent = []
     monkeypatch.setattr(launch.subprocess, "run", fake_run)
     monkeypatch.setattr(launch.time, "sleep", lambda _: None)

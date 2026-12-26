@@ -1,4 +1,5 @@
 """Synchronous CDP per CLI invocation, one page socket per thread, port and target."""
+
 from __future__ import annotations
 
 import json

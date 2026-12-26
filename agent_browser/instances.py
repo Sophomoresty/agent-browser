@@ -42,6 +42,7 @@ def save_instances(instances: dict[str, Any]) -> None:
 
 def _registry_write(fn):
     """Serialize port allocation and publication, leaving normal tab work concurrent."""
+
     @wraps(fn)
     def locked(*args, **kwargs):
         import fcntl
@@ -290,23 +291,24 @@ def instance_up(
         "--no-default-browser-check",
         "--remote-allow-origins=*",
         "--disable-blink-features=AutomationControlled",
-        "--window-size=1920,1080"]
+        "--window-size=1920,1080",
+    ]
     if proxy:
         args.append(f"--proxy-server={proxy}")
         args.append("--proxy-bypass-list=127.0.0.1;localhost;*.local")
     # MITM / custom TLS middleboxes: AB_IGNORE_CERTS=1
     if os.environ.get("AB_IGNORE_CERTS", "").strip() in {"1", "true", "yes"}:
         args.extend(
-            [
-                "--ignore-certificate-errors",
-                "--ignore-certificate-errors-spki-list",
-                "--allow-insecure-localhost"]
+            ["--ignore-certificate-errors", "--ignore-certificate-errors-spki-list", "--allow-insecure-localhost"]
         )
     if stealth:
-        args.extend([
-            "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter",
-            "--disable-component-update",
-            "--disable-background-networking"])
+        args.extend(
+            [
+                "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter",
+                "--disable-component-update",
+                "--disable-background-networking",
+            ]
+        )
     if not visible:
         args.append("--window-position=-32000,-32000")
     else:
@@ -357,8 +359,9 @@ def instance_down(name: str) -> dict[str, Any]:
         if info and _has_context_lease(port):
             return {"ok": False, "error": "instance_has_context_leases", "name": name, "port": port}
         if info and IS_DARWIN:
-            if (not _matches_profile(entry, port)
-                    or (entry.get("browser_id") and not _matches_instance(entry, port, info))):
+            if not _matches_profile(entry, port) or (
+                entry.get("browser_id") and not _matches_instance(entry, port, info)
+            ):
                 return {"ok": False, "error": "instance_profile_mismatch", "name": name}
         result = bridge._terminate_stale_managed_chrome(port)
         terminated = result.get("terminated", 0)
@@ -397,26 +400,30 @@ def instance_list() -> dict[str, Any]:
             started_ts = None
         idle_base = last_activity or started_ts
         idle_sec = max(0, int(now - idle_base)) if idle_base else None
-        entries.append({
-            "name": name,
-            "port": port,
-            "proxy": entry.get("proxy"),
-            "label": entry.get("label", name),
-            "alive": alive,
-            "visible": entry.get("visible", True),
-            "headless": bool(entry.get("headless")),
-            "started_at": started,
-            "pid": pid,
-            "cpuPct": cpu_pct,
-            "tabs": tab_count,
-            "lastActivity": last_activity,
-            "idleSec": idle_sec,
-        })
+        entries.append(
+            {
+                "name": name,
+                "port": port,
+                "proxy": entry.get("proxy"),
+                "label": entry.get("label", name),
+                "alive": alive,
+                "visible": entry.get("visible", True),
+                "headless": bool(entry.get("headless")),
+                "started_at": started,
+                "pid": pid,
+                "cpuPct": cpu_pct,
+                "tabs": tab_count,
+                "lastActivity": last_activity,
+                "idleSec": idle_sec,
+            }
+        )
     entries.sort(key=lambda e: -(e["idleSec"] if e["idleSec"] is not None else 0))
     return {"ok": True, "instances": entries, "count": len(entries)}
 
 
-def instance_gc(idle_minutes: float = 120.0, *, dry_run: bool = False, exclude: set[str] | None = None) -> dict[str, Any]:
+def instance_gc(
+    idle_minutes: float = 120.0, *, dry_run: bool = False, exclude: set[str] | None = None
+) -> dict[str, Any]:
     """Terminate registered instances idle for longer than idle_minutes.
 
     Idle = no lease activity and not started within the window. Protected here
@@ -476,9 +483,7 @@ def _lease_activity_by_port() -> dict[int, float]:
             return {}
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
         try:
-            rows = conn.execute(
-                "SELECT port, MAX(updated_at) FROM leases WHERE port > 0 GROUP BY port"
-            ).fetchall()
+            rows = conn.execute("SELECT port, MAX(updated_at) FROM leases WHERE port > 0 GROUP BY port").fetchall()
         finally:
             conn.close()
         return {int(p): float(t) for p, t in rows if t}
@@ -495,7 +500,9 @@ def _port_process(port: int | None) -> tuple[int | None, float | None]:
 
         out = subprocess.run(
             ["lsof", "-ti", f"tcp:{int(port)}", "-sTCP:LISTEN"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         ).stdout.strip()
         pid = int(out.splitlines()[0]) if out else None
     except Exception:
@@ -508,7 +515,9 @@ def _port_process(port: int | None) -> tuple[int | None, float | None]:
 
         out = subprocess.run(
             ["ps", "-o", "pcpu=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         ).stdout.strip()
         cpu = float(out) if out else None
     except Exception:

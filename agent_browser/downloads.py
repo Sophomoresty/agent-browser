@@ -1,4 +1,5 @@
 """Stream the response from one page. Never change a shared browser's download directory."""
+
 from __future__ import annotations
 
 import base64
@@ -85,7 +86,11 @@ def _receive(url: str, file: BinaryIO, port: int, target_id: str, timeout: float
 
 
 def browser_download(
-    url: str, output: Path, *, port: int = BRIDGE_PORT, timeout: float = 60.0,
+    url: str,
+    output: Path,
+    *,
+    port: int = BRIDGE_PORT,
+    timeout: float = 60.0,
     target_id: str = "",
 ) -> dict[str, Any]:
     """Commit a non-empty, verified file atomically. A failed transfer leaves existing files untouched."""

@@ -82,8 +82,14 @@ def cmd_do(args: argparse.Namespace) -> int:
         return emit(make(False, "do", invalid, failure={"stage": "validation", "error_class": invalid}))
     if label:
         if getattr(args, "wait", None) or getattr(args, "frame", None):
-            return emit(make(False, "do", "live actions require a separate wait and do not support --frame",
-                             failure={"stage": "validation", "error_class": "unsupported_live_option"}))
+            return emit(
+                make(
+                    False,
+                    "do",
+                    "live actions require a separate wait and do not support --frame",
+                    failure={"stage": "validation", "error_class": "unsupported_live_option"},
+                )
+            )
         return _cmd_do_label(args, label, ref, action, value)
 
     tab_result = ensure_tab(port, target_id=args.tab) if getattr(args, "tab", None) else ensure_tab(port)
@@ -94,8 +100,15 @@ def cmd_do(args: argparse.Namespace) -> int:
     refs_state = read_refs(port=port)
     mismatch = _binding_error(port, tab_result, refs_state)
     if mismatch:
-        return emit(make(False, "do", mismatch, data={"targetId": target_id},
-                         failure={"stage": "binding", "error_class": mismatch}))
+        return emit(
+            make(
+                False,
+                "do",
+                mismatch,
+                data={"targetId": target_id},
+                failure={"stage": "binding", "error_class": mismatch},
+            )
+        )
     frame = getattr(args, "frame", None)
 
     if not ref:
@@ -118,8 +131,15 @@ def cmd_do(args: argparse.Namespace) -> int:
 
     ref_obj = _ref(refs_state, ref)
     if not ref_obj:
-        return emit(make(False, "do", "ref not found", data={"ref": ref, "available": len(refs_state.get("refs", []))},
-                         failure=_failure(target_id, "ref_not_found", port)))
+        return emit(
+            make(
+                False,
+                "do",
+                "ref not found",
+                data={"ref": ref, "available": len(refs_state.get("refs", []))},
+                failure=_failure(target_id, "ref_not_found", port),
+            )
+        )
 
     wait_target = getattr(args, "wait", None)
     wait_binding = _ref(refs_state, wait_target) if wait_target and wait_target.startswith("@") else None
@@ -170,8 +190,13 @@ def cmd_do(args: argparse.Namespace) -> int:
             ok,
             "do",
             "action completed but wait timed out" if timed_out else "action done" if ok else "action failed",
-            failure=({"stage": "wait", "error_class": "wait_timeout"} if timed_out else
-                     _failure(target_id, result.get("error") or "action_failed", port) if not ok else None),
+            failure=(
+                {"stage": "wait", "error_class": "wait_timeout"}
+                if timed_out
+                else _failure(target_id, result.get("error") or "action_failed", port)
+                if not ok
+                else None
+            ),
             data={
                 "ref": ref,
                 "action": action,
@@ -185,7 +210,9 @@ def cmd_do(args: argparse.Namespace) -> int:
     )
 
 
-def _normalize_ref_action(ref: Any, action: Any, *, value: Any = None, positional_value: Any = None) -> tuple[str, str, Any]:
+def _normalize_ref_action(
+    ref: Any, action: Any, *, value: Any = None, positional_value: Any = None
+) -> tuple[str, str, Any]:
     """Normalize CLI action order and optional third positional value.
 
     Accept both `do @e1 press Enter` and `do press @e1 Enter`, while keeping
@@ -217,13 +244,18 @@ def _key_descriptor(key: str) -> dict[str, Any]:
         "ArrowDown": {"key": "ArrowDown", "code": "ArrowDown", "vk": 40, "text": ""},
         "ArrowUp": {"key": "ArrowUp", "code": "ArrowUp", "vk": 38, "text": ""},
         "ArrowLeft": {"key": "ArrowLeft", "code": "ArrowLeft", "vk": 37, "text": ""},
-        "ArrowRight":{"key": "ArrowRight", "code": "ArrowRight","vk": 39, "text": ""},
+        "ArrowRight": {"key": "ArrowRight", "code": "ArrowRight", "vk": 39, "text": ""},
     }
     spec = table.get(k)
     if spec:
         return {"key": spec["key"], "code": spec["code"], "windowsVirtualKeyCode": spec["vk"], "text": spec["text"]}
     if len(k) == 1:
-        return {"key": k, "code": f"Key{k.upper()}" if k.isalpha() else k, "windowsVirtualKeyCode": ord(k.upper()), "text": k}
+        return {
+            "key": k,
+            "code": f"Key{k.upper()}" if k.isalpha() else k,
+            "windowsVirtualKeyCode": ord(k.upper()),
+            "text": k,
+        }
     return {"key": k, "code": k, "windowsVirtualKeyCode": 0, "text": ""}
 
 
@@ -270,7 +302,9 @@ def _dispatch_action(
     if frame:
         from agent_browser.do_actions import do_in_frame
 
-        return do_in_frame(port, target_id, frame, ref_obj["cssSelector"], action, str(value) if value is not None else None)
+        return do_in_frame(
+            port, target_id, frame, ref_obj["cssSelector"], action, str(value) if value is not None else None
+        )
 
     from agent_browser import do_actions
 
@@ -313,18 +347,31 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
         if initial is not None and refs_state != initial and not mismatch:
             mismatch = "refs_changed"
         if mismatch:
-            return emit(make(False, "do", mismatch,
-                             data={"targetId": target_id, "steps": len(steps), "results": results},
-                             failure={"stage": "binding", "step": i, "error_class": mismatch}))
+            return emit(
+                make(
+                    False,
+                    "do",
+                    mismatch,
+                    data={"targetId": target_id, "steps": len(steps), "results": results},
+                    failure={"stage": "binding", "step": i, "error_class": mismatch},
+                )
+            )
         if initial is None:
             initial = refs_state
             for j, entry in enumerate(steps):
                 name, op = str(entry.get("ref") or ""), str(entry.get("action", "click"))
                 error = _invalid_action(op, entry.get("value"))
-                if (set(entry) - {"ref", "action", "value", "continueOnError", "frame"}
-                        or not isinstance(entry.get("continueOnError", False), bool)
-                        or "frame" in entry and (not isinstance(entry["frame"], str) or not entry["frame"].strip()
-                                                 or not name.strip() or name.startswith("@"))):
+                if (
+                    set(entry) - {"ref", "action", "value", "continueOnError", "frame"}
+                    or not isinstance(entry.get("continueOnError", False), bool)
+                    or "frame" in entry
+                    and (
+                        not isinstance(entry["frame"], str)
+                        or not entry["frame"].strip()
+                        or not name.strip()
+                        or name.startswith("@")
+                    )
+                ):
                     error = "invalid_step"
                 if entry.get("frame"):
                     from agent_browser.do_actions import _FRAME_ACTION_BODY
@@ -334,9 +381,15 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
                 elif not _ref(initial, name):
                     error = "ref_not_found"
                 if error:
-                    return emit(make(False, "do", error.replace("_", " "),
-                                     failure=_failure(target_id, error, port, step=j, stage="validation"),
-                                     data={"steps": len(steps), "results": []}))
+                    return emit(
+                        make(
+                            False,
+                            "do",
+                            error.replace("_", " "),
+                            failure=_failure(target_id, error, port, step=j, stage="validation"),
+                            data={"steps": len(steps), "results": []},
+                        )
+                    )
 
         ref, action = str(step["ref"]), step.get("action", "click")
         frame = step.get("frame")
@@ -358,7 +411,8 @@ def _cmd_do_batch(args: argparse.Namespace, port: int) -> int:
             all_ok,
             "do",
             f"batch {sum(1 for r in results if r['ok'])}/{len(steps)} ok",
-            data={"steps": len(steps), "results": results}, failure=failure,
+            data={"steps": len(steps), "results": results},
+            failure=failure,
         ),
     )
 
@@ -438,6 +492,7 @@ def _real_click(port: int, target_id: str, binding: dict) -> dict[str, Any]:
   };
 })(__PAYLOAD__)
 """
+
     def events(rect):
         x, y = rect["x"], rect["y"]
         press = {"x": x, "y": y, "button": "left", "clickCount": 1}
@@ -514,7 +569,13 @@ def _cmd_do_label(args: argparse.Namespace, label: str, ref: str, action: str, v
         return emit(make(False, "do", f"unsupported action: {action}"))
 
     js = _label_action_js(ref, action, value)
-    result = label_eval(label, js, timeout=15.0, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
+    result = label_eval(
+        label,
+        js,
+        timeout=15.0,
+        prefer_tab=getattr(args, "tab", None),
+        follow_active=bool(getattr(args, "active", False)),
+    )
     if not result.get("ok"):
         return emit(make(False, "do", "failed", data=result))
 

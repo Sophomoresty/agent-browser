@@ -1,4 +1,5 @@
 """TMWD v3 client and profile selection. No browser launch or cross-profile fallback."""
+
 from __future__ import annotations
 
 import hashlib
@@ -112,8 +113,13 @@ def select_profile(rows: list[dict], requested: str | None) -> str:
 def valid_url(url: str) -> bool:
     try:
         p = urlsplit(url)
-        return bool(p.scheme in ("http", "https") and p.hostname and p.username is None and p.password is None
-                    and not any(c in url for c in "\r\n\t\\"))
+        return bool(
+            p.scheme in ("http", "https")
+            and p.hostname
+            and p.username is None
+            and p.password is None
+            and not any(c in url for c in "\r\n\t\\")
+        )
     except (TypeError, ValueError):
         return False
 
@@ -138,7 +144,9 @@ def owned(row: dict) -> bool:
 def public_tabs(rows: dict[int, dict]) -> list[dict]:
     return [
         {
-            "tabId": tid, "targetId": str(tid), "owned": owned(row),
+            "tabId": tid,
+            "targetId": str(tid),
+            "owned": owned(row),
             "busy": bool(row.get("owned")) and not owned(row),
             **fields(row, "title", "url", "windowId", "active", "pinned", "status"),
         }
@@ -193,15 +201,25 @@ def open_tab(pid: str, args, pinned: str | None, lease: dict) -> dict:
 def record_lease(leases: dict, result: dict, pinned: str | None = None, active: bool = False) -> int:
     tid = result.get("id", result.get("tabId"))
     url = result.get("expectedUrl")
-    if (type(tid) is not int or tid <= 0 or result.get("tabId", tid) != tid
-            or (pinned and (int(pinned) != tid or result.get("created"))) or result.get("sessionId") != SESSION
-            or type(result.get("created")) is not bool or result.get("reused") is not (not result["created"])
-            or not isinstance(url, str) or not valid_url(url) or url != result.get("url")):
+    if (
+        type(tid) is not int
+        or tid <= 0
+        or result.get("tabId", tid) != tid
+        or (pinned and (int(pinned) != tid or result.get("created")))
+        or result.get("sessionId") != SESSION
+        or type(result.get("created")) is not bool
+        or result.get("reused") is not (not result["created"])
+        or not isinstance(url, str)
+        or not valid_url(url)
+        or url != result.get("url")
+    ):
         raise UserError("acquire_unconfirmed", "open")
     previous = leases.get(str(tid), {})
     leases[str(tid)] = {
-        "urlDigest": url_digest(url), "created": result["created"] or bool(previous.get("created")),
-        "allowActive": active, "refs": {},
+        "urlDigest": url_digest(url),
+        "created": result["created"] or bool(previous.get("created")),
+        "allowActive": active,
+        "refs": {},
     }
     return tid
 
@@ -210,13 +228,17 @@ def release_tab(pid: str, tid: int, lease: dict, close: bool) -> dict:
     before = tabs(pid).get(tid)
     # tabs excludes non-web pages. Even if the page vanished, ask the broker
     # whether our specific lease remains before forgetting it locally.
-    reconcile = bool(lease) and not close and (
-        before is None or not before.get("owned") and not before.get("sessionId")
+    reconcile = (
+        bool(lease) and not close and (before is None or not before.get("owned") and not before.get("sessionId"))
     )
     if not reconcile:
         check_target(before, lease, release=True)
-    if close and (not lease.get("created") or not before or any(before.get(k) for k in ("active", "pinned", "audible"))
-                  or url_digest(before["url"]) != lease.get("urlDigest")):
+    if close and (
+        not lease.get("created")
+        or not before
+        or any(before.get(k) for k in ("active", "pinned", "audible"))
+        or url_digest(before["url"]) != lease.get("urlDigest")
+    ):
         raise UserError("close_protected", "release")
     # The release schema deliberately has no expectedUrl. Ownership remains mandatory.
     result = call("release", profileId=pid, tabId=tid, closeCreated=close)

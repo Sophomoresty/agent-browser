@@ -23,34 +23,15 @@ INTERACTIVE_ROLES = frozenset(
         "option",
         "menuitemcheckbox",
         "menuitemradio",
-        "treeitem"]
+        "treeitem",
+    ]
 )
 
 CONTENT_ROLES = frozenset(
-    [
-        "heading",
-        "cell",
-        "listitem",
-        "img",
-        "figure",
-        "paragraph",
-        "blockquote",
-        "code",
-        "navigation",
-        "banner",
-        "main"]
+    ["heading", "cell", "listitem", "img", "figure", "paragraph", "blockquote", "code", "navigation", "banner", "main"]
 )
 
-SKIP_ROLES = frozenset(
-    [
-        "none",
-        "presentation",
-        "generic",
-        "group",
-        "LineBreak",
-        "InlineTextBox",
-        "StaticText"]
-)
+SKIP_ROLES = frozenset(["none", "presentation", "generic", "group", "LineBreak", "InlineTextBox", "StaticText"])
 
 
 def get_ax_snapshot(
@@ -81,12 +62,26 @@ def get_ax_snapshot(
         label = ""
         if relevant:
             label = f"@a{len(refs) + 1}"
-            refs.append({"ref": label, "role": role, "name": name[:80], "interactive": interactive,
-                         "backendNodeId": node.get("backendDOMNodeId", 0)})
-        tree.append(" ".join(filter(None, (label, f"[{role}]", f'"{name[:60]}"' if name else "", _format_properties(node)))))
+            refs.append(
+                {
+                    "ref": label,
+                    "role": role,
+                    "name": name[:80],
+                    "interactive": interactive,
+                    "backendNodeId": node.get("backendDOMNodeId", 0),
+                }
+            )
+        tree.append(
+            " ".join(filter(None, (label, f"[{role}]", f'"{name[:60]}"' if name else "", _format_properties(node))))
+        )
     return {
-        "ok": True, "tree": tree, "refs": refs, "total_nodes": len(nodes), "ref_count": len(refs),
-        "interactive_count": sum(1 for r in refs if r["interactive"]), "truncated": truncated,
+        "ok": True,
+        "tree": tree,
+        "refs": refs,
+        "total_nodes": len(nodes),
+        "ref_count": len(refs),
+        "interactive_count": sum(1 for r in refs if r["interactive"]),
+        "truncated": truncated,
     }
 
 

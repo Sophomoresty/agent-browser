@@ -82,13 +82,15 @@ def launch_chrome(
         "--no-default-browser-check",
         "--remote-allow-origins=*",
         "--disable-blink-features=AutomationControlled",
-        "--window-size=1920,1080"]
+        "--window-size=1920,1080",
+    ]
     if stealth:
         args.extend(
             [
                 "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter",
                 "--disable-component-update",
-                "--disable-background-networking"]
+                "--disable-background-networking",
+            ]
         )
     if not visible:
         args.append("--window-position=-32000,-32000")

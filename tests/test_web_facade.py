@@ -1,4 +1,5 @@
 """Functional tests for CLI selection, URL fencing and persisted user Chrome leases."""
+
 from __future__ import annotations
 
 import json
@@ -61,7 +62,10 @@ def test_state_roundtrip_and_scoped_refs(user_browser):
     a, b = client.acquire(), client.acquire(profile="q")
     assert a["tabId"] == b["tabId"] == 7 and a["refs"][0]["ref"] != b["refs"][0]["ref"]
     assert "do-not-emit" not in json.dumps(a) + json.dumps(state_db.user_state())
-    assert client.run("--user", "--profile", "q", "do", a["refs"][0]["ref"], code=1)["failure"]["error_class"] == "stale_ref"
+    assert (
+        client.run("--user", "--profile", "q", "do", a["refs"][0]["ref"], code=1)["failure"]["error_class"]
+        == "stale_ref"
+    )
     assert not client.count("click")
     client.run("--user", "--profile", "q", "release", "--tab", "7")
     assert client.rows["p"][7]["owned"] and not client.rows["q"][7]["owned"]
@@ -125,18 +129,28 @@ def test_acquire_partial_success_keeps_proof_and_cleanup(user_browser):
     assert not client.rows["p"]
 
 
-@pytest.mark.parametrize("args", [
-    ["--user", "go", "https://x.example/", "--context", "new"],
-    ["go", "https://x.example/", "--user", "--allow-user-navigation"],
-    ["--user", "go", "https://x.example/", "--active"],
-    ["--user", "look", "--diff"], ["--user", "look", "-s", "body"],
-    ["--user", "look", "--label", "managed"], ["look", "--user", "--port", "19222"],
-    ["--user", "do", "@e1", "fill"], ["--user", "do", "@e1", "click", "--value", "wrong"],
-    ["--user", "bridge-up"], ["--user", "close-tab", "7"], ["release", "--tab", "7"],
-    ["look", "--profile", "p"], ["--user", "--profile", "q", "look", "--profile", "p"],
-    ["--user", "browser-cdp-command", "Browser.close"], ["--user", "screenshot", "--full-page"],
-    ["--user", "go", "https://user:secret@example.com"],
-])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--user", "go", "https://x.example/", "--context", "new"],
+        ["go", "https://x.example/", "--user", "--allow-user-navigation"],
+        ["--user", "go", "https://x.example/", "--active"],
+        ["--user", "look", "--diff"],
+        ["--user", "look", "-s", "body"],
+        ["--user", "look", "--label", "managed"],
+        ["look", "--user", "--port", "19222"],
+        ["--user", "do", "@e1", "fill"],
+        ["--user", "do", "@e1", "click", "--value", "wrong"],
+        ["--user", "bridge-up"],
+        ["--user", "close-tab", "7"],
+        ["release", "--tab", "7"],
+        ["look", "--profile", "p"],
+        ["--user", "--profile", "q", "look", "--profile", "p"],
+        ["--user", "browser-cdp-command", "Browser.close"],
+        ["--user", "screenshot", "--full-page"],
+        ["--user", "go", "https://user:secret@example.com"],
+    ],
+)
 def test_mixed_routes_rejected_before_rpc(user_browser, args):
     out = user_browser.run(*args, code=2)
     assert out["failure"]["error_class"] == "invalid_args"

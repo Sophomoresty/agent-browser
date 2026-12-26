@@ -16,7 +16,7 @@ def test_optimize_drops_script_style_and_event_handlers():
     out = simphtml.optimize_html_for_tokens(html)
     assert "script" not in out and "bad()" not in out
     assert "onclick" not in out and "style" not in out
-    assert '<span>hi</span>' in out and 'class="c"' in out
+    assert "<span>hi</span>" in out and 'class="c"' in out
 
 
 def test_optimize_truncates_long_urls():
@@ -75,7 +75,7 @@ def test_smart_truncate_over_budget_marks_and_shrinks():
 def test_smart_truncate_does_not_sever_a_tag():
     # Budget lands in the middle of a tag; the cut must back off to a tag boundary
     # so the output never ends with a half-written `<div class="fo`.
-    html = "<p>hi</p>" + "<div class=\"verylongclassname\">" * 50
+    html = "<p>hi</p>" + '<div class="verylongclassname">' * 50
     out = simphtml.smart_truncate(html, 60)
     head = out.split("<!--")[0]
     # no dangling '<' after the last '>' in the kept head
@@ -119,7 +119,7 @@ def test_snapshot_returns_refs_and_optimized_html(monkeypatch):
     assert snap["refs"][0]["cssSelector"] == "#submit"
     assert snap["refs"][0]["occluded"] is False
     assert {"currentValue", "checked", "selectedOption"}.isdisjoint(snap["refs"][0])
-    assert "onclick" not in snap["html"] # post-processed
+    assert "onclick" not in snap["html"]  # post-processed
     assert snap["counts"]["refs"] == 1
 
 
@@ -177,7 +177,7 @@ def test_inject_js_present_and_self_contained():
     js = simphtml._load_inject_js()
     assert "window.__ab_simphtml" in js
     assert "collectRefs" in js and "cssSelector" in js and "occluded" in js
-    assert "no_body" in js # body guard
+    assert "no_body" in js  # body guard
 
 
 def test_simplifiers_omit_sensitive_values_and_keep_normal_form_data():

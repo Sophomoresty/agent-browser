@@ -84,8 +84,9 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     if route.get("live_label"):
         return reject_live_label("screenshot", args)
     port = route["port"]
-    selected = select_tab(port, url=getattr(args, "url", None),
-                          target_id=getattr(args, "tab", None) or getattr(args, "target_id", None))
+    selected = select_tab(
+        port, url=getattr(args, "url", None), target_id=getattr(args, "tab", None) or getattr(args, "target_id", None)
+    )
     if not selected.get("ok"):
         return emit(
             make(
@@ -110,8 +111,14 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         layout = metrics.get("response", {}).get("result", {}) or {}
         content_size = layout.get("cssContentSize") or layout.get("contentSize")
         if not content_size:
-            return emit(make(False, "screenshot", "full page dimensions unavailable",
-                             failure={"error_class": "layout_unavailable"}))
+            return emit(
+                make(
+                    False,
+                    "screenshot",
+                    "full page dimensions unavailable",
+                    failure={"error_class": "layout_unavailable"},
+                )
+            )
         params["captureBeyondViewport"] = True
         params["clip"] = {"x": 0, "y": 0, "width": content_size["width"], "height": content_size["height"], "scale": 1}
 
@@ -173,7 +180,9 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         b64_out = base64.b64encode(png_bytes).decode("ascii")
         max_b64 = int(getattr(args, "inline_max_bytes", 0) or 1_500_000)
         if len(b64_out) > max_b64:
-            data["inlineHint"] = f"saved {output_path} ({len(png_bytes)} bytes); too large to inline ({len(b64_out)}b64 > {max_b64}); read the file or use --no-annotate / a smaller viewport"
+            data["inlineHint"] = (
+                f"saved {output_path} ({len(png_bytes)} bytes); too large to inline ({len(b64_out)}b64 > {max_b64}); read the file or use --no-annotate / a smaller viewport"
+            )
             data["inlineSkipped"] = True
             return emit(
                 make(

@@ -46,6 +46,7 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(listenPort, '127.0.0.1');
 """
 
+
 def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -88,13 +89,15 @@ def _chrome_launch_diagnostics_posix(port: int) -> dict[str, Any]:
             "name": "extension_debug_or_load_arg",
             "ok": "--enable-unsafe-extension-debugging" in cmdline or bool(extension),
             "value": extension,
-        }]
+        },
+    ]
     agent_checks = [
         {
             "name": "automation_controlled_disabled_arg",
             "ok": "--disable-blink-features=AutomationControlled" in cmdline,
         },
-        {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline}]
+        {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline},
+    ]
     visibility_checks = [{"name": "offscreen_window_arg", "ok": hidden_mode, "required": False}]
     stealth_checks = [
         {
@@ -102,7 +105,8 @@ def _chrome_launch_diagnostics_posix(port: int) -> dict[str, Any]:
             "ok": "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter" in cmdline,
         },
         {"name": "disable_component_update_arg", "ok": "--disable-component-update" in cmdline},
-        {"name": "disable_background_networking_arg", "ok": "--disable-background-networking" in cmdline}]
+        {"name": "disable_background_networking_arg", "ok": "--disable-background-networking" in cmdline},
+    ]
     basic_ok = all(c["ok"] for c in checks)
     agent_ready = basic_ok and all(c["ok"] for c in agent_checks)
     stealth_ready = agent_ready and all(c["ok"] for c in stealth_checks)
@@ -156,13 +160,15 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
         {"name": "profile_arg_windows_path", "ok": _is_windows_path(profile), "value": profile},
         {"name": "extension_arg_windows_path", "ok": _is_windows_path(extension), "value": extension},
         {"name": "no_linux_path_in_launch_args", "ok": not linux_paths, "hits": linux_paths},
-        {"name": "no_double_escaped_drive_slash", "ok": not doubled_drive_slash}]
+        {"name": "no_double_escaped_drive_slash", "ok": not doubled_drive_slash},
+    ]
     agent_checks = [
         {
             "name": "automation_controlled_disabled_arg",
             "ok": "--disable-blink-features=AutomationControlled" in cmdline,
         },
-        {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline}]
+        {"name": "window_size_arg", "ok": "--window-size=1920,1080" in cmdline},
+    ]
     hidden_mode = "--window-position=-32000,-32000" in cmdline
     visibility_checks = [{"name": "offscreen_window_arg", "ok": hidden_mode, "required": False}]
     stealth_checks = [
@@ -171,7 +177,8 @@ def chrome_launch_diagnostics(port: int = CHROME_PORT) -> dict[str, Any]:
             "ok": "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter" in cmdline,
         },
         {"name": "disable_component_update_arg", "ok": "--disable-component-update" in cmdline},
-        {"name": "disable_background_networking_arg", "ok": "--disable-background-networking" in cmdline}]
+        {"name": "disable_background_networking_arg", "ok": "--disable-background-networking" in cmdline},
+    ]
     basic_ok = all(c["ok"] for c in checks)
     agent_ready = basic_ok and all(c["ok"] for c in agent_checks)
     stealth_ready = agent_ready and all(c["ok"] for c in stealth_checks)
@@ -196,9 +203,11 @@ def _terminate_stale_chrome_posix(port: int) -> dict[str, Any]:
     # match the port token without a leading dash.
     pattern = f"remote-debugging-port={int(port)}"
     terminated = 0
+
     def identity(pid: int) -> str:
-        line = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,command="],
-                              capture_output=True, text=True, timeout=3).stdout.strip()
+        line = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart=,command="], capture_output=True, text=True, timeout=3
+        ).stdout.strip()
         # The original command is gone for a zombie. Include the process start
         # time in the comparison so a reused PID never gets a follow-up signal.
         fields = line.split(None, 5)
@@ -301,7 +310,6 @@ def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, An
     return {"ok": bool(info), "pid": proc.pid, "port": listen_port, "target_port": target_port}
 
 
-
 def _turnstile_patch_windows_path() -> str | None:
     """Always co-load turnstilePatch (MAIN-world screenX/Y) with managed-extension.
 
@@ -387,13 +395,15 @@ def posix_chrome_args(
         "--disable-blink-features=AutomationControlled",
         "--window-size=1920,1080",
         "--disable-features=DisableLoadExtensionCommandLineSwitch",
-        "--enable-unsafe-extension-debugging"]
+        "--enable-unsafe-extension-debugging",
+    ]
     if stealth:
         args.extend(
             [
                 "--disable-features=AutomationControlled,OptimizationHints,Translate,MediaRouter,DisableLoadExtensionCommandLineSwitch",
                 "--disable-component-update",
-                "--disable-background-networking"]
+                "--disable-background-networking",
+            ]
         )
     if IS_DARWIN:
         # Off-screen -32000 is ignored on macOS and later leaks on-screen.
@@ -453,7 +463,9 @@ def _launch_chrome_posix(
     sync = _sync_extension_dir(ext_dest)
     if not sync.get("ok"):
         return {"ok": False, "error": "extension sync failed", "synced": sync}
-    terminated = _terminate_stale_chrome_posix(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
+    terminated = (
+        _terminate_stale_chrome_posix(port) if force_restart else {"ok": True, "terminated": 0, "skipped": True}
+    )
     ext_paths = [str(ext_dest), *extra_extension_paths()]
     configured_proxy = proxy_state.get_proxy()
     args = posix_chrome_args(

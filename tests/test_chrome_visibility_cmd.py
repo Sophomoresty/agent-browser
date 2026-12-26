@@ -43,7 +43,9 @@ def test_direction_follows_command_and_is_persisted(monkeypatch, capsys, persist
 
 def test_backend_failure_is_not_reported_as_ok(monkeypatch, capsys, persisted):
     monkeypatch.setattr(
-        bridge, "set_chrome_visible", lambda port, *, visible: {"ok": False, "error": "managed Chrome bridge not reachable"}
+        bridge,
+        "set_chrome_visible",
+        lambda port, *, visible: {"ok": False, "error": "managed Chrome bridge not reachable"},
     )
     code, out = _run(capsys, "chrome-hide")
     assert code != 0 and out["ok"] is False
@@ -62,7 +64,9 @@ def test_unknown_label_fails_without_touching_chrome(monkeypatch, capsys, persis
 def test_instance_window_uses_its_port_and_leaves_user_visible_alone(monkeypatch, capsys, persisted):
     calls = []
     monkeypatch.setattr("agent_browser.instances.running_port_for_label", lambda label: 19231)
-    monkeypatch.setattr(bridge, "set_chrome_visible", lambda port, *, visible: calls.append((port, visible)) or {"ok": True})
+    monkeypatch.setattr(
+        bridge, "set_chrome_visible", lambda port, *, visible: calls.append((port, visible)) or {"ok": True}
+    )
     code, out = _run(capsys, "chrome-show", label="us")
     assert code == 0 and out["ok"] is True
     assert calls == [(19231, True)]

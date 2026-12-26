@@ -90,7 +90,9 @@ def wait_ready(port: int, target_id: str, *, timeout: float = 10.0, expected_url
         )
         if isinstance(value, dict):
             last = value
-            if (not expected_url or (expected_url == "about:blank") == (value.get("url") == "about:blank")) and value.get("readyState") in {
+            if (
+                not expected_url or (expected_url == "about:blank") == (value.get("url") == "about:blank")
+            ) and value.get("readyState") in {
                 "interactive",
                 "complete",
             }:

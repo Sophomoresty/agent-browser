@@ -23,8 +23,12 @@ def do_upload(port: int, target_id: str, binding: dict, path_value: str) -> dict
     if result.get("ok"):
         names = [f.get("name") for f in (result.get("verify", {}).get("files") or [])]
         return {"ok": True, "action": "upload", "tag": "input", "files": names}
-    return {"ok": False, "action": "upload", "error": result.get("error", "upload failed"),
-            "dispatchAttempted": bool(result.get("dispatchAttempted"))}
+    return {
+        "ok": False,
+        "action": "upload",
+        "error": result.get("error", "upload failed"),
+        "dispatchAttempted": bool(result.get("dispatchAttempted")),
+    }
 
 
 _SELECT_JS = """
@@ -111,8 +115,11 @@ def wait_for_ref(port: int, target_id: str, selector: str | dict, *, timeout: fl
     """An observed ref must resolve to the same node. Raw CSS may match a new node."""
     deadline = time.monotonic() + timeout
     encoded = json.dumps(selector)
-    expr = (f"Boolean(window.__ab_simphtml?.resolve?.({encoded}))" if isinstance(selector, dict)
-            else f"Boolean(document.querySelector({encoded}))")
+    expr = (
+        f"Boolean(window.__ab_simphtml?.resolve?.({encoded}))"
+        if isinstance(selector, dict)
+        else f"Boolean(document.querySelector({encoded}))"
+    )
     while time.monotonic() < deadline:
         r = cdp.eval_tab(port, target_id, expr, timeout=5)
         val = r.get("response", {}).get("result", {}).get("result", {}).get("value") if r.get("ok") else None
@@ -268,6 +275,10 @@ setTimeout(() => out({ok:false, error:'frame_timeout'}, 1), spec.timeoutMs + 300
         return {"ok": False, "error": "frame_node_timeout"}
     raw = (proc.stdout or "").strip()
     try:
-        return json.loads(raw.splitlines()[-1]) if raw else {"ok": False, "error": "frame_no_output", "stderr": proc.stderr[:500]}
+        return (
+            json.loads(raw.splitlines()[-1])
+            if raw
+            else {"ok": False, "error": "frame_no_output", "stderr": proc.stderr[:500]}
+        )
     except Exception as exc:
         return {"ok": False, "error": f"frame_non_json: {exc}", "stdout": raw[:500], "stderr": proc.stderr[:500]}

@@ -5,8 +5,10 @@ from agent_browser.simplify import estimate_token_reduction, simplify_html
 
 class TestSimplifyHtml:
     def test_void_tags_do_not_consume_the_page(self):
-        html = ('<head><meta charset=utf-8><link href="s"><title>ignore</title></head>'
-                '<body><div hidden><img><input/><p>private</p></div><input hidden><button>Save</button></body>')
+        html = (
+            '<head><meta charset=utf-8><link href="s"><title>ignore</title></head>'
+            "<body><div hidden><img><input/><p>private</p></div><input hidden><button>Save</button></body>"
+        )
         assert simplify_html(html) == "<button>\nSave\n</button>"
 
     def test_removes_script(self):

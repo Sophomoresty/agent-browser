@@ -32,20 +32,27 @@ def cmd_go(args: argparse.Namespace) -> int:
     port, label = route["port"], route.get("live_label")
 
     if label:
-        if (getattr(args, "new_tab", False) or getattr(args, "do", None) is not None
-                or getattr(args, "wait_for", None) is not None):
-            return fail("go", "live navigation does not support --new-tab, --do or --wait",
-                        error_class="invalid_args", exit_code=2)
+        if (
+            getattr(args, "new_tab", False)
+            or getattr(args, "do", None) is not None
+            or getattr(args, "wait_for", None) is not None
+        ):
+            return fail(
+                "go",
+                "live navigation does not support --new-tab, --do or --wait",
+                error_class="invalid_args",
+                exit_code=2,
+            )
         from agent_browser.label_route import label_navigate
-        result = label_navigate(label, url, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False)))
+
+        result = label_navigate(
+            label, url, prefer_tab=getattr(args, "tab", None), follow_active=bool(getattr(args, "active", False))
+        )
         return emit(make(result.get("ok", False), "go", "page loaded" if result.get("ok") else "failed", data=result))
 
     allowed_hosts = {
         host
-        for host in (
-            part.strip().lower()
-            for part in str(getattr(args, "allow_domains", "") or "").split(",")
-        )
+        for host in (part.strip().lower() for part in str(getattr(args, "allow_domains", "") or "").split(","))
         if host
     }
 
@@ -61,10 +68,19 @@ def cmd_go(args: argparse.Namespace) -> int:
             tab_result["contextId"] = context["context_id"]
             if getattr(args, "context", None) == "new":
                 tab_result["cleanup"] = after_close(context)
-        return emit(make(False, "go", "failed to open page", data=tab_result, failure={
-            "stage": "open", "error_class": tab_result.get("error", "tab_open_failed"),
-            "recovery": {"command": f"br tabs --port {port}"},
-        }))
+        return emit(
+            make(
+                False,
+                "go",
+                "failed to open page",
+                data=tab_result,
+                failure={
+                    "stage": "open",
+                    "error_class": tab_result.get("error", "tab_open_failed"),
+                    "recovery": {"command": f"br tabs --port {port}"},
+                },
+            )
+        )
 
     target_id = tab_result["tab"]["id"]
     ready = wait_ready(port, target_id, timeout=8.0, expected_url=url)
@@ -77,9 +93,11 @@ def cmd_go(args: argparse.Namespace) -> int:
         data["label"] = label
     if tab_result.get("lease"):
         lease = tab_result["lease"]
-        data["lease"] = {k: lease[k] for k in (
-            "leaseId", "sessionId", "targetId", "port", "contextId", "role", "policy", "protected", "ttlSec"
-        ) if k in lease}
+        data["lease"] = {
+            k: lease[k]
+            for k in ("leaseId", "sessionId", "targetId", "port", "contextId", "role", "policy", "protected", "ttlSec")
+            if k in lease
+        }
     if tab_result.get("source"):
         data["tabSource"] = tab_result["source"]
 
@@ -93,10 +111,14 @@ def cmd_go(args: argparse.Namespace) -> int:
         data.update({k: snap[k] for k in ("url", "title", "counts") if k in snap})
         # Keep full dispatch metadata in SQLite. A pinned look returns geometry.
         data["refs"] = [
-            {k: v for k, v in ref.items() if k != "rect" and not (
-                (k == "occluded" and v is False) or
-                (k == "currentValue" and ref.get("tag") == "button" and v == "")
-            )}
+            {
+                k: v
+                for k, v in ref.items()
+                if k != "rect"
+                and not (
+                    (k == "occluded" and v is False) or (k == "currentValue" and ref.get("tag") == "button" and v == "")
+                )
+            }
             for ref in refs
         ]
         failure = {"stage": stage, "error_class": error, "symptoms": [summary]} if stage else None
@@ -122,7 +144,9 @@ def cmd_go(args: argparse.Namespace) -> int:
             return emit(make(False, "go", mismatch, data=data, failure={"stage": "binding", "error_class": mismatch}))
         data["do"] = _execute_do_dispatch(port, target_id, action, before)
         if not data["do"].get("ok"):
-            return finish(_snapshot_refs(port, target_id, limit), "page loaded but action failed", "do", "action_failed")
+            return finish(
+                _snapshot_refs(port, target_id, limit), "page loaded but action failed", "do", "action_failed"
+            )
     if condition:
         satisfied = _execute_wait(port, target_id, condition, timeout=10.0)
         data["wait"] = {"condition": condition, "satisfied": satisfied}

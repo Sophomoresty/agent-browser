@@ -58,14 +58,21 @@ def _prepare(source: Path, app: Path, version: str) -> None:
     if info.get("CFBundleShortVersionString") != version:
         raise ValueError("Chrome changed during copy")
     binary = app / "Contents/MacOS/Google Chrome"
-    if not binary.is_file() or binary.resolve() != binary.absolute() or binary.samefile(source / "Contents/MacOS/Google Chrome"):
+    if (
+        not binary.is_file()
+        or binary.resolve() != binary.absolute()
+        or binary.samefile(source / "Contents/MacOS/Google Chrome")
+    ):
         raise ValueError("unsafe staged executable")
     # Chrome retains older builds. Keep the current, independently signed
     # framework intact and prune outdated siblings only in this private copy.
     versions = app / FRAMEWORK / "Versions"
     current = versions / "Current"
-    if (versions.resolve() != versions.absolute() or not current.is_symlink()
-            or current.resolve(strict=True) != versions / version):
+    if (
+        versions.resolve() != versions.absolute()
+        or not current.is_symlink()
+        or current.resolve(strict=True) != versions / version
+    ):
         raise ValueError("unexpected Chrome framework layout")
     for item in versions.iterdir():
         if item.name not in ("Current", version):
@@ -82,16 +89,26 @@ def _prepare(source: Path, app: Path, version: str) -> None:
 def _install() -> dict[str, Any]:
     src = _info(SRC_APP)
     version = src.get("CFBundleShortVersionString")
-    if (src.get("CFBundleIdentifier") != "com.google.Chrome" or not isinstance(version, str)
-            or not all(n.isdigit() for n in version.split("."))):
+    if (
+        src.get("CFBundleIdentifier") != "com.google.Chrome"
+        or not isinstance(version, str)
+        or not all(n.isdigit() for n in version.split("."))
+    ):
         raise ValueError("unexpected source Chrome")
     dest = _info(DST_APP) if DST_APP.exists() or DST_APP.is_symlink() else {}
     if dest and dest.get("CFBundleIdentifier") != BUNDLE_ID:
         raise ValueError(f"refusing to replace unrelated app: {DST_APP}")
-    result = {"ok": True, "app": str(DST_APP), "version": version,
-              "binary": str(DST_APP / "Contents/MacOS/Google Chrome")}
-    if (dest.get("CFBundleShortVersionString") == version and test_chrome_binary()
-            and dest.get("CFBundleDisplayName") == dest.get("CFBundleName") == APP_NAME):
+    result = {
+        "ok": True,
+        "app": str(DST_APP),
+        "version": version,
+        "binary": str(DST_APP / "Contents/MacOS/Google Chrome"),
+    }
+    if (
+        dest.get("CFBundleShortVersionString") == version
+        and test_chrome_binary()
+        and dest.get("CFBundleDisplayName") == dest.get("CFBundleName") == APP_NAME
+    ):
         _verify(DST_APP)
         return {**result, "copied": False}
 
@@ -189,7 +206,12 @@ hidden;
     out = (proc.stdout or "").strip()
     err = (proc.stderr or "").strip()
     if proc.returncode != 0:
-        return {"ok": False, "visible": None, "error": err or out or "osascript failed", "transport": "nsrunningapplication"}
+        return {
+            "ok": False,
+            "visible": None,
+            "error": err or out or "osascript failed",
+            "transport": "nsrunningapplication",
+        }
     now_hidden = out.lower() in {"true", "1"}
     ok = out.lower() in {"true", "1", "false", "0"} and now_hidden != visible
     return {

@@ -21,10 +21,17 @@ def isolated(monkeypatch, tmp_path):
 
 
 def claim(tid, sid="a", port=1, lease_id=None):
-    state.upsert_lease({
-        "leaseId": lease_id or "lease-" + tid, "targetId": tid, "owner": "session-" + sid,
-        "sessionId": sid, "port": port, "ttlSec": 1, "updatedAt": 1,
-    })
+    state.upsert_lease(
+        {
+            "leaseId": lease_id or "lease-" + tid,
+            "targetId": tid,
+            "owner": "session-" + sid,
+            "sessionId": sid,
+            "port": port,
+            "ttlSec": 1,
+            "updatedAt": 1,
+        }
+    )
     state.add_owned_tabs([tid], sid)
 
 

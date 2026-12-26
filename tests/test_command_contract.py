@@ -1,4 +1,5 @@
 """Public discovery, explicit selection and visibility are operational contracts."""
+
 import argparse
 import json
 
@@ -31,8 +32,9 @@ def test_discovery_does_not_initialize_state(command, monkeypatch, capsys):
 def test_pinned_navigation_only_uses_verified_target(monkeypatch):
     monkeypatch.setattr(auto_recover, "ensure_bridge", lambda port: {"ok": True})
     lease = {"targetId": "B", "leaseId": "L", "port": 1}
-    monkeypatch.setattr(page, "select_tab", lambda port, target_id: {
-        "ok": target_id == "B", "lease": lease, "tab": {"id": target_id}})
+    monkeypatch.setattr(
+        page, "select_tab", lambda port, target_id: {"ok": target_id == "B", "lease": lease, "tab": {"id": target_id}}
+    )
     monkeypatch.setattr(state, "touch_lease", lambda *args: lease)
     calls = []
     monkeypatch.setattr(cdp, "navigate_tab", lambda port, tid, url: calls.append(tid) or {"ok": True})
@@ -82,16 +84,23 @@ def test_window_failure_preserves_visibility_preference(monkeypatch, visible):
     assert not bridge.ensure_bridge(1, visible=visible)["ok"]
 
 
-@pytest.mark.parametrize("argv", [["go", "--label=", "about:blank"], ["eval", "--tab=", "1"],
-                                  ["web", "--label", "missing", "read"]])
+@pytest.mark.parametrize(
+    "argv", [["go", "--label=", "about:blank"], ["eval", "--tab=", "1"], ["web", "--label", "missing", "read"]]
+)
 def test_bad_route_never_dispatches(argv, monkeypatch):
     monkeypatch.setattr(state, "migrate_legacy_state", lambda: pytest.fail("unexpected dispatch"))
     assert cli.main(argv) == 2
 
 
 def test_navigation_rejects_download_and_waits_for_new_loader(monkeypatch):
-    results = iter([{"isDownload": True}, {"loaderId": "new"},
-                    {"frameTree": {"frame": {"loaderId": "old"}}}, {"frameTree": {"frame": {"loaderId": "new"}}}])
+    results = iter(
+        [
+            {"isDownload": True},
+            {"loaderId": "new"},
+            {"frameTree": {"frame": {"loaderId": "old"}}},
+            {"frameTree": {"frame": {"loaderId": "new"}}},
+        ]
+    )
     monkeypatch.setattr(cdp, "tab_cdp_call", lambda *a, **kw: {"ok": True, "response": {"result": next(results)}})
     assert not cdp.navigate_tab(1, "A", "about:blank")["ok"]
     assert cdp.navigate_tab(1, "A", "about:blank")["ok"]
@@ -163,14 +172,27 @@ def test_instance_launch_has_no_status_page_or_proxy_in_url(monkeypatch, tmp_pat
     monkeypatch.setattr(bridge, "extra_extension_paths", lambda: [])
     argv = []
     monkeypatch.setattr(bridge, "posix_spawn_chrome", lambda app, args: argv.extend(args))
-    monkeypatch.setattr(cdp, "wait_version", lambda *a, **kw: {
-        "Browser": "mock", "webSocketDebuggerUrl": "ws://127.0.0.1:19231/devtools/browser/new",
-    })
+    monkeypatch.setattr(
+        cdp,
+        "wait_version",
+        lambda *a, **kw: {
+            "Browser": "mock",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:19231/devtools/browser/new",
+        },
+    )
     monkeypatch.setattr(bridge, "_load_unpacked_via_cdp", lambda *a, **kw: [{"ok": True}])
     monkeypatch.setattr(bridge, "set_extension_health", lambda *a, **kw: None)
     monkeypatch.setattr(instances, "save_instances", lambda entries: None)
-    result = instances._instance_up_darwin(name="sample", port=19231, proxy="http://127.0.0.1:7890",
-        visible=True, stealth=False, instances={}, ext_dest=tmp_path, ext_path=str(tmp_path))
+    result = instances._instance_up_darwin(
+        name="sample",
+        port=19231,
+        proxy="http://127.0.0.1:7890",
+        visible=True,
+        stealth=False,
+        instances={},
+        ext_dest=tmp_path,
+        ext_path=str(tmp_path),
+    )
     assert result["ok"]
     assert "--no-startup-window" in argv
     assert not any(x.startswith(("data:", "about:")) for x in argv)
@@ -216,10 +238,17 @@ def test_instance_route_rejects_a_reused_port_and_checks_legacy_profile(monkeypa
     entry = {"port": 19233, "profile": "alpha", "browser_id": "/devtools/browser/original"}
     monkeypatch.setattr(instances, "IS_DARWIN", True)
     monkeypatch.setattr(instances, "load_instances", lambda: {"alpha": entry})
-    monkeypatch.setattr(instances.cdp, "version", lambda port: {
-        "Browser": "Chrome", "webSocketDebuggerUrl": "ws://127.0.0.1:19233/devtools/browser/replaced",
-    })
-    monkeypatch.setattr(instances.bridge, "chrome_launch_diagnostics", lambda p: {"commandLine": "--user-data-dir=alpha"})
+    monkeypatch.setattr(
+        instances.cdp,
+        "version",
+        lambda port: {
+            "Browser": "Chrome",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:19233/devtools/browser/replaced",
+        },
+    )
+    monkeypatch.setattr(
+        instances.bridge, "chrome_launch_diagnostics", lambda p: {"commandLine": "--user-data-dir=alpha"}
+    )
     monkeypatch.setattr(instances, "_has_context_lease", lambda p: False)
     monkeypatch.setattr(instances.bridge, "_terminate_stale_managed_chrome", lambda p: pytest.fail("wrong process"))
     assert resolve_command_port(argparse.Namespace(label="alpha"))["error_class"] == "instance_not_running"
@@ -237,6 +266,8 @@ def test_instance_down_does_not_stop_a_reassigned_port(monkeypatch):
     monkeypatch.setattr(instances, "IS_DARWIN", True)
     monkeypatch.setattr(instances, "load_instances", lambda: {"alpha": {"port": 19233, "profile": "alpha"}})
     monkeypatch.setattr(instances.cdp, "version", lambda port: {"Browser": "Chrome"})
-    monkeypatch.setattr(instances.bridge, "chrome_launch_diagnostics", lambda port: {"commandLine": "--user-data-dir=beta"})
+    monkeypatch.setattr(
+        instances.bridge, "chrome_launch_diagnostics", lambda port: {"commandLine": "--user-data-dir=beta"}
+    )
     monkeypatch.setattr(instances.bridge, "_terminate_stale_managed_chrome", lambda port: pytest.fail("wrong process"))
     assert instances.instance_down("alpha")["error"] == "instance_profile_mismatch"

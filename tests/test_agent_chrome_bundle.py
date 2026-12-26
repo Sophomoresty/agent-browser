@@ -16,8 +16,13 @@ def _bundle(path, bundle_id, version="1.2", name="Chrome"):
     exe = path / "Contents/MacOS/Google Chrome"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture")
-    info = dict(CFBundleIdentifier=bundle_id, CFBundleName=name, CFBundleDisplayName=name,
-                CFBundleExecutable=exe.name, CFBundleShortVersionString=version)
+    info = dict(
+        CFBundleIdentifier=bundle_id,
+        CFBundleName=name,
+        CFBundleDisplayName=name,
+        CFBundleExecutable=exe.name,
+        CFBundleShortVersionString=version,
+    )
     (path / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     versions = path / mac.FRAMEWORK / "Versions"
     (versions / version).mkdir(parents=True)
@@ -28,8 +33,11 @@ def _bundle(path, bundle_id, version="1.2", name="Chrome"):
 @pytest.fixture
 def apps(tmp_path, monkeypatch):
     monkeypatch.setattr(mac, "IS_DARWIN", True)
-    for key, filename in [("SRC_APP", "Google Chrome.app"), ("LEGACY_APP", "AB Test Chrome.app"),
-                          ("DST_APP", "Agent Chrome.app")]:
+    for key, filename in [
+        ("SRC_APP", "Google Chrome.app"),
+        ("LEGACY_APP", "AB Test Chrome.app"),
+        ("DST_APP", "Agent Chrome.app"),
+    ]:
         monkeypatch.setattr(mac, key, tmp_path.resolve() / filename)
     _bundle(mac.SRC_APP, "com.google.Chrome")
     _bundle(mac.LEGACY_APP, mac.BUNDLE_ID)

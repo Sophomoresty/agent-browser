@@ -110,20 +110,31 @@ def _set_files(port: int, target_id: str, binding: dict, files: list[str], timeo
             object_id = result.get("result", {}).get("objectId")
             if not object_id or result.get("exceptionDetails"):
                 return {"ok": False, "error": "stale_ref"}
-            probe = client.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=True,
-                                functionDeclaration="""function() {
+            probe = client.call(
+                "Runtime.callFunctionOn",
+                objectId=object_id,
+                returnByValue=True,
+                functionDeclaration="""function() {
                                   return this.isConnected && this.matches('input[type=file]:enabled')
                                     && !this.closest('[inert]') && (this.multiple || arguments[0] === 1);
-                                }""", arguments=[{"value": len(files)}], _timeout=timeout)
+                                }""",
+                arguments=[{"value": len(files)}],
+                _timeout=timeout,
+            )
             if not probe.get("result", {}).get("value"):
                 return {"ok": False, "error": "file_input_unavailable"}
             attempted = True
             client.call("DOM.setFileInputFiles", objectId=object_id, files=files, _timeout=timeout)
-            verified = client.call("Runtime.callFunctionOn", objectId=object_id, returnByValue=True,
-                                   functionDeclaration="""function() {
+            verified = client.call(
+                "Runtime.callFunctionOn",
+                objectId=object_id,
+                returnByValue=True,
+                functionDeclaration="""function() {
                                      const files = Array.from(this.files || [], f => ({name:f.name,size:f.size,type:f.type}));
                                      return {fileCount:files.length,files};
-                                   }""", _timeout=timeout)
+                                   }""",
+                _timeout=timeout,
+            )
             return {"ok": True, "verify": verified.get("result", {}).get("value") or {}}
     except ContextError as exc:
         return {"ok": False, "error": "upload_unconfirmed" if attempted else exc.code, "dispatchAttempted": attempted}

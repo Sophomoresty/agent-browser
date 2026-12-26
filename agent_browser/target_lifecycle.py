@@ -75,7 +75,9 @@ def matching_tab(port: int, target: str, owner: str | None = None) -> dict[str, 
     leases = {
         item["targetId"]: item
         for item in read_leases(owner=owner, port=port)["leases"]
-        if item.get("targetId") and item.get("owner") == owner and item.get("port") == port
+        if item.get("targetId")
+        and item.get("owner") == owner
+        and item.get("port") == port
         and not item.get("contextId")
     }
     if not leases:
@@ -105,9 +107,7 @@ def lease_for_target(
         return item
 
 
-def target_ownership(
-    target_id: str, owner: str | None = None, port: int | None = None
-) -> dict[str, Any]:
+def target_ownership(target_id: str, owner: str | None = None, port: int | None = None) -> dict[str, Any]:
     expected_owner = owner or session_owner_str()
     lease = lease_for_target(target_id)
     if lease is None:
@@ -147,8 +147,12 @@ def gc_orphan_leases(port: int = BRIDGE_PORT, *, owner: str | None = None) -> di
     # Take the lease snapshot first. Tabs acquired while Chrome is being queried
     # cannot be mistaken for stale leases by this collection pass.
     candidates = [
-        item for item in read_leases(owner=owner, port=port).get("leases", [])
-        if isinstance(item, dict) and item.get("leaseId") and item.get("targetId") and not item.get("contextId")
+        item
+        for item in read_leases(owner=owner, port=port).get("leases", [])
+        if isinstance(item, dict)
+        and item.get("leaseId")
+        and item.get("targetId")
+        and not item.get("contextId")
         and (owner is None or item.get("owner") == owner)
         and int(item.get("port") or BRIDGE_PORT) == int(port)
     ]
@@ -208,20 +212,18 @@ def current_session_lease(
     return None
 
 
-def active_protected_target_ids(
-    owner: str | None = None, port: int = BRIDGE_PORT
-) -> set[str]:
+def active_protected_target_ids(owner: str | None = None, port: int = BRIDGE_PORT) -> set[str]:
     resolved_owner = owner or session_owner_str()
     return {
-        str(item["targetId"]) for item in read_leases(owner=resolved_owner, port=port).get("leases", [])
-        if item.get("owner") == resolved_owner and item.get("protected")
+        str(item["targetId"])
+        for item in read_leases(owner=resolved_owner, port=port).get("leases", [])
+        if item.get("owner") == resolved_owner
+        and item.get("protected")
         and int(item.get("port") or BRIDGE_PORT) == int(port)
     }
 
 
-def owned_view(
-    port: int = BRIDGE_PORT, *, owner: str | None = None, tabs: list[dict] | None = None
-) -> dict[str, Any]:
+def owned_view(port: int = BRIDGE_PORT, *, owner: str | None = None, tabs: list[dict] | None = None) -> dict[str, Any]:
     """Scope the indexed read to this owner. Use the caller's exact page snapshot."""
     live = live_tab_ids(port) if tabs is None else {tab_id(t) for t in tabs if t.get("type") == "page"}
     leases = read_leases(owner=owner or session_owner_str(), port=port)["leases"]
@@ -241,8 +243,7 @@ def sync_owned_state(port: int = BRIDGE_PORT, *, owner: str | None = None) -> li
     lease_owned = [
         str(item.get("targetId") or "")
         for item in all_owner_leases
-        if int(item.get("port") or BRIDGE_PORT) == int(port)
-        and item.get("targetId") in live
+        if int(item.get("port") or BRIDGE_PORT) == int(port) and item.get("targetId") in live
     ]
     merged = list(dict.fromkeys(lease_owned))
     other_ports = [
@@ -324,9 +325,7 @@ def register_target_lease(
     existing = lease_for_target(tid)
     conflicting = existing
     if conflicting and str(conflicting.get("owner") or "") != resolved_owner:
-        raise RuntimeError(
-            f"target_owned_by_other_session:{conflicting.get('owner')}:{tid}"
-        )
+        raise RuntimeError(f"target_owned_by_other_session:{conflicting.get('owner')}:{tid}")
     owner_leases = [
         item
         for item in read_leases(owner=resolved_owner).get("leases", [])
@@ -443,8 +442,14 @@ def resolve_target(
     if created and context_id and new_url != "about:blank":
         navigation = cdp.navigate_tab(port, tid, new_url)
         if not navigation.get("ok"):
-            return {"ok": False, "error": "navigation_failed", "targetId": tid,
-                    "contextId": context_id, "detail": navigation, "lease": lease}
+            return {
+                "ok": False,
+                "error": "navigation_failed",
+                "targetId": tid,
+                "contextId": context_id,
+                "detail": navigation,
+                "lease": lease,
+            }
         tab = {**tab, "url": new_url}
     owned_after = sync_owned_state(port, owner=resolved_owner)
     return {
@@ -474,16 +479,31 @@ def release_target(
     resolved_owner = owner or session_owner_str()
     session_id = _session_id_for_owner(resolved_owner)
     if not lease_id and not target_id:
-        return {"ok": False, "error": "invalid_args", "removed": [], "closed": [], "ownedCount": len(read_owned_tabs(session_id))}
-    lease = next((
-        item for item in read_leases(owner=resolved_owner, target_id=target_id, port=port).get("leases", [])
-        if item.get("owner") == resolved_owner and int(item.get("port") or BRIDGE_PORT) == int(port)
-        and (not lease_id or item.get("leaseId") == lease_id)
-        and (not target_id or item.get("targetId") == target_id)
-        and (purpose is None or item.get("purpose") == purpose)
-    ), None)
+        return {
+            "ok": False,
+            "error": "invalid_args",
+            "removed": [],
+            "closed": [],
+            "ownedCount": len(read_owned_tabs(session_id)),
+        }
+    lease = next(
+        (
+            item
+            for item in read_leases(owner=resolved_owner, target_id=target_id, port=port).get("leases", [])
+            if item.get("owner") == resolved_owner
+            and int(item.get("port") or BRIDGE_PORT) == int(port)
+            and (not lease_id or item.get("leaseId") == lease_id)
+            and (not target_id or item.get("targetId") == target_id)
+            and (purpose is None or item.get("purpose") == purpose)
+        ),
+        None,
+    )
     result: dict[str, Any] = {
-        "ok": False, "removed": [], "closed": [], "closeFailed": [], "ownedCount": len(read_owned_tabs(session_id)),
+        "ok": False,
+        "removed": [],
+        "closed": [],
+        "closeFailed": [],
+        "ownedCount": len(read_owned_tabs(session_id)),
     }
     if not lease:
         return {**result, "error": "target_lease_not_found"}
@@ -493,7 +513,11 @@ def release_target(
             return {**result, "error": "tab_close_unconfirmed", "closeFailed": [tid]}
         result["closed"] = [tid]
     removed = remove_lease(
-        lease_id=lease["leaseId"], target_id=tid, owner=resolved_owner, purpose=purpose, port=port,
+        lease_id=lease["leaseId"],
+        target_id=tid,
+        owner=resolved_owner,
+        purpose=purpose,
+        port=port,
     )
     if not removed:
         return {**result, "error": "target_lease_changed"}

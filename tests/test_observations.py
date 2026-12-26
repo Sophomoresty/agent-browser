@@ -16,8 +16,12 @@ from agent_browser.parser import build_parser
 
 def snapshot():
     return {
-        "url": "https://example.invalid/", "title": "Items", "counts": {"refs": 2},
-        "documentId": "D", "snapshotId": "D/2", "refs": [{"ref": "@e5", "text": "first"}, {"ref": "@e8"}],
+        "url": "https://example.invalid/",
+        "title": "Items",
+        "counts": {"refs": 2},
+        "documentId": "D",
+        "snapshotId": "D/2",
+        "refs": [{"ref": "@e5", "text": "first"}, {"ref": "@e8"}],
     }
 
 
@@ -53,25 +57,40 @@ def test_refs_are_not_array_offsets(bad):
     assert do._ref({**observed(), "snapshotId": ""}, "@e5") is None
 
 
-@pytest.mark.parametrize("args", [
-    ["look", "-s", " "], ["look", "-s", "#x", "--a11y"], ["look", "--diff", "--text"],
-    ["look", "--all"], ["look", "-d", "-1", "--a11y"], ["look", "--depth", "3"],
-    ["look", "--label", "son", "--diff"], ["look", "--text", "--limit", "0"],
-    ["session", "--label", "A", "close-context", "fake", "--label", "B"],
-    ["task", "--tab", "A", "download", "/test", "--output", "/fake", "--tab", "B"],
-    ["do", "--batch", "[]", "@e1"], ["do", "#field", "get", "--frame", "iframe", "--wait", "#done"],
-])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["look", "-s", " "],
+        ["look", "-s", "#x", "--a11y"],
+        ["look", "--diff", "--text"],
+        ["look", "--all"],
+        ["look", "-d", "-1", "--a11y"],
+        ["look", "--depth", "3"],
+        ["look", "--label", "son", "--diff"],
+        ["look", "--text", "--limit", "0"],
+        ["session", "--label", "A", "close-context", "fake", "--label", "B"],
+        ["task", "--tab", "A", "download", "/test", "--output", "/fake", "--tab", "B"],
+        ["do", "--batch", "[]", "@e1"],
+        ["do", "#field", "get", "--frame", "iframe", "--wait", "#done"],
+    ],
+)
 def test_bad_request_never_calls_chrome(monkeypatch, capsys, args):
     monkeypatch.setattr(state, "migrate_legacy_state", Mock(side_effect=AssertionError("unexpected page access")))
     assert cli.main(args) == 2
     assert json.loads(capsys.readouterr().out)["failure"]["error_class"] == "invalid_args"
 
 
-@pytest.mark.parametrize("args", [
-    ["look", "--simplified", "--a11y"], ["go", "about:blank", "--reuse"],
-    ["do", "@e5", "--monitor", "--no-monitor"], ["screenshot", "--annotate", "--no-annotate"],
-    ["look", "--label", "a", "--label", "b"], ["look", "--tab", "A", "--tab", "B"],
-])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["look", "--simplified", "--a11y"],
+        ["go", "about:blank", "--reuse"],
+        ["do", "@e5", "--monitor", "--no-monitor"],
+        ["screenshot", "--annotate", "--no-annotate"],
+        ["look", "--label", "a", "--label", "b"],
+        ["look", "--tab", "A", "--tab", "B"],
+    ],
+)
 def test_ambiguous_or_inert_flags_are_rejected(args, capsys):
     with pytest.raises(SystemExit) as failure:
         build_parser().parse_args(args)
@@ -88,7 +107,8 @@ def test_query_exact_schema_without_migration(monkeypatch, capsys):
     assert {p["name"] for p in data["parameters"]} == {"context_id", "--port", "--label"}
     assert cli.main(["schema", "task", "download"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["exclusive"] == [
-        {"options": ["--out-dir", "-o"], "required": True}]
+        {"options": ["--out-dir", "-o"], "required": True}
+    ]
     assert cli.main(["schema", "version"]) == 0
     assert "parameters" not in json.loads(capsys.readouterr().out)["data"]
     assert cli.main(["schema", "unknown"]) == 2
@@ -125,11 +145,18 @@ def actions(monkeypatch):
     return dispatch
 
 
-@pytest.mark.parametrize("invalid", [
-    {"ref": "@e2"}, {"ref": "@e8", "action": "fill"}, {"ref": "@e8", "action": "typo"},
-    {"ref": "#x", "action": "select", "value": "x", "frame": "#frame"}, {"ref": "@e8", "action": "fill", "value": {}},
-    {"ref": "@e8", "acton": "fill"}, {"ref": "@e8", "continueOnError": "false"},
-])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"ref": "@e2"},
+        {"ref": "@e8", "action": "fill"},
+        {"ref": "@e8", "action": "typo"},
+        {"ref": "#x", "action": "select", "value": "x", "frame": "#frame"},
+        {"ref": "@e8", "action": "fill", "value": {}},
+        {"ref": "@e8", "acton": "fill"},
+        {"ref": "@e8", "continueOnError": "false"},
+    ],
+)
 def test_batch_is_validated_before_first_write(actions, capsys, invalid):
     batch = json.dumps([{"ref": "@e5", "action": "click"}, invalid])
     assert do.cmd_do(SimpleNamespace(port=1, batch=batch)) == 1

@@ -1,4 +1,5 @@
 """Offline tests for fencing, exact disposal and reclaiming lost contexts."""
+
 from __future__ import annotations
 
 import argparse
@@ -82,8 +83,16 @@ def test_cross_scope_claim_and_released_request_fail_closed():
     with pytest.raises(RuntimeError, match="target_context_mismatch"):
         claim("private")
     with pytest.raises(RuntimeError, match="context_lease_mismatch"):
-        db.upsert_lease({"leaseId": "unused", "targetId": "x", "contextId": "C",
-                         "sessionId": "other", "owner": "session-other", "port": PORT})
+        db.upsert_lease(
+            {
+                "leaseId": "unused",
+                "targetId": "x",
+                "contextId": "C",
+                "sessionId": "other",
+                "owner": "session-other",
+                "port": PORT,
+            }
+        )
     context_store.closing(row)
     with pytest.raises(RuntimeError, match="context_lease_mismatch"):
         claim("another", "C")
@@ -92,23 +101,35 @@ def test_cross_scope_claim_and_released_request_fail_closed():
     assert not context_store.publish(key, context_id="late")
 
 
-@pytest.mark.parametrize("value", [
-    {}, None, "not-json", {"webSocketDebuggerUrl": "ws://[broken"},
-    {"webSocketDebuggerUrl": "ws://localhost:invalid/devtools/browser/id"},
-    {"webSocketDebuggerUrl": "ws://localhost:19221/devtools/browser/id"},
-    {"webSocketDebuggerUrl": "ws://remote.invalid:19222/devtools/browser/id"},
-    {"webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/id"},
-])
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        None,
+        "not-json",
+        {"webSocketDebuggerUrl": "ws://[broken"},
+        {"webSocketDebuggerUrl": "ws://localhost:invalid/devtools/browser/id"},
+        {"webSocketDebuggerUrl": "ws://localhost:19221/devtools/browser/id"},
+        {"webSocketDebuggerUrl": "ws://remote.invalid:19222/devtools/browser/id"},
+        {"webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/id"},
+    ],
+)
 def test_only_local_browser_endpoint(monkeypatch, value):
     monkeypatch.setattr(cdp, "version", lambda port: value)
     with pytest.raises(ContextError, match="browser_endpoint_unavailable"):
         browser_context.endpoint(PORT)
 
 
-@pytest.mark.parametrize(("op", "data"), [
-    ("ids", {}), ("ids", {"browserContextIds": "C"}), ("ids", {"browserContextIds": [""]}),
-    ("targets", {"targetInfos": [{}]}), ("targets", {"targetInfos": [{"targetId": "A", "type": "page"}]}),
-])
+@pytest.mark.parametrize(
+    ("op", "data"),
+    [
+        ("ids", {}),
+        ("ids", {"browserContextIds": "C"}),
+        ("ids", {"browserContextIds": [""]}),
+        ("targets", {"targetInfos": [{}]}),
+        ("targets", {"targetInfos": [{"targetId": "A", "type": "page"}]}),
+    ],
+)
 def test_missing_inventory_is_not_proof_of_disposal(op, data):
     client = object.__new__(browser_context.Browser)
     client.call = Mock(return_value=data)
@@ -180,8 +201,10 @@ def test_new_page_only_navigates_after_membership(monkeypatch):
 def test_popup_requires_owner_and_same_context(monkeypatch):
     scope()
     claim("a", "C")
-    snap = {k: {"type": "page", "browserContextId": v, "openerId": "a"}
-            for k, v in [("a", "C"), ("popup", "C"), ("other", "D"), ("default", "public")]}
+    snap = {
+        k: {"type": "page", "browserContextId": v, "openerId": "a"}
+        for k, v in [("a", "C"), ("popup", "C"), ("other", "D"), ("default", "public")]
+    }
     snap["foreign"] = {"type": "page", "browserContextId": "D"}
     snap["stranger"] = {**snap["popup"], "openerId": "foreign"}
     snap["noopener"] = {"type": "page", "browserContextId": "C"}
@@ -196,9 +219,15 @@ def test_last_popup_in_owned_context_survives_lost_parent():
     claim("gone", "C")
     context_store.reconcile_pages(row, {"popup", "noopener"})
     assert not db.read_leases()["leases"]
-    snap = {tid: {"type": "page", "browserContextId": cid, "openerId": opener}
-            for tid, cid, opener in [("popup", "C", "gone"), ("noopener", "C", ""),
-                                     ("shared", "public", "gone"), ("other", "D", "gone")]}
+    snap = {
+        tid: {"type": "page", "browserContextId": cid, "openerId": opener}
+        for tid, cid, opener in [
+            ("popup", "C", "gone"),
+            ("noopener", "C", ""),
+            ("shared", "public", "gone"),
+            ("other", "D", "gone"),
+        ]
+    }
     assert auto_recover._adopt_owned_popups(PORT, snapshot=(snap, {"C", "D"})) == ["popup", "noopener"]
     assert targets.lease_for_target("popup")["policy"] == "context-owned"
     assert targets.lease_for_target("noopener")["contextId"] == "C"
@@ -252,18 +281,34 @@ def test_destroy_returns_borrowed_tab_without_close(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["data"]["releasedTabs"] == ["borrowed"]
 
 
-@pytest.mark.parametrize("flags", [
-    ["--context", "new", "--new-tab"], ["--context", "C", "--tab", "T"], ["--context", ""],
-    ["--context-ttl", "5"], ["--context", "new", "--context-ttl", "0"],
-    ["--context", "new", "--context-ttl", "86401"], ["--limit", "0"],
-])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--context", "new", "--new-tab"],
+        ["--context", "C", "--tab", "T"],
+        ["--context", ""],
+        ["--context-ttl", "5"],
+        ["--context", "new", "--context-ttl", "0"],
+        ["--context", "new", "--context-ttl", "86401"],
+        ["--limit", "0"],
+    ],
+)
 def test_invalid_context_requests_refused_before_launch(flags, capsys):
     assert cli.main(["go", "https://test.invalid", *flags]) == 2
     assert json.loads(capsys.readouterr().out)["failure"]["error_class"] == "invalid_args"
 
 
-@pytest.mark.parametrize("method", ["Target.getTargets", "Target.disposeBrowserContext", "Target.createTarget",
-                                    "Page.bringToFront", "Browser.close", "Browser.setDownloadBehavior"])
+@pytest.mark.parametrize(
+    "method",
+    [
+        "Target.getTargets",
+        "Target.disposeBrowserContext",
+        "Target.createTarget",
+        "Page.bringToFront",
+        "Browser.close",
+        "Browser.setDownloadBehavior",
+    ],
+)
 def test_lifecycle_cannot_be_dispatched_as_raw_cdp(method, capsys):
     assert cdp_cmds.cmd_browser_cdp_command(SimpleNamespace(method=method, params_json="{}")) == 1
     assert json.loads(capsys.readouterr().out)["failure"]["error_class"] == "managed_lifecycle_required"
@@ -363,10 +408,14 @@ def test_implicit_shared_match_cannot_resolve_an_isolated_page(monkeypatch):
     scope()
     claim("ordinary")
     claim("private", "C")
-    monkeypatch.setattr(cdp, "tabs", lambda p: [
-        {"type": "page", "id": "private", "url": "https://isolated.invalid/"},
-        {"type": "page", "id": "ordinary", "url": "https://ordinary.invalid/"},
-    ])
+    monkeypatch.setattr(
+        cdp,
+        "tabs",
+        lambda p: [
+            {"type": "page", "id": "private", "url": "https://isolated.invalid/"},
+            {"type": "page", "id": "ordinary", "url": "https://ordinary.invalid/"},
+        ],
+    )
     assert targets.matching_tab(PORT, "current", OWNER)["id"] == "ordinary"
     assert targets.matching_tab(PORT, "https://isolated.invalid/", OWNER) is None
     assert targets.matching_tab(PORT, "private", OWNER) is None

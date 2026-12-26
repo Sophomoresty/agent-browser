@@ -26,11 +26,37 @@ SIMPHTML_TIMEOUT = 30.0
 # except data-* > 20 chars which collapses to __data__ and data-v* which is removed.
 _KEEP_ATTRS = frozenset(
     [
-        "id", "class", "name", "src", "href", "alt", "value", "type", "placeholder",
-        "disabled", "checked", "selected", "readonly", "required", "multiple",
-        "role", "aria-label", "aria-expanded", "aria-hidden", "contenteditable",
-        "title", "for", "action", "method", "target", "colspan", "rowspan",
-        "data-tag", "data-selected", "data-iframe-content"]
+        "id",
+        "class",
+        "name",
+        "src",
+        "href",
+        "alt",
+        "value",
+        "type",
+        "placeholder",
+        "disabled",
+        "checked",
+        "selected",
+        "readonly",
+        "required",
+        "multiple",
+        "role",
+        "aria-label",
+        "aria-expanded",
+        "aria-hidden",
+        "contenteditable",
+        "title",
+        "for",
+        "action",
+        "method",
+        "target",
+        "colspan",
+        "rowspan",
+        "data-tag",
+        "data-selected",
+        "data-iframe-content",
+    ]
 )
 
 _VOID_TAGS = frozenset(
@@ -107,7 +133,7 @@ class _Optimizer(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self._skip_depth = 0 # inside a dropped tag (script/style/svg)
+        self._skip_depth = 0  # inside a dropped tag (script/style/svg)
         self._skip_tag: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -189,7 +215,7 @@ def smart_truncate(html: str, budget: int) -> str:
     # Back off to the last completed tag (or text run) so the slice isn't mid-tag.
     last_gt = head.rfind(">")
     last_lt = head.rfind("<")
-    if last_lt > last_gt: # an unclosed '<' tail — drop the partial tag
+    if last_lt > last_gt:  # an unclosed '<' tail — drop the partial tag
         head = head[:last_lt]
     return head + marker
 

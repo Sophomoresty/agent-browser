@@ -20,7 +20,14 @@ def test_select_picks_option_by_text(monkeypatch):
 
     def fake_eval(port, tid, script, timeout=10):
         captured["script"] = script
-        return {"ok": True, "response": {"result": {"result": {"value": {"ok": True, "action": "select", "tag": "select", "selectedOption": "Large"}}}}}
+        return {
+            "ok": True,
+            "response": {
+                "result": {
+                    "result": {"value": {"ok": True, "action": "select", "tag": "select", "selectedOption": "Large"}}
+                }
+            },
+        }
 
     monkeypatch.setattr(do_actions.cdp, "eval_tab", fake_eval)
     r = do_actions.do_select(1, "T1", _bound, "Large")
@@ -30,8 +37,14 @@ def test_select_picks_option_by_text(monkeypatch):
 
 def test_select_reports_missing_option(monkeypatch):
     monkeypatch.setattr(
-        do_actions.cdp, "eval_tab",
-        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": {"ok": False, "error": "option_not_found", "available": ["A", "B"]}}}}},
+        do_actions.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": True,
+            "response": {
+                "result": {"result": {"value": {"ok": False, "error": "option_not_found", "available": ["A", "B"]}}}
+            },
+        },
     )
     r = do_actions.do_select(1, "T1", _bound, "Nope")
     assert r["ok"] is False and r["error"] == "option_not_found"
@@ -42,8 +55,18 @@ def test_select_reports_missing_option(monkeypatch):
 
 def test_check_clicks_when_unchecked(monkeypatch):
     monkeypatch.setattr(
-        do_actions.cdp, "eval_tab",
-        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": {"ok": True, "action": "check", "tag": "input", "wasChecked": False, "checked": True}}}}},
+        do_actions.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": True,
+            "response": {
+                "result": {
+                    "result": {
+                        "value": {"ok": True, "action": "check", "tag": "input", "wasChecked": False, "checked": True}
+                    }
+                }
+            },
+        },
     )
     r = do_actions.do_check(1, "T1", _bound)
     assert r["ok"] is True and r["checked"] is True and r["wasChecked"] is False
@@ -56,7 +79,10 @@ def test_hover_dispatches_mouse_move_at_center(monkeypatch):
     calls = []
 
     def fake_eval(port, tid, script, timeout=10):
-        return {"ok": True, "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "a"}}}}}
+        return {
+            "ok": True,
+            "response": {"result": {"result": {"value": {"ok": True, "x": 100.0, "y": 50.0, "tag": "a"}}}},
+        }
 
     def fake_tab_cdp(port, tid, method, params, timeout=8.0):
         calls.append((method, params))
@@ -72,8 +98,12 @@ def test_hover_dispatches_mouse_move_at_center(monkeypatch):
 
 def test_hover_fails_when_element_gone(monkeypatch):
     monkeypatch.setattr(
-        do_actions.cdp, "eval_tab",
-        lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": {"ok": False, "error": "element_gone"}}}}},
+        do_actions.cdp,
+        "eval_tab",
+        lambda *a, **k: {
+            "ok": True,
+            "response": {"result": {"result": {"value": {"ok": False, "error": "element_gone"}}}},
+        },
     )
     r = do_actions.do_hover(1, "T1", _bound)
     assert r["ok"] is False and r["error"] == "element_gone"
@@ -115,7 +145,8 @@ def test_upload_propagates_failure(monkeypatch):
 
 def test_wait_for_ref_true_when_appears(monkeypatch):
     monkeypatch.setattr(
-        do_actions.cdp, "eval_tab",
+        do_actions.cdp,
+        "eval_tab",
         lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": True}}}},
     )
     assert do_actions.wait_for_ref(1, "T1", "#done", timeout=1.0) is True
@@ -123,7 +154,8 @@ def test_wait_for_ref_true_when_appears(monkeypatch):
 
 def test_wait_for_ref_false_on_timeout(monkeypatch):
     monkeypatch.setattr(
-        do_actions.cdp, "eval_tab",
+        do_actions.cdp,
+        "eval_tab",
         lambda *a, **k: {"ok": True, "response": {"result": {"result": {"value": False}}}},
     )
     assert do_actions.wait_for_ref(1, "T1", "#never", timeout=0.5) is False
@@ -135,7 +167,8 @@ def test_wait_for_ref_false_on_timeout(monkeypatch):
 def _refs():
     return [
         {"ref": "@e1", "tag": "select", "cssSelector": "#size"},
-        {"ref": "@e2", "tag": "input", "cssSelector": "#file"}]
+        {"ref": "@e2", "tag": "input", "cssSelector": "#file"},
+    ]
 
 
 def test_dispatch_routes_select(monkeypatch):
@@ -181,7 +214,8 @@ def test_oopif_frame_uses_iframe_cdp_target(monkeypatch):
         lambda port: [
             {"id": "PARENT", "type": "page", "url": "https://grok.com/plans"},
             {
-                "id": "OTHER", "type": "iframe",
+                "id": "OTHER",
+                "type": "iframe",
                 "url": "https://js.stripe.com/v3/pay.html#hash",
             },
             {
@@ -268,11 +302,27 @@ def test_cmd_do_accepts_positional_value(monkeypatch):
     seen = {}
 
     monkeypatch.setattr(facade_do, "ensure_tab", lambda port: {"ok": True, "tab": {"id": "T1"}})
-    monkeypatch.setattr(facade_do, "read_refs", lambda **k: {"targetId": "T1", "snapshotId": "doc/1", "refs": [{"ref": "@e1", "cssSelector": "#x"}]})
-    monkeypatch.setattr(facade_do, "_dispatch_action", lambda *a, **k: (seen.setdefault("called", True), {"ok": True})[1])
+    monkeypatch.setattr(
+        facade_do,
+        "read_refs",
+        lambda **k: {"targetId": "T1", "snapshotId": "doc/1", "refs": [{"ref": "@e1", "cssSelector": "#x"}]},
+    )
+    monkeypatch.setattr(
+        facade_do, "_dispatch_action", lambda *a, **k: (seen.setdefault("called", True), {"ok": True})[1]
+    )
     monkeypatch.setattr("agent_browser.monitor.start_monitor", lambda *a, **k: False)
 
-    args = argparse.Namespace(ref="@e1", action="press", positional_value="Enter", value=None, batch=None, port=1, monitor=False, wait=None, frame=None)
+    args = argparse.Namespace(
+        ref="@e1",
+        action="press",
+        positional_value="Enter",
+        value=None,
+        batch=None,
+        port=1,
+        monitor=False,
+        wait=None,
+        frame=None,
+    )
     code = facade_do.cmd_do(args)
     assert code == 0 and seen.get("called") is True
 

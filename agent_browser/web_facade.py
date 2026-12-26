@@ -1,4 +1,5 @@
 """One br interface for user Chrome. Scope every operation to a verified TMWD lease."""
+
 from __future__ import annotations
 
 import base64
@@ -31,8 +32,16 @@ _OPTIONS = {
     "release": ["--tab", "--close-created"],
     "web": ["--tag", "--trusted", "--out", "--chars"],
 }
-_CDP = {"Accessibility.getFullAXTree", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
-        "DOM.getOuterHTML", "DOM.getBoxModel", "CSS.getComputedStyleForNode", "Page.getLayoutMetrics"}
+_CDP = {
+    "Accessibility.getFullAXTree",
+    "DOM.getDocument",
+    "DOM.querySelector",
+    "DOM.querySelectorAll",
+    "DOM.getOuterHTML",
+    "DOM.getBoxModel",
+    "CSS.getComputedStyleForNode",
+    "Page.getLayoutMetrics",
+}
 _COMMON = {"--user", "--profile", "--session-id", "--allow-domains", "--max-output", "--content-boundaries", "--jq"}
 _SENSITIVE_HOSTS = ("binance.com", "bnbstatic.com", "binance.cc")
 
@@ -73,8 +82,11 @@ def validate_user_args(args, argv: list[str]) -> str:
         return "--user look supports --text or interactive refs"
     if cmd == "do":
         count = (args.positional_value is not None) + (args.value is not None)
-        if (not re.fullmatch("@e[0-9]+", args.ref or "") or args.action not in {"click", "fill"}
-                or count != int(args.action == "fill")):
+        if (
+            not re.fullmatch("@e[0-9]+", args.ref or "")
+            or args.action not in {"click", "fill"}
+            or count != int(args.action == "fill")
+        ):
             return "use @eN click or @eN fill with one value"
     if cmd == "fetch" and (not chrome.valid_url(args.url) or not 1 <= args.max_chars <= 200000):
         return "use a same-origin http(s) URL and 1-200000 characters"
@@ -82,9 +94,14 @@ def validate_user_args(args, argv: list[str]) -> str:
         return "--user eval timeout must be between 0.1 and 30 seconds"
     if cmd == "browser-cdp-command" and args.method not in _CDP:
         return "unsupported --user CDP method, see br schema browser-cdp-command"
-    if cmd == "web" and (args.web_command == "read" and args.chars < 1
-                         or args.web_command == "click" and not args.text.strip()
-                         or args.web_command == "fill" and not args.match.strip()):
+    if cmd == "web" and (
+        args.web_command == "read"
+        and args.chars < 1
+        or args.web_command == "click"
+        and not args.text.strip()
+        or args.web_command == "fill"
+        and not args.match.strip()
+    ):
         return "invalid web arguments"
     return ""
 
@@ -96,9 +113,13 @@ def _is_sensitive(url: str) -> bool:
 
 def _find(els: list[dict], text: str, tag: str | None) -> dict | None:
     want = text.casefold().strip()
-    matches = [e for e in els if (not tag or e.get("tag") == tag) and want and any(
-        want in str(e.get(k) or "").casefold() for k in ("name", "placeholder", "ariaLabel")
-    )]
+    matches = [
+        e
+        for e in els
+        if (not tag or e.get("tag") == tag)
+        and want
+        and any(want in str(e.get(k) or "").casefold() for k in ("name", "placeholder", "ariaLabel"))
+    ]
     if len(matches) > 1:
         raise UserError("ambiguous_element", "match")
     return matches[0] if matches else None
@@ -111,8 +132,11 @@ def _save_image(result: dict, output: str | None) -> dict:
             raise ValueError
     except (TypeError, ValueError, KeyError, binascii.Error) as exc:
         raise UserError("invalid_image", "screenshot") from exc
-    path = (Path(output).expanduser().absolute() if output else
-            ARTIFACT_DIR / SESSION_ID / f"user-{secrets.token_hex(6)}.png")
+    path = (
+        Path(output).expanduser().absolute()
+        if output
+        else ARTIFACT_DIR / SESSION_ID / f"user-{secrets.token_hex(6)}.png"
+    )
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         try:
@@ -220,7 +244,9 @@ class UserPage:
                 seq += 1
                 ref = f"@e{seq}"
                 self.lease["refs"][ref] = item["ref"]
-                refs.append({"ref": ref, **chrome.fields(item, "name", "tag", "role", "type", "href", "disabled", "checked")})
+                refs.append(
+                    {"ref": ref, **chrome.fields(item, "name", "tag", "role", "type", "href", "disabled", "checked")}
+                )
             self.state["seq"] = seq
             self.proof.update(refs=refs, counts={"refs": len(elements), "returned": len(refs)})
             if len(elements) > limit or snap.get("truncated"):
@@ -244,11 +270,13 @@ class UserPage:
         if action == "click" and _is_sensitive(self.url) and not args.trusted:
             # Preserve the existing DOM-only policy for legacy web click. Reject ambiguous matches.
             self.proof["mode"] = "dom"
-            expr = ("(()=>{const want=" + json.dumps(args.text.lower()) + ",tag=" + json.dumps(args.tag) + ";"
-                    "const matches=[...document.querySelectorAll('button,a,[role=button]')].filter(e=>"
-                    "(!tag||tag===e.localName)&&((e.innerText||'')+' '+(e.getAttribute('aria-label')||''))"
-                    ".toLowerCase().includes(want));if(matches.length!==1||matches[0].disabled)return false;"
-                    "matches[0].click();return true})()")
+            expr = (
+                "(()=>{const want=" + json.dumps(args.text.lower()) + ",tag=" + json.dumps(args.tag) + ";"
+                "const matches=[...document.querySelectorAll('button,a,[role=button]')].filter(e=>"
+                "(!tag||tag===e.localName)&&((e.innerText||'')+' '+(e.getAttribute('aria-label')||''))"
+                ".toLowerCase().includes(want));if(matches.length!==1||matches[0].disabled)return false;"
+                "matches[0].click();return true})()"
+            )
             if self.op("evaluate", expression=expr).get("value") is not True:
                 raise UserError("click_unconfirmed", "click")
             self.confirm(action)
@@ -279,8 +307,9 @@ class UserPage:
         if action in {"open", "state"}:
             self.proof["url"] = self.url
         elif action in {"go", "look", "read"}:
-            self.snapshot(args.chars if action == "read" else args.limit,
-                          text=action == "read" or getattr(args, "text", False))
+            self.snapshot(
+                args.chars if action == "read" else args.limit, text=action == "read" or getattr(args, "text", False)
+            )
         elif action == "do":
             value = args.value if args.value is not None else args.positional_value
             self.action(args.action, self.lease["refs"].get(args.ref, ""), value)
@@ -299,7 +328,8 @@ class UserPage:
             expr = (
                 "fetch(" + json.dumps(args.url) + ",{mode:'same-origin',credentials:'same-origin',redirect:'error'})"
                 ".then(async r=>({ok:r.ok,status:r.status,url:r.url,text:(await r.text()).slice(0,"
-                + str(args.max_chars) + ")}))"
+                + str(args.max_chars)
+                + ")}))"
             )
             response = self.op("evaluate", expression=expr, timeoutMs=20000).get("value")
             if not isinstance(response, dict) or response.get("ok") is not True:
@@ -328,8 +358,14 @@ def _failure(phase: str, proof: dict, exc: UserError) -> int:
         prefix = f"br --session-id {SESSION_ID} --user --profile {shlex.quote(proof['profileId'])}"
         recovery = prefix + " tabs"
         if "tabId" in proof and exc.code in {
-            "stale_ref", "inspect_before_retry", "invalid_snapshot", "fill_unconfirmed", "click_unconfirmed",
-            "element_not_found", "element_unavailable", "ambiguous_element",
+            "stale_ref",
+            "inspect_before_retry",
+            "invalid_snapshot",
+            "fill_unconfirmed",
+            "click_unconfirmed",
+            "element_not_found",
+            "element_unavailable",
+            "ambiguous_element",
         }:
             recovery = f"{prefix} look --tab {proof['tabId']}"
     failure = {"error_class": exc.code, "stage": exc.stage, "recovery": {"command": recovery}}

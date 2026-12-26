@@ -11,9 +11,7 @@ _PROXY_FILE = Path(os.environ.get("AB_PROXY_FILE", os.path.expanduser("~/.local/
 _STATE_FILE = Path(
     os.environ.get("AB_PROXY_STATE", os.path.expanduser("~/.local/share/agent-browser-cli/proxy_state.json"))
 )
-DEFAULT_PROXY = os.environ.get(
-    "AB_DEFAULT_PROXY", os.environ.get("PROXY_LLM_HTTP", "http://127.0.0.1:7890")
-).strip()
+DEFAULT_PROXY = os.environ.get("AB_DEFAULT_PROXY", os.environ.get("PROXY_LLM_HTTP", "http://127.0.0.1:7890")).strip()
 _FORBIDDEN_PROXY_MARKERS = ("18701",)
 
 
@@ -81,9 +79,7 @@ def load_proxy_list() -> list[str]:
         return []
     lines = _PROXY_FILE.read_text().strip().splitlines()
     return [
-        line.strip()
-        for line in lines
-        if line.strip() and not line.startswith("#") and not _is_forbidden_proxy(line)
+        line.strip() for line in lines if line.strip() and not line.startswith("#") and not _is_forbidden_proxy(line)
     ]
 
 

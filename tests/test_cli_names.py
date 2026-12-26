@@ -15,7 +15,11 @@ def test_both_names_use_one_entrypoint(capsys):
     )
     assert config.TOOL_NAME == build_parser().prog == "agent-browser"
     assert cli.main(["schema"]) == 0
-    assert json.loads(capsys.readouterr().out)["data"]["cli"] == "agent-browser"
+    schema = json.loads(capsys.readouterr().out)["data"]
+    assert schema["cli"] == "agent-browser"
+    assert "System Google Chrome" in schema["userChrome"]["target"]
+    assert schema["userChrome"]["discovery"] == "br --user doctor"
+    assert "br doctor --user" in build_parser().format_help()
 
 
 @pytest.mark.parametrize("old", ["hover", "check", "select", "batch", "upload", "type"])

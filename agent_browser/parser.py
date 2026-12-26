@@ -81,9 +81,12 @@ def command_surface() -> tuple[list[str], dict[str, list[str]]]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
+    parser = AgentJsonArgumentParser(
+        prog=TOOL_NAME,
+        description="Agent Browser (AB). Use br doctor --user for system Google Chrome or an existing personal tab.",
+    )
     parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
-    parser.add_argument("--user", action="store_true", help="Explicitly use the user's Chrome via Agent Browser")
+    parser.add_argument("--user", action="store_true", help="Use your system Google Chrome profile and tabs")
     parser.add_argument("--profile", action=_ExactRoute, help="Exact Agent Browser profile ID or unique name")
     parser.add_argument(
         "--max-output",
@@ -135,7 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
         )
         if name in USER_COMMANDS or name == "web":
             child.add_argument(
-                "--user", action="store_true", default=argparse.SUPPRESS, help="Use the user's Chrome via Agent Browser"
+                "--user",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help="Use system Google Chrome via Agent Browser",
             )
             child.add_argument(
                 "--profile",

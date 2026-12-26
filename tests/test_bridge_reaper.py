@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -46,3 +47,12 @@ def test_run_stops_only_after_no_lease_idle(monkeypatch, tmp_path: Path):
     )
     bridge_reaper.run(19221, 19222)
     assert stopped == [19221]
+
+
+def test_run_exits_when_state_directory_is_removed(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(bridge_reaper, "STATE_DIR", tmp_path)
+    bridge_reaper.touch()
+    shutil.rmtree(tmp_path)
+    monkeypatch.setattr(bridge_reaper, "START_TIMEOUT", 0)
+    monkeypatch.setattr(bridge_reaper, "_reap_expired", lambda _: (_ for _ in ()).throw(AssertionError("must stop")))
+    bridge_reaper.run(19221, 19222)

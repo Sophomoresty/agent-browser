@@ -9,7 +9,9 @@ from pathlib import Path
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _AGENT_PROCESS_NAMES = re.compile(r"(?:codex(?:-cli)?|claude(?:-code)?|cc|grok)$", re.IGNORECASE)
-_WRAPPER_PROCESS_NAMES = re.compile(r"^(?:uv|python(?:\d+(?:\.\d+)*)?|br|agent-browser-cli)$", re.IGNORECASE)
+_WRAPPER_PROCESS_NAMES = re.compile(
+    r"^(?:uv|python(?:\d+(?:\.\d+)*)?|br|agent-browser|agent-browser-cli)$", re.IGNORECASE
+)
 _AGENT_ENV_KEYS = (
     ("CODEX_AGENT_ID", "codex-agent"),
     ("CODEX_THREAD_ID", "codex-thread"),

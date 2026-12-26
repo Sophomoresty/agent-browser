@@ -15,11 +15,11 @@ const home = require("node:os").homedir();
 const qa = process.env.BR_QA_ROOT || path.join(home, ".local/opt/br-qa");
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.BR_QA_BROWSERS || path.join(home, ".local/share/browser-binaries/playwright");
 const { chromium } = require(path.join(qa, "node_modules/@playwright/test"));
-const work = fs.mkdtempSync("/tmp/br-native-");
+const work = fs.mkdtempSync("/tmp/agent-browser-native-");
 const extension = path.join(work, "extension");
-const runtime = path.join(home, ".tmwd/runtime");
+const runtime = path.join(home, ".agent-browser/runtime");
 const profile = path.join(work, "profile");
-const env = {...process.env, TMWD_HOME: path.join(work, "broker"),
+const env = {...process.env, AGENT_BROWSER_USER_CHROME_HOME: path.join(work, "broker"),
   AGENT_BROWSER_STATE_DIR: path.join(work, "state"), AGENT_BROWSER_ARTIFACT_DIR: path.join(work, "artifacts")};
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
 const id = randomBytes(6).toString("hex");
@@ -34,17 +34,17 @@ const server = http.createServer((req, res) => {
 let browser, secondary, broker;
 
 function setup() {
-  fs.cpSync(path.join(home, ".tmwd/extension"), extension, {recursive: true});
+  fs.cpSync(path.join(home, ".agent-browser/extension"), extension, {recursive: true});
   const bg = path.join(extension, "background.js");
   const text = fs.readFileSync(bg, "utf8");
-  assert.equal(text.split("com.tmwd.agent_browser").length, 2);
+  assert.equal(text.split("com.agentbrowser.user_chrome").length, 2);
   // Never connect the temporary extension to a user's installed messaging host.
-  fs.writeFileSync(bg, text.replace("com.tmwd.agent_browser", host));
+  fs.writeFileSync(bg, text.replace("com.agentbrowser.user_chrome", host));
   const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json")));
   const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
   const eid = Array.from(hex, c => String.fromCharCode(97 + parseInt(c, 16))).join("");
   const executable = path.join(work, "native");
-  fs.writeFileSync(executable, "#!/bin/sh\nexport TMWD_HOME=" + quote(env.TMWD_HOME) + "\nexec " +
+  fs.writeFileSync(executable, "#!/bin/sh\nexport AGENT_BROWSER_USER_CHROME_HOME=" + quote(env.AGENT_BROWSER_USER_CHROME_HOME) + "\nexec " +
     quote(python) + " -B " + quote(path.join(runtime, "bridge.py")) + " native\n", {mode: 0o700});
   const dir = path.join(profile, "NativeMessagingHosts");
   fs.mkdirSync(dir, {recursive: true});
@@ -69,8 +69,8 @@ async function test() {
   await once(server, "listening");
   const url = "http://127.0.0.1:" + server.address().port + "/";
   broker = spawn(python, ["-B", path.join(runtime, "bridge.py"), "broker"], {env, stdio: "ignore"});
-  for (let i = 0; i < 60 && !fs.existsSync(path.join(env.TMWD_HOME, "bridge.sock")); i++) await delay(50);
-  assert(fs.existsSync(path.join(env.TMWD_HOME, "bridge.sock")));
+  for (let i = 0; i < 60 && !fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "bridge.sock")); i++) await delay(50);
+  assert(fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "bridge.sock")));
   const options = {
     headless: false,
     ignoreDefaultArgs: ["--disable-extensions"],
@@ -81,10 +81,10 @@ async function test() {
   const worker = browser.serviceWorkers()[0] || await browser.waitForEvent("serviceworker", {timeout: 10000});
   await browser.tracing.start({screenshots: true, snapshots: true});
   for (let i = 0; i < 60; i++) {
-    if ((await worker.evaluate(() => chrome.runtime.getManifest().version)) && fs.existsSync(path.join(env.TMWD_HOME, "profiles.json"))) break;
+    if ((await worker.evaluate(() => chrome.runtime.getManifest().version)) && fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "profiles.json"))) break;
     await delay(80);
   }
-  if (!fs.existsSync(path.join(env.TMWD_HOME, "profiles.json"))) {
+  if (!fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "profiles.json"))) {
     const popup = await browser.newPage();
     await popup.goto(new URL("popup.html", worker.url()).toString());
     const result = await popup.evaluate(() => chrome.runtime.sendMessage({cmd: "status"}));
@@ -176,7 +176,7 @@ async function test() {
   const trace = path.join(work, "trace.zip");
   await browser.tracing.stop({path: trace});
   assert(fs.statSync(trace).size > 1000);
-  console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), tmwd: health.profiles[0].version,
+  console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), bridge: health.profiles[0].version,
     profiles: 2, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
 }
 

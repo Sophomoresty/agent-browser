@@ -36,9 +36,52 @@ def _resolve_cli_session(argv: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     actual_argv = list(sys.argv[1:] if argv is None else argv)
     _resolve_cli_session(actual_argv)
+    if _use_runtime(actual_argv):
+        try:
+            from agent_browser.runtime_daemon import dispatch
+
+            response = dispatch(actual_argv)
+            if response.get("stdout"):
+                sys.stdout.write(str(response["stdout"]))
+            if response.get("stderr"):
+                sys.stderr.write(str(response["stderr"]))
+            return int(response.get("code", 1))
+        except (OSError, RuntimeError, ValueError):
+            # Direct execution remains the recovery path if the local runtime
+            # cannot start or its socket disappears during a command.
+            pass
     from agent_browser.cli import main as cli_main
 
     return cli_main(actual_argv)
+
+
+def _use_runtime(argv: list[str]) -> bool:
+    if os.environ.get("AB_RUNTIME_DAEMON") == "1" or os.environ.get("AB_DISABLE_RUNTIME") == "1":
+        return False
+    if any(item in {"-h", "--help"} for item in argv):
+        return False
+    flags_with_values = {"--jq", "--max-output", "--allow-domains", "--session-id", "--profile"}
+    for index, item in enumerate(argv):
+        if item in flags_with_values:
+            continue
+        if index and argv[index - 1] in flags_with_values:
+            continue
+        if not item.startswith("-"):
+            return item not in {
+                "schema",
+                "help",
+                "version",
+                "setup",
+                "mcp",
+                "doctor",
+                "self-test",
+                "bridge-health",
+                "instance-list",
+                "proxy",
+                "tabs",
+                "list-tabs",
+            }
+    return False
 
 
 if __name__ == "__main__":

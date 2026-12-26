@@ -103,8 +103,12 @@ def _reap_expired(port: int) -> None:
 def run(chrome_port: int, bridge_port: int) -> None:
     """Watch the dedicated managed port and terminate it after idle ownership."""
     marker = _marker()
+    if not marker.parent.exists():
+        return
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
+        if not marker.parent.exists():
+            return
         try:
             if state_db.STATE_DB_FILE.exists() or marker.exists():
                 break
@@ -112,6 +116,8 @@ def run(chrome_port: int, bridge_port: int) -> None:
             pass
         time.sleep(POLL)
     while True:
+        if not marker.parent.exists():
+            return
         _reap_expired(chrome_port)
         if _has_leases(chrome_port):
             time.sleep(POLL)

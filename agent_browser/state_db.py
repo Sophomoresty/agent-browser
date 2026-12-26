@@ -18,6 +18,8 @@ from agent_browser.config import (
 )
 
 SCHEMA_VERSION = 3
+USER_CHROME_STATE_KIND = "agent-browser-user-chrome"
+_MIGRATION_STATE_KIND = "tmwd"
 
 
 def _json_dump(value: Any) -> str:
@@ -245,13 +247,18 @@ def read_session_state(kind: str, default: Any) -> Any:
 
 
 def user_state(session_id: str = SESSION_ID) -> dict:
-    """Inspect TMWD leases without creating a local DB or registering an observer."""
+    """Inspect Agent Browser user Chrome leases without creating an observer."""
     if not STATE_DB_FILE.is_file():
         return {}
     with inspection() as connection:
         row = connection.execute(
-            "SELECT value_json FROM session_state WHERE session_id=? AND kind='tmwd'", (session_id,)
+            "SELECT value_json FROM session_state WHERE session_id=? AND kind=?", (session_id, USER_CHROME_STATE_KIND)
         ).fetchone()
+        if row is None:
+            row = connection.execute(
+                "SELECT value_json FROM session_state WHERE session_id=? AND kind=?",
+                (session_id, _MIGRATION_STATE_KIND),
+            ).fetchone()
     return json.loads(row[0]) if row else {}
 
 
@@ -612,7 +619,8 @@ def list_sessions() -> list[dict[str, Any]]:
 def delete_session(session_id: str, *, if_empty: bool = False) -> bool:
     with transaction() as connection:
         user = connection.execute(
-            "SELECT value_json FROM session_state WHERE session_id=? AND kind='tmwd'", (session_id,)
+            "SELECT value_json FROM session_state WHERE session_id=? AND kind IN (?,?)",
+            (session_id, USER_CHROME_STATE_KIND, _MIGRATION_STATE_KIND),
         ).fetchone()
         if user and any(json.loads(user[0]).get("profiles", {}).values()):
             return False

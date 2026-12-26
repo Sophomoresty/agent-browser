@@ -1,4 +1,4 @@
-"""One br interface for user Chrome. Scope every operation to a verified TMWD lease."""
+"""One Agent Browser interface for user Chrome with verified leases."""
 
 from __future__ import annotations
 
@@ -47,7 +47,10 @@ _SENSITIVE_HOSTS = ("binance.com", "bnbstatic.com", "binance.cc")
 
 
 def user_schema(command: str) -> dict:
-    schema = {"transport": "tmwd", "options": ["--user", "--profile", "--session-id", *_OPTIONS.get(command, [])]}
+    schema = {
+        "transport": "agent-browser-user-chrome",
+        "options": ["--user", "--profile", "--session-id", *_OPTIONS.get(command, [])],
+    }
     if command == "do":
         schema["actions"] = ["click", "fill"]
     if command == "browser-cdp-command":
@@ -72,7 +75,7 @@ def validate_user_args(args, argv: list[str]) -> str:
         if token == "--":
             break
         if token.startswith("--") and token.partition("=")[0] not in allowed:
-            return "unsupported --user option, see br schema " + cmd
+            return "unsupported --user option, see agent-browser schema " + cmd
     if cmd == "go" or cmd == "web" and args.web_command == "open":
         if not chrome.valid_url(args.url):
             return "expected http(s) URL without credentials"
@@ -93,7 +96,7 @@ def validate_user_args(args, argv: list[str]) -> str:
     if cmd == "eval" and not 0.1 <= args.timeout <= 30:
         return "--user eval timeout must be between 0.1 and 30 seconds"
     if cmd == "browser-cdp-command" and args.method not in _CDP:
-        return "unsupported --user CDP method, see br schema browser-cdp-command"
+        return "unsupported --user CDP method, see agent-browser schema browser-cdp-command"
     if cmd == "web" and (
         args.web_command == "read"
         and args.chars < 1
@@ -159,7 +162,7 @@ class UserPage:
         self.lease: dict = {}
 
     def save(self):
-        state_db.write_session_state("tmwd", self.state)
+        state_db.write_session_state(state_db.USER_CHROME_STATE_KIND, self.state)
 
     def bind(self, tid: int):
         self.tid = tid
@@ -377,7 +380,7 @@ def _failure(phase: str, proof: dict, exc: UserError) -> int:
 def cmd_web(args) -> int:
     action = getattr(args, "web_command", None) or args.command
     phase = f"web.{action}" if args.command == "web" else args.command
-    proof: dict = {"scope": "user", "transport": "tmwd", "sessionId": SESSION_ID}
+    proof: dict = {"scope": "user", "transport": "agent-browser-user-chrome", "sessionId": SESSION_ID}
     try:
         rows = chrome.profiles()
         if action in {"doctor", "bridge-health"}:

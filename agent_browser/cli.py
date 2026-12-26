@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 
 from .config import TOOL_NAME
@@ -203,7 +204,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 return dispatch(args)
             finally:
-                close_pages()
+                if os.environ.get("AB_RUNTIME_DAEMON") != "1":
+                    close_pages()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
         return 130

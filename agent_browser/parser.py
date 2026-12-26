@@ -83,8 +83,8 @@ def command_surface() -> tuple[list[str], dict[str, list[str]]]:
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentJsonArgumentParser(prog=TOOL_NAME, description="Agent-facing managed Chrome browser CLI")
     parser.add_argument("--session-id", default=None, help="Stable agent/thread session identity")
-    parser.add_argument("--user", action="store_true", help="Explicitly use the user's Chrome via TMWD")
-    parser.add_argument("--profile", action=_ExactRoute, help="Exact TMWD profile ID or unique name")
+    parser.add_argument("--user", action="store_true", help="Explicitly use the user's Chrome via Agent Browser")
+    parser.add_argument("--profile", action=_ExactRoute, help="Exact Agent Browser profile ID or unique name")
     parser.add_argument(
         "--max-output",
         type=int,
@@ -135,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
         if name in USER_COMMANDS or name == "web":
             child.add_argument(
-                "--user", action="store_true", default=argparse.SUPPRESS, help="Use the user's Chrome via TMWD"
+                "--user", action="store_true", default=argparse.SUPPRESS, help="Use the user's Chrome via Agent Browser"
             )
             child.add_argument(
                 "--profile",
@@ -143,7 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
                 action=_ExactRoute,
                 default=argparse.SUPPRESS,
                 metavar="PROFILE",
-                help="Exact connected TMWD profile ID or name",
+                help="Exact connected Agent Browser profile ID or name",
             )
         return child
 
@@ -155,6 +155,10 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(func=core.cmd_schema)
     p = sub.add_parser("version")
     p.set_defaults(func=core.cmd_version)
+    p = sub.add_parser("setup")
+    p.set_defaults(func=core.cmd_setup)
+    p = sub.add_parser("mcp")
+    p.set_defaults(func=core.cmd_mcp)
     p = sub.add_parser("doctor")
     p.set_defaults(func=core.cmd_doctor)
     p = sub.add_parser("self-test")
@@ -392,7 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
             action=_ExactRoute,
             default=argparse.SUPPRESS,
             metavar="PROFILE",
-            help="Exact TMWD profile ID or name",
+            help="Exact Agent Browser profile ID or name",
         )
         child.add_argument("--session-id", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 

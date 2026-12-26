@@ -95,7 +95,7 @@ def test_status_on_empty_install_never_bootstraps_state(args, tmp_path):
         AB_SESSION_ID="observing",
         AGENT_BROWSER_CHROME_PORT="1",
         AGENT_BROWSER_BRIDGE_PORT="1",
-        TMWD_HOME=str(empty / "tmwd"),
+        AGENT_BROWSER_USER_CHROME_HOME=str(empty / "agent-browser"),
         AB_PROXY_STATE=str(empty / "proxy.json"),
         npm_config_offline="true",
     )

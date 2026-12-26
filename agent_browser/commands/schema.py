@@ -101,7 +101,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "details": "br schema <command> [subcommand]",
         "maxOwnedTabs": MAX_OWNED_TABS,
         "userChrome": {
-            "transport": "tmwd",
+            "transport": "agent-browser-user-chrome",
             "discovery": "br --user doctor",
             "profile": "--profile ID (required if ambiguous)",
             "lease": "go URL [--tab ID] -> look/do --tab ID -> release --tab ID",

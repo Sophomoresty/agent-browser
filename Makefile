@@ -6,11 +6,11 @@ DIST_DIR ?= dist
 
 # === Quality gates ===
 lint:
-	ruff check agent_browser/ tests/
-	ruff format --check agent_browser/ tests/
+	$(UV) run --extra dev ruff check agent_browser/ tests/
+	$(UV) run --extra dev ruff format --check agent_browser/ tests/
 
 type:
-	pyright agent_browser/
+	$(UV) run --extra dev pyright agent_browser/
 
 test-unit:
 	$(UV) run --extra dev pytest tests/ -x -q --timeout=30
@@ -22,8 +22,8 @@ test:
 ci: lint type test-unit
 
 format:
-	ruff format agent_browser/ tests/
-	ruff check --fix agent_browser/ tests/
+	$(UV) run --extra dev ruff format agent_browser/ tests/
+	$(UV) run --extra dev ruff check --fix agent_browser/ tests/
 
 check:
 	$(PYTHON) -m compileall -q agent_browser
@@ -40,6 +40,7 @@ health:
 install-local:
 	$(UV) tool install --editable '.[screenshot]' --reinstall-package agent-browser-cli
 	@command -v br
+	@command -v agent-browser
 	@command -v agent-browser-cli
 
 # Build the wheel from a fresh sdist so stale build/lib modules cannot leak in.

@@ -1,6 +1,25 @@
-# br
+# Agent Browser
 
-用 `br` 操作托管 Agent Chrome, 仅用户指定主 Chrome 时加 `--user`. 默认输出 `ab.envelope.v1` 单行 JSON. 以退出码和 `ok` 为准. 旧脚本可继续用 `agent-browser-cli`, 两个入口共用会话, 租约和浏览器资料.
+Agent Browser 面向 Agent 提供托管 Chrome 和用户主 Chrome 的统一自动化入口. `br` 是短命令, 正式命令为 `agent-browser`, `agent-browser-cli` 继续作为兼容入口. 默认输出 `ab.envelope.v1` 单行 JSON, 以退出码和 `ok` 为准.
+
+## 安装和接入
+
+```bash
+uv tool install 'git+https://github.com/Sophomoresty/agent-browser.git'
+agent-browser setup
+```
+
+`setup` 会安装 Agent Browser 用户 Chrome 扩展, 本地 Native Messaging 宿主和 MCP 启动器. Chrome 出于安全限制不允许 Native Messaging 宿主静默安装扩展, 首次安装后需要在 `chrome://extensions` 手动加载 `~/.agent-browser/extension`, 然后重新打开扩展. 命令输出中的 `reloadRequired` 是唯一需要人工确认的步骤.
+
+Agent 可以直接调用 `br` 或 `agent-browser`:
+
+```bash
+br --user doctor
+br --user tabs --profile "$PROFILE"
+br --user go https://example.com --profile "$PROFILE" --new-tab
+```
+
+需要 MCP 时, 在 Agent 配置中使用 `br mcp`. 该入口使用本机用户 Chrome 桥接, 不需要手写 Python 路径或环境变量.
 
 ## 固定入口
 
@@ -23,7 +42,7 @@ br schema do
 
 ## 浏览器隔离与路径
 
-- 用户主 Chrome 的配置和生命周期由用户管理. 只使用 TMWD 扩展. 不向个人配置安装托管扩展.
+- 用户主 Chrome 的配置和生命周期由用户管理. 只使用 Agent Browser 扩展. 不向个人配置安装托管扩展.
 - Darwin managed profile: `~/Library/Application Support/agent-browser-cli/CodexChrome`.
 - Darwin 实例 profile: `~/Library/Application Support/agent-browser-cli/instances/<name>`.
 - 扩展同步到 `~/.local/share/agent-browser-cli/managed-extension` (只 patch dest, 不改源树).
@@ -36,7 +55,7 @@ br schema do
 3. 按 `br schema do` 的 `data.user` 使用本后端支持的选项. `look`, `do`, `eval`, 同源 `fetch`, `screenshot` 和只读 `browser-cdp-command` 都用同一 `--user --profile "$P" --tab "$T"`. 主 Chrome 的正文快照和动作会清空原引用. 点击和填写后重新取引用, 检查实际结果. 新窗口用 `data.openedTab.targetId` 另行核验.
 4. `br release --user --profile "$P" --tab "$T"` 归还原标签. 仅本会话新建的空闲页可加 `--close-created`. 复核 `data.verified` 或 `alreadyReleased`, 以及 `tabs` 的 `owned`. 主 Chrome 归还前禁止销毁整个会话.
 
-保持同一个 `--session-id` 或自动派生的任务身份. 通过 `~/.tmwd/runtime/client.py` 使用 TMWD v3 的本地消息代理. 任务租约和引用保存在 SQLite 的 session_state, 按会话、配置、标签隔离. URL 改变, 页面停用或回执不明时以原会话核对 `tabs`, 不重复提交. `web` 兼容命令使用同一后端, 不读取旧的全局状态. 旧 `son` 和 `union` 选择器要求同名 TMWD 配置, 不推断身份.
+保持同一个 `--session-id` 或自动派生的任务身份. 通过 `~/.agent-browser/runtime/client.py` 使用 Agent Browser v3 的本地消息代理. 任务租约和引用保存在 SQLite 的 session_state, 按会话、配置、标签隔离. URL 改变, 页面停用或回执不明时以原会话核对 `tabs`, 不重复提交. `web` 兼容命令使用同一后端, 不读取旧的全局状态.
 
 ## Agent 主路径
 
@@ -45,6 +64,12 @@ br schema do
 - 所有操作固定会话和路由, 用 `data.targetId` 指定 `--tab ID`. `tabs` 只读列出本会话上下文和剩余时间. 资源已失效时重新核验, 避免隐式回退到共享页.
 - 结束用 `session close-context ID`. 最后一个页面关闭或空闲 1800 秒后自动释放. 创建时可用 `--context-ttl` 指定 1 到 86400 秒. 普通托管标签的默认租约也是 1800 秒. 所有租约释放后, agent Chrome 默认再空闲 60 秒自动退出. 可用 `AB_MANAGED_IDLE_SHUTDOWN=秒` 调整, 设为 `0` 表示立即退出. 个人 Chrome (`--user`) 永不由此回收.
 - 下载绑定 `task download URL --tab ID --output FILE`, 检查文件长度和摘要. 显式选择的页面决定登录态.
+
+## 运行时生命周期
+
+- 常用命令由每个 `--session-id` 对应的本地 Unix socket 常驻进程复用 Python 控制面, 默认空闲 60 秒后退出. 这减少重复启动解释器和 CDP 连接的开销.
+- `AB_RUNTIME_IDLE_SHUTDOWN=秒` 调整空闲退出时间, `AB_RUNTIME_IDLE_SHUTDOWN=0` 表示立即退出. `AB_DISABLE_RUNTIME=1` 只用于排障, 会恢复逐命令进程模式.
+- Agent Chrome 的 Chrome 进程仍由独立租约回收器管理. 所有租约释放后默认再等待 60 秒退出, 用户主 Chrome 永远不会被这个回收器关闭.
 
 ## 聚焦观察与动作
 
@@ -62,7 +87,7 @@ br schema do
 ## 成功标准
 
 - 隔离验证工具位于 `~/.local/opt/br-qa`, 使用 @playwright/test 1.66.1, @playwright/cli 0.1.27, agent-browser 0.45.1. 对应可见 Chrome for Testing 由 Playwright 安装在 `~/.local/share/browser-binaries/playwright`.
-- `node tests/real_user_chrome.cjs` 在两个临时 profile 上验证 TMWD 扩展, 独立 Native Messaging 宿主, 代理, 点击, 填写, 新标签, URL 变化, CDP, 截图与归还. 不连接用户配置.
+- `node tests/real_user_chrome.cjs` 在两个临时 profile 上验证 Agent Browser 扩展, 独立 Native Messaging 宿主, 代理, 点击, 填写, 新标签, URL 变化, CDP, 截图与归还. 不连接用户配置.
 - `node tests/compare_browsers.cjs` 按相同六步流程对比三套 CLI. 计时排除启动与连接, 各六轮取后五轮中位数. 每轮独立断言输出值和提交次数. 仅用于本机回归.
 - `make build` 先生成源码包, 再从源码包构建 wheel, 避免混入旧的 `build/lib` 文件.
 - `bridge-health.ok=true`. 核对转发端与目标浏览器的标识一致.
@@ -71,3 +96,9 @@ br schema do
 - `--label us` 的 go/look 打到实例 port (>=19231), 默认 go 打 managed 19222/19221.
 - 实例未运行时 `go --label us` 为 `instance_not_running` 或 `unknown_label`, 主 Chrome 无新导航.
 - `Extensions.loadUnpacked` 全失败时启动 `ok=false`; leftover Chrome 不得在后续 `ensure_bridge` 里变成 `existing`.
+
+## 竞品定位
+
+本仓库的本机回归不是跨机器性能承诺. 在同一 macOS, 同一回环页面和相同六步流程上, 最近一次结果为 Agent Browser 约 281 ms, Vercel agent-browser 0.45.1 约 140 ms, Playwright CLI 0.1.27 约 1867 ms. Vercel agent-browser 的常驻 daemon 方案是有效参考, Agent Browser 已采用同类本地常驻控制面.
+
+Agent Browser 的差异化能力集中在用户 Chrome 安全边界和生命周期管理. `--user` 路由要求精确 profile, tab 和 session, 通过租约阻止误操作和隐式抢占. 托管 Chrome 与用户 Chrome 分离, 过期租约和空闲托管进程自动回收, stale ref 和不明回执默认停止. 这些能力与通用浏览器自动化速度无关, 是本项目面向 Agent 接入的核心取舍.

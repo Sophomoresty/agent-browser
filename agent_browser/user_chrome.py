@@ -1,10 +1,11 @@
-"""TMWD v3 client and profile selection. No browser launch or cross-profile fallback."""
+"""Agent Browser user Chrome client and profile selection. No browser launch or fallback."""
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
 import json
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -12,8 +13,16 @@ from urllib.parse import urlsplit
 
 from .config import SESSION_ID, STATE_DIR
 
-CLIENT = Path.home() / ".tmwd/runtime/client.py"
-SESSION = "br-" + hashlib.sha256(f"{STATE_DIR.resolve()}\0{SESSION_ID}".encode()).hexdigest()[:32]
+_runtime_home = Path(os.environ.get("AGENT_BROWSER_USER_CHROME_HOME", str(Path.home() / ".agent-browser"))).expanduser()
+_runtime_candidate = _runtime_home / "runtime/client.py" if _runtime_home else Path()
+CLIENT = (
+    Path(os.environ["AGENT_BROWSER_USER_CHROME_RUNTIME"]) / "client.py"
+    if os.environ.get("AGENT_BROWSER_USER_CHROME_RUNTIME")
+    else _runtime_candidate
+    if _runtime_candidate.is_file()
+    else Path.home() / ".agent-browser/runtime/client.py"
+)
+SESSION = "agent-browser-" + hashlib.sha256(f"{STATE_DIR.resolve()}\0{SESSION_ID}".encode()).hexdigest()[:32]
 
 
 class UserError(RuntimeError):
@@ -28,7 +37,7 @@ class UserError(RuntimeError):
 def _client():
     if not CLIENT.is_file():
         raise UserError("bridge_missing", "runtime")
-    spec = importlib.util.spec_from_file_location("_br_tmwd", CLIENT)
+    spec = importlib.util.spec_from_file_location("_agent_browser_user_chrome", CLIENT)
     if not spec or not spec.loader:
         raise UserError("runtime_invalid", "runtime")
     module = importlib.util.module_from_spec(spec)
@@ -37,7 +46,7 @@ def _client():
         bridge = module.bridge
         if not bridge.VERSION.startswith("3.") or not hasattr(bridge, "ensure_broker"):
             raise UserError("runtime_incompatible", "runtime")
-        # This SDK instance belongs only to br. The extension runs the broker.
+        # This SDK instance belongs only to Agent Browser. The extension runs the broker.
         # Connect once, without the SDK's implicit spawn/log write on a failed probe.
         if not bridge.SOCKET.is_socket():
             raise UserError("broker_offline", "runtime")

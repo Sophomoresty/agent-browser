@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import sys
+
 from agent_browser.commands.schema import (
     cmd_doctor,
     cmd_schema,
@@ -31,6 +34,24 @@ def cmd_chrome_visibility(args):
     return _impl(args)
 
 
+def cmd_setup(args):
+    from agent_browser.br_user_chrome.install import install
+    from agent_browser.envelope import emit, make
+
+    result = install()
+    return emit(make(bool(result.get("ok")), "setup", "Agent Browser user Chrome bridge installed", data=result))
+
+
+def cmd_mcp(args):
+    """Replace this short-lived CLI process with the stdio MCP bridge."""
+    from agent_browser.br_user_chrome.install import BUNDLE_ROOT, user_chrome_home
+
+    runtime = user_chrome_home() / "runtime/bridge.py"
+    if not runtime.is_file():
+        runtime = BUNDLE_ROOT / "runtime/bridge.py"
+    os.execv(sys.executable, [sys.executable, str(runtime), "mcp"])
+
+
 def cmd_browser_cdp_command(args):
     from agent_browser.commands.cdp_cmds import cmd_browser_cdp_command as _impl
 
@@ -53,6 +74,8 @@ __all__ = [
     "cmd_bridge_health",
     "cmd_bridge_up",
     "cmd_chrome_visibility",
+    "cmd_setup",
+    "cmd_mcp",
     "cmd_browser_cdp_command",
     "cmd_live",
     "cmd_task",

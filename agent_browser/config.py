@@ -16,7 +16,7 @@ from agent_browser.identity import (
 )
 
 IS_DARWIN = sys.platform == "darwin"
-TOOL_NAME = "br"
+TOOL_NAME = "agent-browser"
 VERSION = "2.0.0"
 HOME = Path.home()
 
@@ -90,6 +90,7 @@ AB_SECONDARY_LEASE_TTL = float(os.environ.get("AB_SECONDARY_LEASE_TTL", "1800"))
 AB_SESSION_LEASE_TTL = AB_PRIMARY_LEASE_TTL
 CDP_HTTP_PID_FILE = STATE_DIR / "cdp-http.pid"
 CDP_HTTP_SCRIPT = STATE_DIR / "cdp-http-shim.cjs"
+RUNTIME_IDLE_SHUTDOWN = float(os.environ.get("AB_RUNTIME_IDLE_SHUTDOWN", "60"))
 LIVE_PORT = int(os.environ.get("AGENT_BROWSER_LIVE_PORT", "28765"))
 USER_CHROME_PROFILE = os.environ.get("AGENT_BROWSER_USER_CHROME_PROFILE", "Default")
 if IS_DARWIN:

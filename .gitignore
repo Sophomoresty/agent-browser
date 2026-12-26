@@ -8,3 +8,4 @@ build/
 *.egg-info/
 repair-backups/
 .local/
+/docs/Agent-Browser-Hunt.html

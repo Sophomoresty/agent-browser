@@ -12,6 +12,23 @@ from agent_browser.config import SESSION_ID
 OTHER = {"id": "q", "name": "Two", "connected": True, "paused": False}
 
 
+@pytest.mark.parametrize("profiles", [[], [{**OTHER, "connected": False}], [{**OTHER, "paused": True}]])
+def test_user_doctor_reports_unavailable_extension_without_taking_a_tab(user_browser, profiles, monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_BROWSER_USER_CHROME_HOME", str(tmp_path))
+    user_browser.profiles = profiles
+    result = user_browser.run("doctor", "--user", code=1)
+    assert result["data"]["ready"] == 0
+    assert result["data"]["profiles"] == profiles
+    assert result["failure"]["error_class"] == "no_profile"
+    assert result["failure"]["recovery"] == {
+        "command": "br --user doctor",
+        "action": "check_extension",
+        "settingsUrl": "chrome://extensions",
+        "extensionPath": str(tmp_path / "extension"),
+    }
+    assert not user_browser.count("open") and not user_browser.count("tabs")
+
+
 def test_profile_picks_only_ready_profile(user_browser):
     user_browser.profiles.insert(0, {**OTHER, "paused": True})
     assert user_browser.run("--user", "tabs")["data"]["profileId"] == "p"

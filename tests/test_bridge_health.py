@@ -89,8 +89,13 @@ def test_status_on_empty_install_never_bootstraps_state(args, tmp_path):
     import sys
 
     empty = tmp_path / "not-created"
+    # A custom, empty user Chrome home must never import another installation.
+    other = tmp_path / ".agent-browser" / "runtime"
+    other.mkdir(parents=True)
+    (other / "client.py").write_text("raise AssertionError('wrong runtime')\n")
     env = dict(
         os.environ,
+        HOME=str(tmp_path),
         AGENT_BROWSER_STATE_DIR=str(empty / "br"),
         AB_SESSION_ID="observing",
         AGENT_BROWSER_CHROME_PORT="1",
@@ -99,6 +104,7 @@ def test_status_on_empty_install_never_bootstraps_state(args, tmp_path):
         AB_PROXY_STATE=str(empty / "proxy.json"),
         npm_config_offline="true",
     )
+    env.pop("AGENT_BROWSER_USER_CHROME_RUNTIME", None)
     p = subprocess.run(
         [sys.executable, "-B", "-m", "agent_browser", *args], text=True, env=env, capture_output=True, timeout=8
     )
@@ -106,7 +112,10 @@ def test_status_on_empty_install_never_bootstraps_state(args, tmp_path):
     out = json.loads(p.stdout)
     assert out["ok"] is (p.returncode == 0)
     assert not empty.exists()
+    if args[0] in {"schema", "self-test", "instance-list", "proxy"}:
+        assert out["ok"], out.get("summary")
     if args == ["bridge-health"]:
         assert "live" not in out["data"] and "live_link" not in out["data"]
     if "--user" in args:
-        assert not out["ok"] and out["failure"]["error_class"] in {"broker_offline", "bridge_missing"}
+        assert not out["ok"] and out["failure"]["error_class"] == "bridge_missing"
+        assert out["failure"]["recovery"]["command"] == "agent-browser setup"

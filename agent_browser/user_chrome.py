@@ -12,16 +12,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import SESSION_ID, STATE_DIR
+from .user_chrome_bundle.install import user_chrome_home
 
-_runtime_home = Path(os.environ.get("AGENT_BROWSER_USER_CHROME_HOME", str(Path.home() / ".agent-browser"))).expanduser()
-_runtime_candidate = _runtime_home / "runtime/client.py" if _runtime_home else Path()
-CLIENT = (
-    Path(os.environ["AGENT_BROWSER_USER_CHROME_RUNTIME"]) / "client.py"
-    if os.environ.get("AGENT_BROWSER_USER_CHROME_RUNTIME")
-    else _runtime_candidate
-    if _runtime_candidate.is_file()
-    else Path.home() / ".agent-browser/runtime/client.py"
-)
+_runtime_override = os.environ.get("AGENT_BROWSER_USER_CHROME_RUNTIME")
+_runtime = Path(_runtime_override).expanduser() if _runtime_override else user_chrome_home() / "runtime"
+CLIENT = _runtime / "client.py"
 SESSION = "agent-browser-" + hashlib.sha256(f"{STATE_DIR.resolve()}\0{SESSION_ID}".encode()).hexdigest()[:32]
 
 

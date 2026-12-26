@@ -16,11 +16,13 @@ const qa = process.env.BR_QA_ROOT || path.join(home, ".local/opt/br-qa");
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.BR_QA_BROWSERS || path.join(home, ".local/share/browser-binaries/playwright");
 const { chromium } = require(path.join(qa, "node_modules/@playwright/test"));
 const work = fs.mkdtempSync("/tmp/agent-browser-native-");
-const extension = path.join(work, "extension");
-const runtime = path.join(home, ".agent-browser/runtime");
+const userHome = path.join(work, "broker");
+const extension = path.join(userHome, "extension");
+const runtime = path.join(userHome, "runtime");
 const profile = path.join(work, "profile");
-const env = {...process.env, AGENT_BROWSER_USER_CHROME_HOME: path.join(work, "broker"),
+const env = {...process.env, HOME: work, AGENT_BROWSER_USER_CHROME_HOME: userHome,
   AGENT_BROWSER_STATE_DIR: path.join(work, "state"), AGENT_BROWSER_ARTIFACT_DIR: path.join(work, "artifacts")};
+delete env.AGENT_BROWSER_USER_CHROME_RUNTIME;
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
 const id = randomBytes(6).toString("hex");
 const host = "test.br_" + id;
@@ -33,8 +35,13 @@ const server = http.createServer((req, res) => {
 });
 let browser, secondary, broker;
 
-function setup() {
-  fs.cpSync(path.join(home, ".agent-browser/extension"), extension, {recursive: true});
+async function setup() {
+  const installed = (await br(["setup"])).data;
+  assert.equal(installed.extension, extension);
+  assert.equal(installed.reloadRequired, true);
+  const offline = await br(["doctor", "--user"], 1);
+  assert.equal(offline.failure.error_class, "broker_offline");
+  assert.equal(offline.failure.recovery.extensionPath, extension);
   const bg = path.join(extension, "background.js");
   const text = fs.readFileSync(bg, "utf8");
   assert.equal(text.split("com.agentbrowser.user_chrome").length, 2);
@@ -64,7 +71,7 @@ async function br(args, code=0, session="fixture") {
 }
 
 async function test() {
-  setup();
+  await setup();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = "http://127.0.0.1:" + server.address().port + "/";

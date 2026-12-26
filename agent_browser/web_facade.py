@@ -20,6 +20,7 @@ from .config import ARTIFACT_DIR, SESSION_ID, STATE_DIR
 from .context_store import session_guard
 from .envelope import emit, make
 from .user_chrome import UserError
+from .user_chrome_bundle.install import user_chrome_home
 
 _OPTIONS = {
     "go": ["--tab", "--active", "--allow-user-navigation", "--new-tab", "--limit"],
@@ -371,7 +372,16 @@ def _failure(phase: str, proof: dict, exc: UserError) -> int:
             "ambiguous_element",
         }:
             recovery = f"{prefix} look --tab {proof['tabId']}"
-    failure = {"error_class": exc.code, "stage": exc.stage, "recovery": {"command": recovery}}
+    steps = {"command": recovery}
+    if exc.code == "bridge_missing":
+        steps["command"] = "agent-browser setup"
+    elif exc.code in {"no_profile", "profile_offline", "profile_paused", "broker_offline"}:
+        steps.update(
+            action="check_extension",
+            settingsUrl="chrome://extensions",
+            extensionPath=str(user_chrome_home() / "extension"),
+        )
+    failure = {"error_class": exc.code, "stage": exc.stage, "recovery": steps}
     if exc.stage in {"click", "fill", "evaluate", "open", "release", "verify_release"}:
         failure["replay"] = False
     return emit(make(False, phase, exc.code, data={**proof, **exc.details}, failure=failure))

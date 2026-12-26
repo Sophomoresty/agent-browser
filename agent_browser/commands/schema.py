@@ -102,6 +102,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "maxOwnedTabs": MAX_OWNED_TABS,
         "userChrome": {
             "transport": "agent-browser-user-chrome",
+            "target": "System Google Chrome, the user's own browser and already open tabs",
             "discovery": "br --user doctor",
             "profile": "--profile ID (required if ambiguous)",
             "lease": "go URL [--tab ID] -> look/do --tab ID -> release --tab ID",

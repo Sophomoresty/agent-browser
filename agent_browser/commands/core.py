@@ -35,8 +35,8 @@ def cmd_chrome_visibility(args):
 
 
 def cmd_setup(args):
-    from agent_browser.br_user_chrome.install import install
     from agent_browser.envelope import emit, make
+    from agent_browser.user_chrome_bundle.install import install
 
     result = install()
     return emit(make(bool(result.get("ok")), "setup", "Agent Browser user Chrome bridge installed", data=result))
@@ -44,7 +44,7 @@ def cmd_setup(args):
 
 def cmd_mcp(args):
     """Replace this short-lived CLI process with the stdio MCP bridge."""
-    from agent_browser.br_user_chrome.install import BUNDLE_ROOT, user_chrome_home
+    from agent_browser.user_chrome_bundle.install import BUNDLE_ROOT, user_chrome_home
 
     runtime = user_chrome_home() / "runtime/bridge.py"
     if not runtime.is_file():

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from agent_browser.br_user_chrome import install
+from agent_browser.user_chrome_bundle import install
 
 
 def test_install_writes_agent_browser_bundle_and_compatibility_hosts(tmp_path, monkeypatch):

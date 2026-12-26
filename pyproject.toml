@@ -30,16 +30,16 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 include-package-data = false
-packages = ["agent_browser", "agent_browser.commands", "agent_browser.br_user_chrome", "agent_browser.br_user_chrome.runtime"]
+packages = ["agent_browser", "agent_browser.commands", "agent_browser.user_chrome_bundle", "agent_browser.user_chrome_bundle.runtime"]
 
 [tool.setuptools.package-data]
 "agent_browser" = ["extension/*.js", "extension/manifest.json", "extension/popup.html", "assets/*", "*.js"]
-"agent_browser.br_user_chrome" = ["extension/*", "extension/icons/*"]
+"agent_browser.user_chrome_bundle" = ["extension/*", "extension/icons/*"]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 120
-extend-exclude = ["agent_browser/br_user_chrome/runtime/*.py"]
+extend-exclude = ["agent_browser/user_chrome_bundle/runtime/*.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH"]
@@ -50,14 +50,14 @@ ignore = ["E501", "B008", "B904", "SIM108", "SIM102", "SIM105", "SIM117", "TC003
 "agent_browser/bridge.py" = ["F401"]
 # The bundled user Chrome runtime is copied from the standalone bridge and kept
 # byte-compatible with the installed bridge source.
-"agent_browser/br_user_chrome/runtime/*.py" = ["E701", "E702", "E703", "F401", "I001", "SIM115"]
+"agent_browser/user_chrome_bundle/runtime/*.py" = ["E701", "E702", "E703", "F401", "I001", "SIM115"]
 
 [tool.pyright]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 reportMissingImports = true
 reportUndefinedVariable = true
-exclude = ["agent_browser/br_user_chrome/runtime"]
+exclude = ["agent_browser/user_chrome_bundle/runtime"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -333,6 +333,8 @@ def main():
     if args.mode=='broker':broker_main()
     elif args.mode=='native':native_main()
     elif args.mode=='mcp':mcp_main()
-    else:print(json.dumps(rpc('profiles'),ensure_ascii=False,indent=2))
+    else:
+        sys.stdout.buffer.write(json_line(rpc('profiles')))
+        sys.stdout.buffer.flush()
 
 if __name__=='__main__':main()

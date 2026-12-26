@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import shutil
+import struct
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -23,6 +24,22 @@ def test_dock_artwork_fills_the_system_mask(asset):
         assert image.width == image.height >= 1024
         if "A" in image.getbands():
             assert image.getchannel("A").getextrema() == (255, 255)
+
+
+def test_small_dock_icons_use_png_representations():
+    """AppKit adds a gray frame at small sizes when it selects the legacy ARGB entries."""
+    data = mac.ICON_ASSET.read_bytes()
+    entries = {}
+    offset = 8
+    while offset < len(data):
+        kind, size = struct.unpack_from(">4sI", data, offset)
+        assert 8 <= size <= len(data) - offset
+        entries[kind] = data[offset + 8 : offset + 16]
+        offset += size
+    for kind in (b"ic11", b"ic12"):  # 16pt and 32pt at 2x
+        assert entries[kind] == b"\x89PNG\r\n\x1a\n"
+    for kind in (b"ic04", b"ic05"):
+        assert not entries.get(kind, b"").startswith(b"ARGB")
 
 
 def _bundle(path, bundle_id, version="1.2", name="Chrome"):

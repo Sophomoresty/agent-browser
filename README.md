@@ -1,13 +1,9 @@
-# Agent Browser
+# <img src="docs/agent-browser-banner.png" width="100%" alt="Agent Browser, 让 AI 操作你的 Chrome">
 
 [![CI](https://github.com/Sophomoresty/agent-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/Sophomoresty/agent-browser/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-<img src="agent_browser/assets/agent-browser-icon.png" width="84" alt="Agent Browser">
-
-你可以让 coding agent 操作你已经打开的 Chrome 标签页, 也可以让它开一个隔离的窗口测试表单, 它会真的点下去, 填进去, 把截图拿回来. 你不用写选择器, 页面命令返回一行 JSON, 元素用 `@eN` 引用, 失败时给出错误类别和恢复命令.
-
-这件事有两条路.
+Agent Browser 让 coding agent 接着处理你指定的 Chrome 标签页. 你点名哪个标签, 它就在那个标签上继续点击, 填写, 截图, 其余标签不动. 需要干净环境时, 让它另开一个独立 profile 的 Chrome 跑完表单测试, 用完由它回收. 你不用写选择器, 页面命令返回一行 JSON, 元素用 `@eN` 引用, 失败时给出错误类别和恢复命令.
 
 | | 系统 Chrome 已开标签 (`--user`) | 托管 Agent Chrome |
 | --- | --- | --- |

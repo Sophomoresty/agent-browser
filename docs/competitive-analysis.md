@@ -11,8 +11,8 @@ Agent Browser 的核心价值是可验证的用户 Chrome 边界和完整生命�
 | 工具 | 版本 | 六步热身中位数 | 主要定位 |
 | --- | --- | ---: | --- |
 | Agent Browser | 2.0.0, 常驻 runtime | 约 281 ms | 托管 Chrome, 用户 Chrome, 租约和 Agent 接入 |
-| Vercel agent-browser | 0.45.1 | 约 148 ms | 通用 Chromium 操作和后台 daemon |
-| Playwright CLI | 0.1.27 | 约 1956 ms | 回放, 断言和复杂测试流程 |
+| Vercel agent-browser | 0.45.1 | 约 140 ms | 通用 Chromium 操作和后台 daemon |
+| Playwright CLI | 0.1.27 | 约 1867 ms | 回放, 断言和复杂测试流程 |
 
 Vercel agent-browser 的常驻 daemon 是值得采用的架构参考. Agent Browser 已加入按 session 隔离的本地 Unix socket, 空闲 60 秒退出, 进程和 Chrome 生命周期分别回收. 速度差距不能作为用户 Chrome 安全边界的替代指标.
 

@@ -1,4 +1,4 @@
-// Real extension, Native Messaging, broker and br. Use a throwaway Chrome profile and a loopback page.
+// Real extension, Native Messaging, broker and br. Only temporary Chrome profiles and a loopback page.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -72,8 +72,8 @@ async function br(args, code=0, session="fixture") {
   const p = await run(python, ["-B", "-m", "agent_browser", "--session-id", session, ...args],
     {cwd: root, env, timeout: 48000, maxBuffer: 1024*1024}).catch(e => e);
   const output = JSON.parse(p.stdout);
-  assert.equal(p.code || 0, code, JSON.stringify([args[0], output.summary, output.failure, output.data?.released, output.data?.closed]));
-  assert.equal(output.ok, code === 0);
+  assert([].concat(code).includes(p.code || 0), JSON.stringify([args[0], output.summary, output.failure, output.data?.released, output.data?.closed]));
+  assert.equal(output.ok, (p.code || 0) === 0);
   assert(!p.stdout.includes("fixture-private-input"));
   return output;
 }
@@ -83,9 +83,14 @@ async function test() {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = "http://127.0.0.1:" + server.address().port + "/";
-  broker = spawn(python, ["-B", path.join(runtime, "bridge.py"), "broker"], {env, stdio: "ignore"});
-  for (let i = 0; i < 60 && !fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "bridge.sock")); i++) await delay(50);
-  assert(fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "bridge.sock")));
+  async function startBroker() {
+    const socket = path.join(userHome, "bridge.sock");
+    fs.rmSync(socket, {force:true});
+    broker = spawn(python, ["-B", path.join(runtime, "bridge.py"), "broker"], {env, stdio: "ignore"});
+    for (let i = 0; i < 60 && !fs.existsSync(socket); i++) await delay(50);
+    assert(fs.existsSync(socket) && broker.exitCode === null);
+  }
+  await startBroker();
   const options = {
     headless: false,
     ignoreDefaultArgs: ["--disable-extensions"],
@@ -202,11 +207,14 @@ async function test() {
   // A third independently installed profile must never inherit another profile's route.
   const thirdProfile = path.join(work, "third");
   fs.cpSync(path.join(profile, "NativeMessagingHosts"), path.join(thirdProfile, "NativeMessagingHosts"), {recursive:true});
-  async function waitProfiles(n) {
-    for (let i = 0; i < 45; i++) {
-      const report = (await br(["doctor", "--user"])).data;
+  async function waitProfiles(n, recovering=false) {
+    const deadline = Date.now() + (recovering ? 65000 : 10000);
+    while (Date.now() < deadline) {
+      const result = await br(["doctor", "--user"], recovering ? [0,1] : 0);
+      if (!result.ok) assert.equal(result.failure.error_class, "no_profile");
+      const report = result.data;
       if (report.ready === n && report.registered === 3) return report;
-      await delay(100);
+      await delay(recovering ? 800 : 100);
     }
     assert.fail("Unexpected number of connected profiles, expected " + n);
   }
@@ -247,11 +255,25 @@ async function test() {
   assert(reconnected.profiles.some(p => p.id === thirdId && p.connected));
   await exercise(third,route3,"Third reconnected");
   assert.equal(await outside.locator("output").textContent(), "Only two");
+
+  // Lose the temporary broker while all three windows stay open. No extension reload.
+  const routes = [route, route2, route3];
+  const tabIds = () => Promise.all(routes.map(async r => (await br([...r, "tabs"])).data.tabs.map(t=>t.targetId).sort()));
+  const before = await tabIds();
+  const stopped = once(broker, "exit");
+  assert(broker.kill());
+  await stopped;
+  await startBroker();
+  const recovered = await waitProfiles(3, true);
+  assert.deepEqual(recovered.profiles.filter(p=>p.connected).map(p=>p.id).sort(), routes.map(r=>r[2]).sort());
+  assert.deepEqual(await tabIds(), before);
+  await exercise(third,route3,"Automatic recovery");
+  assert.equal(await outside.locator("output").textContent(), "Only two");
   const trace = path.join(work, "trace.zip");
   await browser.tracing.stop({path: trace});
   assert(fs.statSync(trace).size > 1000);
   console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), bridge: health.profiles[0].version,
-    profiles: 3, reconnected: true, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
+    profiles: 3, reconnected: true, brokerRecovered: true, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
 }
 
 test().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {

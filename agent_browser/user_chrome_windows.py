@@ -23,38 +23,46 @@ function run(argv) {
   if (!argv.length) {
     const foreground=windows.length ? String(windows[0].id()) : '';
     return JSON.stringify({windows:normal.map(w => ({
-      windowId:Number(w.id()), front:String(w.id())===foreground,
+      windowId:Number(w.id()), front:!w.minimized() && String(w.id())===foreground, minimized:w.minimized(),
       hasWebTab:w.tabs().some(t => /^https?:\/\//i.test(t.url()))
     }))});
   }
-  const ids=JSON.parse(argv[0]), prepared=[];
+  const ids=JSON.parse(argv[0]), prepared=[], openedWindowIds=[];
+  const failure=error=>JSON.stringify({error,prepared,openedWindowIds});
   const targets=ids.map(id => normal.find(w => Number(w.id())===id));
-  if (targets.some(w=>!w)) return JSON.stringify({error:'chrome_window_changed'});
+  if (targets.some(w=>!w || w.minimized())) return failure('chrome_window_changed');
   const url='chrome://extensions/';
-  for (const w of targets) {
-    let index=w.tabs().findIndex(t=>t.url()===url);
-    const opened=index<0;
-    if (opened) {
-      w.tabs.push(chrome.Tab({url}));
-      for (let i=0; i<30 && index<0; i++) {
-        delay(.1);
-        index=w.tabs().findIndex(t=>t.url()===url);
+  try {
+    for (const [n,w] of targets.entries()) {
+      if (Number(w.id())!==ids[n] || w.minimized()) return failure('chrome_window_changed');
+      let index=w.tabs().findIndex(t=>t.url()===url);
+      const opened=index<0;
+      if (opened) {
+        w.tabs.push(chrome.Tab({url}));
+        openedWindowIds.push(ids[n]);
+        for (let i=0; i<30 && index<0; i++) {
+          delay(.1);
+          index=w.tabs().findIndex(t=>t.url()===url);
+        }
       }
+      if (index<0) return failure('extension_page_unconfirmed');
+      if (w.minimized() || Number(w.id())!==ids[n]) return failure('chrome_window_changed');
+      const id=Number(w.tabs[index].id());
+      w.activeTabIndex=index+1;
+      if (w.activeTab.url()!==url || Number(w.activeTab.id())!==id)
+        return failure('chrome_window_changed');
+      prepared.push({windowId:ids[n],tabId:id,opened});
     }
-    if (index<0) return JSON.stringify({error:'extension_page_unconfirmed',prepared});
-    const id=Number(w.tabs[index].id());
-    w.activeTabIndex=index+1;
-    if (w.activeTab.url()!==url || Number(w.activeTab.id())!==id)
-      return JSON.stringify({error:'chrome_window_changed',prepared});
-    prepared.push({windowId:Number(w.id()),tabId:id,opened});
-  }
-  chrome.activate();
-  delay(.25);
-  targets[0].index=1;
-  delay(.15);
-  if (String(chrome.windows[0].id())!==String(targets[0].id()) ||
-      String(chrome.windows[0].activeTab.id())!==String(prepared[0].tabId))
-    return JSON.stringify({error:'chrome_window_changed',prepared});
+    if (targets[0].minimized()) return failure('chrome_window_changed');
+    chrome.activate();
+    delay(.25);
+    if (targets[0].minimized()) return failure('chrome_window_changed');
+    targets[0].index=1;
+    delay(.15);
+    if (Number(chrome.windows[0].id())!==ids[0] ||
+        Number(chrome.windows[0].activeTab.id())!==prepared[0].tabId)
+      return failure('chrome_window_changed');
+  } catch (e) {return failure(e.errorNumber===-1743 ? 'automation_denied' : 'chrome_window_changed');}
   const finder=Application('com.apple.finder');
   try {
     finder.reveal(Path(argv[1]));
@@ -62,8 +70,8 @@ function run(argv) {
     delay(.2);
     const selected=finder.selection();
     if (selected.length!==1 || decodeURIComponent(selected[0].url())!=='file://'+argv[1]+'/')
-      return JSON.stringify({error:'finder_unconfirmed',prepared});
-  } catch (_) {return JSON.stringify({error:'finder_unavailable',prepared});}
+      return failure('finder_unconfirmed');
+  } catch (_) {return failure('finder_unavailable');}
   return JSON.stringify({prepared});
 }
 """
@@ -89,7 +97,8 @@ def _apple_events(*args: str) -> dict:
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise UserError("chrome_window_unconfirmed", "chrome_windows") from exc
     if data.get("error"):
-        raise UserError(data["error"], "chrome_windows", prepared=data.get("prepared", []))
+        details = {k: data[k] for k in ("prepared", "openedWindowIds") if data.get(k)}
+        raise UserError(data["error"], "chrome_windows", **details)
     return data
 
 
@@ -102,6 +111,7 @@ def _inventory(proof: dict, target: str | None) -> list[dict]:
             or type(row.get("windowId")) is not int
             or row["windowId"] <= 0
             or type(row.get("front")) is not bool
+            or type(row.get("minimized")) is not bool
             or type(row.get("hasWebTab")) is not bool
             for row in rows
         )
@@ -136,12 +146,14 @@ def _inventory(proof: dict, target: str | None) -> list[dict]:
     paused = any(p.get("connected") and p.get("paused") for p in profiles)
     for row in rows:
         wid = row["windowId"]
-        if not row["hasWebTab"]:
-            row["status"] = "no_web_tab"
-        elif wid in matched:
+        if row["hasWebTab"] and wid in matched:
             row.update(status="ready", profileId=matched[wid])
-        elif paused:
+        elif row["minimized"]:
+            row["status"] = "window_minimized"
+        elif paused and wid not in matched:
             row["status"] = "check_paused_profile"
+        elif not row["hasWebTab"]:
+            row["status"] = "no_web_tab"
         else:
             row["status"] = "not_connected"
     proof.update(windows=rows, readyWindows=sum(w["status"] == "ready" for w in rows))
@@ -155,6 +167,13 @@ def check_windows(proof: dict, *, connect: str | None = None) -> int:
     recovery: dict[str, str | bool] = {"command": WINDOW_CHECK}
     try:
         pending = _inventory(proof, connect)
+        if connect and proof.get("reloadRequired") and proof["readyWindows"]:
+            # A connected worker may still be running the previous on-disk bundle.
+            proof["reloadProfileIds"] = sorted({w["profileId"] for w in proof["windows"] if w["status"] == "ready"})
+            recovery.update(ifConnected="reload_extension", settingsUrl="chrome://extensions/")
+            if not pending:
+                recovery["action"] = "reload_extension"
+                raise UserError("extension_reload_required", "verify")
         if not pending:
             return emit(make(True, phase, "Selected Chrome windows verified", data=proof))
         ids = [w["windowId"] for w in pending if w["status"] == "not_connected"]
@@ -188,6 +207,8 @@ def check_windows(proof: dict, *, connect: str | None = None) -> int:
             recovery["requiresConfirmation"] = True
         elif any(w["status"] == "check_paused_profile" for w in pending):
             recovery["action"] = "check_paused_profile"
+        elif any(w["status"] == "window_minimized" for w in pending):
+            recovery["action"] = "restore_target_window"
         else:
             recovery["action"] = "open_http_or_https_tab"
         raise UserError("extension_load_required" if proof.get("prepared") else "unverified_windows", "verify")

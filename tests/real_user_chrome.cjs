@@ -33,12 +33,15 @@ const server = http.createServer((req, res) => {
     '<output id="out">Waiting</output><a href="/next" target="_blank">Details</a>' +
     '<input type="password" value="fixture-private-input"></main>');
 });
-let browser, secondary, broker;
+let browser, secondary, third, broker;
 
 async function setup() {
   const installed = (await br(["setup"])).data;
   assert.equal(installed.extension, extension);
   assert.equal(installed.reloadRequired, true);
+  const repeated = (await br(["setup"])).data;
+  assert.equal(repeated.reloadRequired, false);
+  assert.equal(repeated.changed, false);
   const offline = await br(["doctor", "--user"], 1);
   assert.equal(offline.failure.error_class, "broker_offline");
   assert.equal(offline.failure.recovery.extensionPath, extension);
@@ -195,14 +198,64 @@ async function test() {
   assert.equal(await outside.locator("output").textContent(), "Waiting");
   const second = (await br([...route2,"tabs"])).data;
   assert(!second.tabs.some(t => t.owned) && !second.leases.length);
+
+  // A third independently installed profile must never inherit another profile's route.
+  const thirdProfile = path.join(work, "third");
+  fs.cpSync(path.join(profile, "NativeMessagingHosts"), path.join(thirdProfile, "NativeMessagingHosts"), {recursive:true});
+  async function waitProfiles(n) {
+    for (let i = 0; i < 45; i++) {
+      const report = (await br(["doctor", "--user"])).data;
+      if (report.ready === n && report.registered === 3) return report;
+      await delay(100);
+    }
+    assert.fail("Unexpected number of connected profiles, expected " + n);
+  }
+  third = await chromium.launchPersistentContext(thirdProfile, options);
+  const triple = await waitProfiles(3);
+  const thirdId = triple.profiles.find(p => p.id !== route[2] && p.id !== other.id).id;
+  const route3 = ["--user", "--profile", thirdId];
+  const exercise = async (context, selection, value) => {
+    const local = context.pages()[0];
+    await local.goto(url + "three-profiles");
+    const tab = (await br([...selection, "tabs"])).data.tabs.find(t => t.url === local.url());
+    assert(tab && tab.active && !tab.owned);
+    const pin = ["--tab",tab.targetId];
+    try {
+      const opened = (await br([...selection,"go",local.url(),"--active",...pin])).data;
+      assert.equal(opened.profileId,selection[2]);
+      await br([...selection,"do",ref(opened,"Name"),"fill",value,...pin]);
+      const fresh = (await br([...selection,"look",...pin])).data;
+      await br([...selection,"do",ref(fresh,"Save"),"click",...pin]);
+      assert.equal(await local.locator("output").textContent(), value);
+    } finally {
+      await br([...selection,"release",...pin]);
+    }
+    const result = (await br([...selection,"tabs"])).data;
+    assert(!result.tabs.some(t=>t.owned) && !result.leases.length);
+  };
+  await exercise(secondary,route2,"Only two");
+  await exercise(third,route3,"Only three");
+  assert.equal(await outside.locator("output").textContent(), "Only two");
+  assert.equal(await original.locator("output").textContent(), "Waiting");
+  await third.close();
+  third = null;
+  await waitProfiles(2);
+  assert.equal((await br([...route3,"tabs"],1)).failure.error_class, "profile_offline");
+  assert.equal((await br(["tabs","--user"],1)).failure.error_class, "profile_required");
+  third = await chromium.launchPersistentContext(thirdProfile, options);
+  const reconnected = await waitProfiles(3);
+  assert(reconnected.profiles.some(p => p.id === thirdId && p.connected));
+  await exercise(third,route3,"Third reconnected");
+  assert.equal(await outside.locator("output").textContent(), "Only two");
   const trace = path.join(work, "trace.zip");
   await browser.tracing.stop({path: trace});
   assert(fs.statSync(trace).size > 1000);
   console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), bridge: health.profiles[0].version,
-    profiles: 2, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
+    profiles: 3, reconnected: true, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
 }
 
 test().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
+  if (third) await third.close().catch(() => {});
   if (secondary) await secondary.close().catch(() => {});
   if (browser) await browser.close().catch(() => {});
   if (broker && broker.exitCode === null) {

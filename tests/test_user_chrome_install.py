@@ -55,3 +55,49 @@ def test_install_migrates_previous_home_once_without_socket_files(tmp_path, monk
     assert result["migrationApplied"] is True
     assert not (home / "bridge.sock").exists()
     assert (home / "extension/manifest.json").is_file()
+
+
+def test_repeated_setup_leaves_the_live_extension_and_host_untouched(tmp_path, monkeypatch):
+    hosts = tmp_path / "hosts"
+    monkeypatch.setattr(install, "_native_host_dir", lambda: hosts)
+    home = tmp_path / "bridge"
+    first = install.install(home)
+    assert first["reloadRequired"] and first["changed"]
+    # The SDK creates bytecode after the first call. It is not a package change.
+    cache = home / "runtime/__pycache__"
+    cache.mkdir(exist_ok=True)
+    (cache / "client.cpython-312.pyc").write_bytes(b"cache")
+    (home / "extension/.DS_Store").write_bytes(b"Finder state")
+    watched = [
+        home / x for x in ("extension", "extension/background.js", "runtime", "native-host", "installation.json")
+    ]
+    watched.append(Path(first["nativeHosts"][0]))
+    before = [(f.stat().st_ino, f.stat().st_mtime_ns) for f in watched]
+    again = install.install(home)
+    assert not again["reloadRequired"] and not again["changed"] and "backup" not in again
+    assert before == [(f.stat().st_ino, f.stat().st_mtime_ns) for f in watched]
+    home.chmod(0o755)
+    repaired = install.install(home)
+    assert repaired["changed"] and not repaired["reloadRequired"] and "backup" not in repaired
+    assert home.stat().st_mode & 0o777 == 0o700
+
+
+def test_setup_repairs_only_the_changed_parts(tmp_path, monkeypatch):
+    monkeypatch.setattr(install, "_native_host_dir", lambda: tmp_path / "hosts")
+    home = tmp_path / "bridge"
+    first = install.install(home)
+    manifest = Path(first["nativeHosts"][0])
+    ext = home / "extension"
+    inode = ext.stat().st_ino
+    manifest.unlink()
+    (home / "runtime/client.py").write_text("outdated")
+    repair = install.install(home)
+    assert repair["changed"] and not repair["reloadRequired"]
+    assert ext.stat().st_ino == inode and manifest.is_file()
+    assert (Path(repair["backup"]) / "runtime/client.py").read_text() == "outdated"
+    assert (home / "runtime/client.py").read_bytes() == (install.BUNDLE_ROOT / "runtime/client.py").read_bytes()
+    (ext / "background.js").write_text("old extension")
+    repaired = install.install(home)
+    assert repaired["changed"] and repaired["reloadRequired"]
+    assert (ext / "background.js").read_bytes() == (install.BUNDLE_ROOT / "extension/background.js").read_bytes()
+    assert not install.install(home)["changed"]

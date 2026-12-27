@@ -57,7 +57,7 @@ PLAYWRIGHT_BROWSERS_PATH="$BR_QA_BROWSERS" "$BR_QA_ROOT/node_modules/.bin/playwr
 node tests/real_user_chrome.cjs
 ```
 
-`real_user_chrome.cjs` 从本次检出的源码执行 `setup`, 使用临时主目录和两个独立的 Chrome 配置. 结果应包含 `ok=true`, `profiles=2` 和 `leases=0`. 测试不需要本机安装过扩展, 不连接个人 Chrome.
+`real_user_chrome.cjs` 从本次检出的源码执行 `setup`, 使用临时主目录和三个互相隔离的 Chrome 配置, 覆盖重复 `setup`, 第三个配置的断开和重连. 结果应包含 `ok=true`, `profiles=3`, `reconnected=true` 和 `leases=0`. 测试不需要本机安装过扩展, 不连接个人 Chrome.
 
 ## 性能和竞品数据
 

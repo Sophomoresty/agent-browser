@@ -10,6 +10,7 @@ import re
 import secrets
 import shlex
 import sqlite3
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ from .user_chrome import UserError
 from .user_chrome_bundle.install import user_chrome_home
 
 _OPTIONS = {
+    "doctor": ["--windows"],
     "go": ["--tab", "--active", "--allow-user-navigation", "--new-tab", "--limit"],
     "look": ["--tab", "--limit", "--text"],
     "do": ["--tab", "--value"],
@@ -391,10 +393,17 @@ def cmd_web(args) -> int:
     action = getattr(args, "web_command", None) or args.command
     phase = f"web.{action}" if args.command == "web" else args.command
     proof: dict = {"scope": "user", "transport": "agent-browser-user-chrome", "sessionId": SESSION_ID}
+    if action == "doctor":
+        from .user_chrome_windows import WINDOW_CHECK, check_windows
+
+        if getattr(args, "windows", False):
+            return check_windows(proof)
+        if sys.platform == "darwin":
+            proof["windowCheck"] = WINDOW_CHECK
     try:
         rows = chrome.profiles()
         if action in {"doctor", "bridge-health"}:
-            proof.update(profiles=rows, ready=sum(chrome.ready(p) for p in rows))
+            proof.update(profiles=rows, registered=len(rows), ready=sum(chrome.ready(p) for p in rows))
             if args.profile is not None or not proof["ready"]:
                 proof["profileId"] = chrome.select_profile(rows, args.profile)
             proof["profileRequired"] = proof["ready"] > 1

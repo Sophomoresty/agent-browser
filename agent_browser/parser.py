@@ -58,6 +58,12 @@ def subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentP
     return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
 
 
+def _connect_target(value: str) -> str:
+    if value == "all" or (value.isascii() and value.isdecimal() and 0 < len(value) <= 10 and int(value) > 0):
+        return value
+    raise argparse.ArgumentTypeError("expected all or a positive Chrome window ID from br doctor --user --windows")
+
+
 def command_surface() -> tuple[list[str], dict[str, list[str]]]:
     """Enumerate registered leaves, grouping aliases that share a parser."""
     commands, aliases = [], {}
@@ -162,10 +168,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("version")
     p.set_defaults(func=core.cmd_version)
     p = sub.add_parser("setup")
+    p.add_argument(
+        "--connect",
+        type=_connect_target,
+        action=_ExactRoute,
+        metavar="WINDOW_ID|all",
+        help="macOS: use a window ID from br doctor --user --windows or all. Prepare only unconnected regular windows.",
+    )
     p.set_defaults(func=core.cmd_setup)
     p = sub.add_parser("mcp")
     p.set_defaults(func=core.cmd_mcp)
     p = sub.add_parser("doctor")
+    p.add_argument(
+        "--windows", action="store_true", help="With --user on macOS, verify each open regular Chrome window"
+    )
     p.set_defaults(func=core.cmd_doctor)
     p = sub.add_parser("self-test")
     p.set_defaults(func=core.cmd_self_test)

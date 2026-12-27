@@ -10,7 +10,7 @@ Agent Browser 让 coding agent 接着处理你指定的 Chrome 标签页. 你点
 | 登录态 | 你的真实 profile | 独立 profile, 从零开始 |
 | 谁管理生命周期 | 你, Agent 只借用 | Agent Browser 的租约回收器 |
 | 结束方式 | `release` 归还原标签 | `close-tab` 或空闲回收 |
-| 首次准备 | `br setup` 加手动加载扩展 | 无 |
+| 首次准备 | `br setup` 加每个 Chrome 配置手动加载一次扩展 | 无 |
 
 两条路共用同一套命令和同一套 `ab.envelope.v1` 单行 JSON 输出. `br mcp` 这个 MCP 入口只服务系统 Chrome 那条路, 托管 Agent Chrome 通过 CLI 驱动. 正式命令是 `agent-browser`, `br` 是短命令别名, `agent-browser-cli` 是兼容入口.
 
@@ -53,11 +53,15 @@ br close-tab "$T"
 
 ## 路径二, 系统 Chrome 里已有的标签
 
+同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做.
+
 已经装过就先看状态, 这条命令只观察, 不会启动任何浏览器.
 
 ```bash
 br doctor --user
 ```
+
+`doctor --user` 是已登记身份的快照. `data.registered` 是登记过的 profile 数, 里面可能有旧的离线记录. `data.ready` 是当前可用的 profile 数. 有一条在线时其余配置可能还没接入, 每个配置都要单独确认.
 
 只有首次使用, 或者失败里出现 `bridge_missing` 时, 才需要装桥接.
 
@@ -65,11 +69,28 @@ br doctor --user
 br setup
 ```
 
-`setup` 把扩展装到 `~/.agent-browser/extension`, 注册本地 Native Messaging 宿主 `com.agentbrowser.user_chrome`, 并写好 MCP 启动器. Chrome 不允许静默安装扩展, 所以首次必须手动加载一次, `setup` 返回的 `reloadRequired: true` 指的就是这一步.
+`setup` 把扩展装到 `~/.agent-browser/extension`, 注册本地 Native Messaging 宿主 `com.agentbrowser.user_chrome`, 并写好 MCP 启动器. 重复执行是幂等的. 返回的 `changed` 和 `reloadRequired` 只说明本机文件有没有变化, 不证明某个 profile 已经在线.
 
-1. 打开 `chrome://extensions`, 开启开发者模式.
-2. 加载已解压的扩展程序, 选择 `~/.agent-browser/extension`.
-3. 点开工具栏里的 Agent Browser 图标, 等状态从 `连接中` 变成 `本机已连接`.
+macOS 上用下面这条命令核对已打开的普通窗口.
+
+```bash
+br doctor --user --windows
+```
+
+它通过 Apple Events 只核对已打开的普通窗口, 无法核实时返回非零. `data.windows[].windowId` 和 `profileId` 的对应关系用来选 `--profile`. 窗口数和 profile 数各自独立, 一个配置可以开多个窗口.
+
+每个要接入的配置先开一个普通 HTTP(S) 页面. 你确认之后, 再让 Agent 执行下面两条命令里的一条.
+
+```bash
+br setup --connect all
+br setup --connect WINDOW_ID
+```
+
+`--connect` 会跳过已经连上的窗口, 在待接入的窗口里打开或复用 `chrome://extensions/`, 并用 Finder 选中本机扩展目录. 后面还有需要你操作的地方时, 命令返回非零, 不宣称成功. Chrome 不允许静默安装扩展, 加载这一步必须由你在界面上完成. 未打开的配置不会被切换, 需要你先打开对应窗口.
+
+1. 在扩展页开启开发者模式.
+2. 把 Finder 里选中的 extension 目录拖进扩展页, 或者用加载已解压的扩展程序选它.
+3. 重新跑 `br doctor --user --windows`, 明确选对应的 `profileId`.
 
 然后按固定顺序借标签, 观察, 动作, 归还.
 
@@ -131,7 +152,7 @@ make ci      # ruff + pyright + 单元测试
 make build   # 先出 sdist, 再从 sdist 构建 wheel
 ```
 
-涉及用户主 Chrome, 扩展, Native Messaging 或 MCP 时, 额外跑 `node tests/real_user_chrome.cjs`. 它只使用临时 profile, 不连接个人 Chrome. 提交说明写清变更范围, 跑过的验证命令和已知边界. 不要把本机性能数据写成跨机器承诺, 不要提交 cookies, profile 数据, token, 截图里的个人信息或本地状态文件.
+涉及用户主 Chrome, 扩展, Native Messaging 或 MCP 时, 额外跑 `node tests/real_user_chrome.cjs`. 它用三个互相隔离的临时 profile 走完加载, 断开和重连, 不连接个人 Chrome. 提交说明写清变更范围, 跑过的验证命令和已知边界. 不要把本机性能数据写成跨机器承诺, 不要提交 cookies, profile 数据, token, 截图里的个人信息或本地状态文件.
 
 `tests/compare_browsers.cjs` 在同一台机器上对同一套六步流程做对比, 需要另外装好 Playwright 和被比较的 CLI, 结果只用于本机回归, 说明见 [docs/competitive-analysis.md](docs/competitive-analysis.md). 详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md), 发布约束见 [docs/open-source.md](docs/open-source.md).
 

@@ -14,9 +14,9 @@ uv tool install 'git+https://github.com/Sophomoresty/agent-browser.git'
 agent-browser setup
 ```
 
-安装器完成四件事. 安装 Agent Browser 扩展到 `~/.agent-browser/extension`, 安装本地 runtime, 注册一个 `com.agentbrowser.user_chrome` Native Messaging 主机, 写入 `start-mcp` 启动器.
+安装器完成四件事. 安装 Agent Browser 扩展到 `~/.agent-browser/extension`, 安装本地 runtime, 注册一个 `com.agentbrowser.user_chrome` Native Messaging 主机, 写入 `start-mcp` 启动器. 重复执行是幂等的, `changed` 和 `reloadRequired` 只说明本机文件有没有变化, 不证明某个 profile 已经在线.
 
-Chrome 首次加载扩展仍需要用户在 `chrome://extensions` 操作一次. 这是唯一人工步骤, `setup` 的 JSON 返回值通过 `reloadRequired` 明确报告.
+本机桥接在一台 Mac 上只装一次. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 加载这一步必须由用户在 `chrome://extensions` 完成, Chrome 不允许静默安装. macOS 上 `br doctor --user --windows` 通过 Apple Events 核对已打开的普通窗口, 用户确认后 `br setup --connect all` 或 `br setup --connect WINDOW_ID` 在待接入窗口打开或复用 `chrome://extensions/` 并用 Finder 选中扩展目录, 仍有用户操作待完成时返回非零.
 
 Agent 接入使用下面两个固定入口.
 
@@ -32,7 +32,7 @@ br mcp
 ## 发布前检查
 
 1. `make ci` 通过 ruff, pyright 和完整单元测试.
-2. `node tests/real_user_chrome.cjs` 通过两个临时 Chrome profile 的扩展, Native Messaging, 操作, 截图和归还回归.
+2. `node tests/real_user_chrome.cjs` 通过三个隔离临时 Chrome profile 的扩展, Native Messaging, 操作, 截图, 断开重连和归还回归.
 3. `node tests/compare_browsers.cjs` 记录同一机器的本地比较数据, 不把单机数据写成普遍性能承诺.
 4. `make build` 生成 sdist 和 wheel, 检查扩展图标, 用户 Chrome bundle 和 runtime daemon 都在 wheel 内.
 5. GitHub Actions 在 macOS 上运行 `make ci`, 构建发布包并在隔离环境中执行 wheel 的 `br self-test`.

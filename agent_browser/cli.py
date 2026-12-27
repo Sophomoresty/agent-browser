@@ -69,6 +69,8 @@ def main(argv: list[str] | None = None) -> int:
         args.legacy_user_label = True
     if command == "web":
         args.user = True
+    if getattr(args, "windows", False) and (not args.user or args.profile is not None):
+        return fail("args", "--windows requires --user and no --profile", error_class="invalid_args", exit_code=2)
     if args.user:
         from agent_browser.web_facade import validate_user_args
 

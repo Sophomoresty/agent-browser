@@ -35,11 +35,27 @@ def cmd_chrome_visibility(args):
 
 
 def cmd_setup(args):
-    from agent_browser.envelope import emit, make
+    from agent_browser.envelope import emit, fail, make
     from agent_browser.user_chrome_bundle.install import install
 
-    result = install()
-    return emit(make(bool(result.get("ok")), "setup", "Agent Browser user Chrome bridge installed", data=result))
+    target = getattr(args, "connect", None)
+    if target is not None and sys.platform != "darwin":
+        return fail("setup", "Chrome window setup requires macOS", error_class="unsupported_platform")
+    try:
+        result = install()
+    except OSError as exc:
+        return fail(
+            "setup",
+            "Cannot install the local Chrome bridge",
+            error_class="install_failed",
+            data={"cause": type(exc).__name__},
+        )
+    if target is not None:
+        from agent_browser.user_chrome_windows import check_windows
+
+        return check_windows({k: v for k, v in result.items() if k != "ok"}, connect=target)
+    summary = "Agent Browser user Chrome bridge installed" if result["changed"] else "Agent Browser bridge unchanged"
+    return emit(make(bool(result.get("ok")), "setup", summary, data=result))
 
 
 def cmd_mcp(args):

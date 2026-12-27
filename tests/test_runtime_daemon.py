@@ -139,7 +139,7 @@ else:
 def spawn(state):
     processes = []
 
-    def start(*args, cwd=state):
+    def start(*args, cwd=state, idle_shutdown=1):
         proc = subprocess.Popen(
             [sys.executable, "-IB", "-c", _RUNNER, str(ROOT), *args],
             cwd=cwd,
@@ -147,7 +147,7 @@ def spawn(state):
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(state),
                 "AB_SESSION_ID": "test",
-                "AB_RUNTIME_IDLE_SHUTDOWN": "1",
+                "AB_RUNTIME_IDLE_SHUTDOWN": str(idle_shutdown),
                 "AGENT_BROWSER_STATE_DIR": str(state),
                 "AGENT_BROWSER_ARTIFACT_DIR": str(state / "artifacts"),
             },
@@ -196,7 +196,9 @@ def test_slow_concurrent_commands_share_one_daemon_and_use_each_callers_cwd(stat
 
 
 def test_deleted_caller_directory_never_runs_in_daemon_directory(state, spawn):
-    server = spawn("server")
+    # A deleted cwd is rejected locally. Keep the fixture alive across both
+    # client startups even when the runner takes over a second to launch them.
+    server = spawn("server", idle_shutdown=0)
     _wait_for_file(runtime_daemon.socket_path("test", state))
     removed = state / "removed"
     removed.mkdir()

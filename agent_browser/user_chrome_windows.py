@@ -103,13 +103,13 @@ function run(argv) {
 """
 
 
-def _apple_events(*args: str) -> dict:
+def _apple_events(*args: str, script: str = _CHROME) -> dict:
     if sys.platform != "darwin":
         raise UserError("unsupported_platform", "chrome_windows")
     try:
         result = subprocess.run(
             ["/usr/bin/osascript", "-l", "JavaScript", "-", *args],
-            input=_CHROME,
+            input=script,
             capture_output=True,
             text=True,
             timeout=20,

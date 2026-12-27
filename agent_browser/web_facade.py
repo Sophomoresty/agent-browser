@@ -54,6 +54,13 @@ def user_schema(command: str) -> dict:
         "transport": "agent-browser-user-chrome",
         "options": ["--user", "--profile", "--session-id", *_OPTIONS.get(command, [])],
     }
+    if command in {"doctor", "list-tabs", "tabs", "go"}:
+        from .native_chrome import NATIVE_OPTIONS
+
+        schema["native"] = {
+            "transport": "chrome-apple-events",
+            "options": ["--user", "--native", *NATIVE_OPTIONS[command]],
+        }
     if command == "do":
         schema["actions"] = ["click", "fill"]
     if command == "browser-cdp-command":
@@ -400,6 +407,7 @@ def cmd_web(args) -> int:
             return check_windows(proof)
         if sys.platform == "darwin":
             proof["windowCheck"] = WINDOW_CHECK
+            proof["nativeWindowCheck"] = "br doctor --user --native"
     try:
         rows = chrome.profiles()
         if action in {"doctor", "bridge-health"}:

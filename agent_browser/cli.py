@@ -71,7 +71,13 @@ def main(argv: list[str] | None = None) -> int:
         args.user = True
     if getattr(args, "windows", False) and (not args.user or args.profile is not None):
         return fail("args", "--windows requires --user and no --profile", error_class="invalid_args", exit_code=2)
-    if args.user:
+    if getattr(args, "native", False) or getattr(args, "window", None) is not None:
+        from agent_browser.native_chrome import validate_native
+
+        invalid = validate_native(args, argv)
+        if invalid:
+            return fail("args", invalid, error_class="invalid_args", exit_code=2)
+    elif args.user:
         from agent_browser.web_facade import validate_user_args
 
         invalid = validate_user_args(args, argv)
@@ -188,6 +194,10 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     try:
+        if getattr(args, "native", False):
+            from agent_browser.native_chrome import cmd_native
+
+            return cmd_native(args)
         if args.user:
             from agent_browser.web_facade import cmd_web
 

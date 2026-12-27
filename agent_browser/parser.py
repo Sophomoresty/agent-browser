@@ -138,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
         child.add_argument(
             "--active",
             action="store_true",
-            help="Confirm acquisition of a specific active --user tab with go --tab"
+            help="Confirm the active --user tab or bring the exact --native --tab to the foreground"
             if name == "go"
             else argparse.SUPPRESS,
         )
@@ -156,6 +156,18 @@ def build_parser() -> argparse.ArgumentParser:
                 default=argparse.SUPPRESS,
                 metavar="PROFILE",
                 help="Exact connected Agent Browser profile ID or name",
+            )
+        if name in {"setup", "doctor", "list-tabs", "go"}:
+            child.add_argument(
+                "--native",
+                action="store_true",
+                help="macOS: verify Chrome's Default window without an extension"
+                if name == "setup"
+                else "macOS: use regular system Chrome windows via Apple Events with --user",
+            )
+        if name in {"list-tabs", "go"}:
+            child.add_argument(
+                "--window", action=_ExactRoute, metavar="ID", help="Exact window from br doctor --user --native"
             )
         return child
 
@@ -330,7 +342,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--do", default=None, dest="do")
     p.add_argument("--wait", default=None, dest="wait_for")
     p.add_argument(
-        "--new-tab", action="store_true", help="Open a secondary leased tab instead of reusing the session primary"
+        "--new-tab",
+        action="store_true",
+        help="Open a secondary leased tab or a visible tab in the given --native window",
     )
     p.add_argument("--limit", type=int, default=80, help="Maximum interactive refs to collect and return")
     p.add_argument("--context", help="new = disposable storage, ID = this session's context, default = shared profile")

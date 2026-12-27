@@ -331,6 +331,18 @@ def test_posix_chrome_args_darwin_hidden_skips_minus_32000(monkeypatch, tmp_path
     assert "--window-position=200,100" in args
 
 
+def test_managed_darwin_profiles_keep_the_system_keychain_out_of_launch(monkeypatch, tmp_path):
+    from agent_browser import bridge_chrome
+
+    monkeypatch.setattr(bridge_chrome, "IS_DARWIN", True)
+    for visible in (True, False):
+        args = bridge_chrome.posix_chrome_args(
+            port=19221, profile=tmp_path, ext_paths=[], proxy=None, visible=visible, stealth=False
+        )
+        assert args.count("--use-mock-keychain") == 1
+        assert f"--user-data-dir={tmp_path}" in args
+
+
 def test_stopping_instance_does_not_signal_recycled_pid_or_zombie(monkeypatch):
     import signal
     from types import SimpleNamespace

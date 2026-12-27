@@ -109,7 +109,7 @@ def _command_name(argv: list[str]) -> str | None:
 def _use_runtime(argv: list[str]) -> bool:
     if os.environ.get("AB_RUNTIME_DAEMON") == "1" or os.environ.get("AB_DISABLE_RUNTIME") == "1":
         return False
-    if any(item in {"-h", "--help"} for item in argv):
+    if any(item in {"-h", "--help", "--native"} for item in argv):
         return False
     return _command_name(argv) not in {
         None,

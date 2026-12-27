@@ -12,15 +12,25 @@ Agent Browser 让 coding agent 接着处理你指定的 Chrome 标签页. 你点
 | 结束方式 | `release` 归还原标签 | `close-tab` 或空闲回收 |
 | 首次准备 | `br setup` 加每个 Chrome 配置首次加载一次扩展 | 无 |
 
-两条路共用同一套命令和同一套 `ab.envelope.v1` 单行 JSON 输出. `br mcp` 这个 MCP 入口只服务系统 Chrome 那条路, 托管 Agent Chrome 通过 CLI 驱动. 正式命令是 `agent-browser`, `br` 是短命令别名, `agent-browser-cli` 是兼容入口.
+托管 Agent Chrome, 系统 Chrome 扩展模式和免扩展窗口模式共用同一套命令和同一套 `ab.envelope.v1` 单行 JSON 输出. `br mcp` 这个 MCP 入口只服务扩展模式, 托管 Agent Chrome 和免扩展窗口模式都通过 CLI 驱动. 正式命令是 `agent-browser`, `br` 是短命令别名, `agent-browser-cli` 是兼容入口. 免扩展窗口模式 `--native` 只定位和切换窗口标签, 能力范围见路径三.
 
 ## 安装
 
 本文档描述 macOS 上的行为. 需要 Python 3.11+, [uv](https://docs.astral.sh/uv/) 和已安装的 Google Chrome. 托管路由另需 Node.js, 首次会 `npm install ws` 到状态目录.
 
+运行下面的命令前, 请先打开安装在 `/Applications/Google Chrome.app` 的系统 Google Chrome. 首次执行时 macOS 可能要你允许终端自动化控制 Chrome.
+
+```bash
+uv tool install 'git+https://github.com/Sophomoresty/agent-browser.git' && "$(uv tool dir --bin)/br" setup --native
+```
+
+只安装 CLI 时, 单独执行前半段.
+
 ```bash
 uv tool install 'git+https://github.com/Sophomoresty/agent-browser.git'
 ```
+
+后半段的 `br setup --native` 是免扩展窗口接入的首次核验, 见路径三.
 
 ## 先确认托管 Chrome 的出口代理
 
@@ -51,7 +61,7 @@ br close-tab "$T"
 - `@eN` 只对最近一次观察有效. 页面变了先 `look` 再 `do`, 不要假设 `@e1` 还是同一个链接.
 - 每条页面命令都带 `--tab "$T"`, 动作就不会落到别的标签上, 做完用 `close-tab` 关掉自己开的页面.
 
-## 路径二, 系统 Chrome 里已有的标签
+## 路径二, 系统 Chrome 里已有的标签 (扩展模式)
 
 同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做.
 
@@ -124,6 +134,32 @@ br release --user --profile "$P" --tab "$T"
 
 `--user` 只操作你点名的那个标签. 没有租约就停, 标签被别的会话占用就停, URL 变了就停, 回执不明就停. 它不会退回托管浏览器, 也不会猜另一个标签. 这条路上的动作只有 `@eN click` 和 `@eN fill`, 观察是交互引用和 `look --text`, 另有 `screenshot`, `eval`, 同源 `fetch` 和一组只读 CDP 方法. 每个命令在这条路上支持的选项见 `br schema <command>` 的 `data.user`.
 
+## 路径三, 系统 Chrome 免扩展窗口 (`--native`)
+
+macOS 上不装扩展也能定位系统 Google Chrome 的窗口和标签. 这条路只做定位和切换, 不安装扩展, 不开调试端口, 不装后台助手.
+
+`br setup --native` 用 `--profile-directory=Default` 打开一次本机回环核验页, 定位名为 `Default` 的初始配置目录, 所以首次核验可能把窗口切到 Default. 这里的 `Default` 是 Chrome 的目录名, 和最近使用的配置, 界面上显示的名称都无关. 核验成功后它清理这个临时的本机核验页, 返回 `data.defaultWindowId`.
+
+同一个 Chrome 进程里, 已核验的那个窗口还存在时, 重复执行会直接复用它. 关掉那个窗口或重启 Chrome 之后窗口号失效, 需要重新执行 `br setup --native` 定位.
+
+```bash
+br doctor --user --native
+```
+
+它在已打开的 Google Chrome 里列举普通窗口, 窗口号在 `data.windows[].windowId`. 已核验的窗口仍然有效时, 它的 `data.defaultWindowId` 给出那个窗口号. 换了新配置就先打开一个普通窗口再重新查询. 一个配置可以有多个窗口, 窗口号不是 profile ID, 不要用它猜账号.
+
+```bash
+br tabs --user --native --window "$W"
+br go "$URL" --user --native --window "$W" --tab "$T" --active
+br go "$URL" --user --native --window "$W" --new-tab
+```
+
+- `tabs` 列出指定窗口里的 HTTP(S) 标签, 取 `data.tabs[].tabId` 和 `url`.
+- 带 `--tab "$T" --active` 的 `go` 只核对 `$URL` 和该标签当前地址精确一致, 然后把它切到前台, 不改地址.
+- 带 `--new-tab` 的 `go` 在指定窗口里显式新开一个网页.
+
+查看, 点击, 填写由已获授权的宿主桌面工具在前台核对完成. 免扩展 CLI 自身没有 DOM, 脚本, 后台点击, 租约或 MCP. 扩展模式单独使用, 这条路的命令不要和 `--profile` 混用.
+
 ## 接入 Agent 工具
 
 Cursor, Codex, Claude Code 以及其他支持本地 stdio MCP 的工具都用同一个入口.
@@ -135,7 +171,7 @@ Cursor, Codex, Claude Code 以及其他支持本地 stdio MCP 的工具都用同
 }
 ```
 
-`br mcp` 暴露的是用户 Chrome 桥接的 `browser_*` 工具, 走的是 `--user` 那条路, 托管 Agent Chrome 不在 MCP 里. 不支持 MCP 的工具直接执行 `br schema` 拿命令和参数契约, 或者直接跑 CLI. 配置里不需要写 Python 路径, 虚拟环境路径或 session socket.
+`br mcp` 暴露的是用户 Chrome 桥接的 `browser_*` 工具, 走的是扩展模式的 `--user`. 托管 Agent Chrome 和 `--native` 都不在 MCP 里. 不支持 MCP 的工具直接执行 `br schema` 拿命令和参数契约, 或者直接跑 CLI. 配置里不需要写 Python 路径, 虚拟环境路径或 session socket.
 
 ## 输出和失败
 

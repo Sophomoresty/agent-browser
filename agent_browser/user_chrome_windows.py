@@ -53,14 +53,25 @@ function run(argv) {
         return failure('chrome_window_changed');
       prepared.push({windowId:ids[n],tabId:id,opened});
     }
-    if (targets[0].minimized()) return failure('chrome_window_changed');
+    const first=targets[0];
+    const stillSelected=()=>!first.minimized() && first.mode()==='normal' &&
+      Number(first.id())===ids[0] && Number(first.activeTab.id())===prepared[0].tabId &&
+      first.activeTab.url()===url;
+    // Activation and macOS Space transitions finish asynchronously. Only repeat reads.
+    const waitFor=check=>{
+      for (let i=0; i<15; i++) {
+        if (!stillSelected()) return false;
+        if (check()) return true;
+        delay(.1);
+      }
+      return false;
+    };
+    if (!stillSelected()) return failure('chrome_window_changed');
     chrome.activate();
-    delay(.25);
-    if (targets[0].minimized()) return failure('chrome_window_changed');
-    targets[0].index=1;
-    delay(.15);
-    if (Number(chrome.windows[0].id())!==ids[0] ||
-        Number(chrome.windows[0].activeTab.id())!==prepared[0].tabId)
+    if (!waitFor(()=>chrome.frontmost())) return failure('chrome_window_changed');
+    const onTop=()=>Number(chrome.windows[0].id())===ids[0];
+    if (!onTop()) first.index=1;
+    if (!waitFor(onTop) || !chrome.frontmost() || Number(chrome.windows[0].activeTab.id())!==prepared[0].tabId)
       return failure('chrome_window_changed');
   } catch (e) {return failure(e.errorNumber===-1743 ? 'automation_denied' : 'chrome_window_changed');}
   const finder=Application('com.apple.finder');

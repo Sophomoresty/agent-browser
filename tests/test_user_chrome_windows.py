@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -135,6 +136,47 @@ def test_apple_events_failure_is_reported_without_replaying(monkeypatch):
     monkeypatch.setattr(mac.subprocess, "run", timeout)
     with pytest.raises(user_chrome.UserError, match="chrome_window_unconfirmed"):
         mac._apple_events()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS JavaScript for Automation")
+@pytest.mark.parametrize("scenario", ["slow", "tab_changed", "never_front"])
+def test_wait_for_focus_without_replaying_ui_actions(scenario):
+    # Run the real JXA logic with local stand-ins. No real Chrome or Finder events.
+    fixture = r"""
+    function run(argv) {
+      let now=0, raised=Infinity, activations=0, moves=0, reveals=0, selections=0;
+      const delay=seconds=>{now+=seconds;}, Path=path=>path;
+      const tab={id:()=>40, url:()=>argv[0]==='tab_changed' && now>.3 ? 'about:blank' : 'chrome://extensions/'};
+      const tabs=()=>[tab]; tabs[0]=tab;
+      const other={mode:()=>'normal',id:()=>1};
+      const target={mode:()=>'normal',id:()=>2,minimized:()=>false,tabs,activeTab:tab,
+        set activeTabIndex(n){selections++;},
+        set index(n){moves++;if(now>=.45 && argv[0]!=='never_front')raised=now;}};
+      const windows=()=>[other,target];
+      Object.defineProperty(windows,'0',{get:()=>now>=raised+.45 ? target : other});
+      const chrome={windows,running:()=>true,frontmost:()=>now>=.45,activate:()=>{activations++;}};
+      const finder={activate:()=>{},reveal:()=>{reveals++;},selection:()=>[{url:()=>'file:///tmp/fixture/'}]};
+      const Application=id=>id==='com.google.Chrome'?chrome:finder;
+      const prepare=(()=>{ /* SCRIPT */ return run; })();
+      const result=JSON.parse(prepare(['[2]','/tmp/fixture']));
+      return JSON.stringify({result,activations,moves,reveals,selections});
+    }
+    """
+    reply = subprocess.run(
+        ["/usr/bin/osascript", "-l", "JavaScript", "-", scenario],
+        input=fixture.replace("/* SCRIPT */", mac._CHROME),
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    observed = json.loads(reply.stdout)
+    assert observed["activations"] == observed["selections"] == 1
+    if scenario == "slow":
+        assert "error" not in observed["result"] and observed["moves"] == observed["reveals"] == 1
+    else:
+        assert observed["result"]["error"] == "chrome_window_changed" and not observed["reveals"]
+        assert observed["moves"] == (0 if scenario == "tab_changed" else 1)
 
 
 def test_partial_preparation_reports_even_unconfirmed_opened_windows(monkeypatch):

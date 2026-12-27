@@ -39,6 +39,9 @@ def cmd_setup(args):
     from agent_browser.user_chrome_bundle.install import install
 
     target = getattr(args, "connect", None)
+    desktop = getattr(args, "desktop", False)
+    if desktop and target is None:
+        return fail("args", "--desktop requires --connect", error_class="invalid_args", exit_code=2)
     if target is not None and sys.platform != "darwin":
         return fail("setup", "Chrome window setup requires macOS", error_class="unsupported_platform")
     try:
@@ -53,7 +56,7 @@ def cmd_setup(args):
     if target is not None:
         from agent_browser.user_chrome_windows import check_windows
 
-        return check_windows({k: v for k, v in result.items() if k != "ok"}, connect=target)
+        return check_windows({k: v for k, v in result.items() if k != "ok"}, connect=target, desktop=desktop)
     summary = "Agent Browser user Chrome bridge installed" if result["changed"] else "Agent Browser bridge unchanged"
     return emit(make(bool(result.get("ok")), "setup", summary, data=result))
 

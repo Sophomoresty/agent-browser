@@ -10,8 +10,10 @@ from pathlib import Path
 from . import user_chrome as chrome
 from .envelope import emit, make
 from .user_chrome import UserError
+from .user_chrome_bundle.install import BUNDLE_ROOT, DEFAULT_EXTENSION_ID, _same_bundle
 
 WINDOW_CHECK = "br doctor --user --windows"
+DESKTOP_DRIVER = Path(__file__).with_name("extension_desktop.js")
 # Apple Events and chrome.tabs use the same window IDs. Only metadata leaves this script.
 # The preparation path never repurposes an existing website tab or touches incognito windows.
 _CHROME = r"""
@@ -32,11 +34,17 @@ function run(argv) {
   const targets=ids.map(id => normal.find(w => Number(w.id())===id));
   if (targets.some(w=>!w || w.minimized())) return failure('chrome_window_changed');
   const url='chrome://extensions/';
+  const desktop=argv[2]==='desktop';
+  // A native desktop client identifies Chrome's focused page, not a tab ID.
+  const ambiguous=()=>chrome.windows().some(w=>w.mode()==='normal' &&
+    Number(w.id())!==ids[0] && /^chrome:\/\/extensions\/?(?:[?#]|$)/.test(w.activeTab.url()));
+  if (desktop && (ids.length!==1 || ambiguous())) return failure('ambiguous_extension_pages');
   try {
     for (const [n,w] of targets.entries()) {
       if (Number(w.id())!==ids[n] || w.minimized()) return failure('chrome_window_changed');
       let index=w.tabs().findIndex(t=>t.url()===url);
       const opened=index<0;
+      const previous=desktop && opened ? Number(w.activeTab.id()) : 0;
       if (opened) {
         w.tabs.push(chrome.Tab({url}));
         openedWindowIds.push(ids[n]);
@@ -51,7 +59,9 @@ function run(argv) {
       w.activeTabIndex=index+1;
       if (w.activeTab.url()!==url || Number(w.activeTab.id())!==id)
         return failure('chrome_window_changed');
-      prepared.push({windowId:ids[n],tabId:id,opened});
+      const item={windowId:ids[n],tabId:id,opened};
+      if (previous) item.previousTabId=previous;
+      prepared.push(item);
     }
     const first=targets[0];
     const stillSelected=()=>!first.minimized() && first.mode()==='normal' &&
@@ -67,12 +77,17 @@ function run(argv) {
       return false;
     };
     if (!stillSelected()) return failure('chrome_window_changed');
+    if (desktop && Number(chrome.windows[0].id())!==ids[0]) first.index=1;
     chrome.activate();
     if (!waitFor(()=>chrome.frontmost())) return failure('chrome_window_changed');
     const onTop=()=>Number(chrome.windows[0].id())===ids[0];
-    if (!onTop()) first.index=1;
+    if (!desktop && !onTop()) first.index=1;
     if (!waitFor(onTop) || !chrome.frontmost() || Number(chrome.windows[0].activeTab.id())!==prepared[0].tabId)
       return failure('chrome_window_changed');
+    if (desktop) {
+      if (ambiguous()) return failure('ambiguous_extension_pages');
+      return JSON.stringify({prepared});
+    }
   } catch (e) {return failure(e.errorNumber===-1743 ? 'automation_denied' : 'chrome_window_changed');}
   const finder=Application('com.apple.finder');
   try {
@@ -171,7 +186,17 @@ def _inventory(proof: dict, target: str | None) -> list[dict]:
     return [w for w in rows if w["status"] != "ready"]
 
 
-def check_windows(proof: dict, *, connect: str | None = None) -> int:
+def _desktop_plan(proof: dict, prepared: dict) -> dict:
+    return {
+        "app": "com.google.Chrome",
+        **{k: prepared[k] for k in ("windowId", "tabId", "opened", "previousTabId") if k in prepared},
+        "extension": proof["extension"],
+        "extensionId": DEFAULT_EXTENSION_ID,
+        "driver": str(DESKTOP_DRIVER),
+    }
+
+
+def check_windows(proof: dict, *, connect: str | None = None, desktop: bool = False) -> int:
     phase = "setup" if connect else "doctor"
     if connect:
         proof["target"] = connect
@@ -190,7 +215,26 @@ def check_windows(proof: dict, *, connect: str | None = None) -> int:
         ids = [w["windowId"] for w in pending if w["status"] == "not_connected"]
         if ids and connect:
             extension = Path(proof["extension"])
-            result = _apple_events(json.dumps(ids), str(extension))
+            if desktop:
+                # A single load can connect several windows of the same Chrome profile.
+                # Resolve the next target only after the current connection is verified.
+                ids = ids[:1]
+                if not DESKTOP_DRIVER.is_file():
+                    raise UserError("desktop_driver_missing", "prepare")
+                try:
+                    verified = (
+                        extension.is_absolute()
+                        and extension.name == "extension"
+                        and proof.get("extensionId") == DEFAULT_EXTENSION_ID
+                        and _same_bundle(BUNDLE_ROOT / "extension", extension)
+                    )
+                except OSError:
+                    verified = False
+                if not verified:
+                    raise UserError("extension_unverified", "prepare")
+                result = _apple_events(json.dumps(ids), str(extension), "desktop")
+            else:
+                result = _apple_events(json.dumps(ids), str(extension))
             prepared = result.get("prepared")
             if (
                 not isinstance(prepared, list)
@@ -207,14 +251,26 @@ def check_windows(proof: dict, *, connect: str | None = None) -> int:
             ):
                 raise UserError("extension_page_unconfirmed", "prepare")
             proof["prepared"] = prepared
+            if desktop:
+                if prepared[0]["opened"]:
+                    previous = prepared[0].get("previousTabId")
+                    if type(previous) is not int or previous <= 0 or previous == prepared[0]["tabId"]:
+                        raise UserError("extension_page_unconfirmed", "prepare")
+                proof["desktop"] = _desktop_plan(proof, prepared[0])
+                recovery.update(
+                    action="run_desktop_installer", entrypoint="agentBrowserInstaller", requiresConfirmation=True
+                )
+                raise UserError("desktop_action_required", "native_ui")
             recovery.update(
                 action="check_extension",
                 ifMissing="load_unpacked",
+                desktopCommand=f"br setup --connect {connect} --desktop",
                 settingsUrl="chrome://extensions/",
                 extensionPath=str(extension),
             )
         elif ids:
             recovery["command"] = "br setup --connect " + (str(ids[0]) if len(ids) == 1 else "all")
+            recovery["desktopCommand"] = recovery["command"] + " --desktop"
             recovery["requiresConfirmation"] = True
         elif any(w["status"] == "check_paused_profile" for w in pending):
             recovery["action"] = "check_paused_profile"
@@ -229,6 +285,8 @@ def check_windows(proof: dict, *, connect: str | None = None) -> int:
             recovery["command"] = "br doctor --user"
         elif exc.code == "automation_denied":
             recovery["action"] = "allow_chrome_automation"
+        elif exc.code == "ambiguous_extension_pages":
+            recovery["action"] = "identify_unique_extension_page"
         elif exc.code in {"chrome_not_running", "no_regular_window"}:
             recovery["action"] = "open_regular_chrome_window"
         elif exc.code in {"finder_unavailable", "finder_unconfirmed"}:

@@ -16,7 +16,7 @@ agent-browser setup
 
 安装器完成四件事. 安装 Agent Browser 扩展到 `~/.agent-browser/extension`, 安装本地 runtime, 注册一个 `com.agentbrowser.user_chrome` Native Messaging 主机, 写入 `start-mcp` 启动器. 重复执行是幂等的, `changed` 和 `reloadRequired` 只说明本机文件有没有变化, 不证明某个 profile 已经在线.
 
-本机桥接在一台 Mac 上只装一次. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 加载这一步必须由用户在 `chrome://extensions` 完成, Chrome 不允许静默安装. macOS 上 `br doctor --user --windows` 通过 Apple Events 核对已打开的普通窗口, 用户确认后 `br setup --connect all` 或 `br setup --connect WINDOW_ID` 在待接入窗口打开或复用 `chrome://extensions/` 并用 Finder 选中扩展目录, 仍有用户操作待完成时返回非零.
+本机桥接在一台 Mac 上只装一次. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. Chrome 不允许静默安装, 加载这一步在 `chrome://extensions` 完成: 由用户在界面上操作, 或由有原生桌面控制能力且获授权的 agent 操作. macOS 上 `br doctor --user --windows` 通过 Apple Events 核对已打开的普通窗口. 用户确认后 `br setup --connect all` 或 `br setup --connect WINDOW_ID` 在待接入窗口打开或复用 `chrome://extensions/` 并用 Finder 选中扩展目录, 仍有用户操作待完成时返回非零. 加 `--desktop` 时改为每次只定位一个未接入的普通窗口, 保持 Chrome 在前台, 不调 Finder, 返回非零 `desktop_action_required`, `data.desktop` 给出目标和随包的桌面操作脚本. agent 打开开发者模式, 用加载未打包的扩展程序在目录选择器核对固定的 Agent Browser 扩展目录, 提交后用 `br doctor --user --windows` 和 `br tabs --user --profile "$P"` 验证, 再按授权逐一处理剩余目标. 终端本身不代替宿主的原生桌面能力, 也不静默绕过 Chrome 权限.
 
 Agent 接入使用下面两个固定入口.
 

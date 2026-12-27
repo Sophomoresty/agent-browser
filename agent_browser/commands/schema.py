@@ -107,6 +107,8 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "windowCheck": "br doctor --user --windows",
             "connect": "br setup --connect WINDOW_ID",
             "connectAll": "br setup --connect all",
+            "desktopInstall": "br setup --connect WINDOW_ID --desktop",
+            "desktopInstallAll": "br setup --connect all --desktop",
             "profile": "--profile ID (required if ambiguous)",
             "lease": "go URL [--tab ID] -> look/do --tab ID -> release --tab ID",
             "scope": "explicit --user, same session, profile and tab. No managed fallback",

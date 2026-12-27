@@ -175,6 +175,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW_ID|all",
         help="macOS: use a window ID from br doctor --user --windows or all. Prepare only unconnected regular windows.",
     )
+    p.add_argument(
+        "--desktop",
+        action="store_true",
+        help="With --connect, prepare one window for the agent's native desktop installer instead of opening Finder.",
+    )
     p.set_defaults(func=core.cmd_setup)
     p = sub.add_parser("mcp")
     p.set_defaults(func=core.cmd_mcp)

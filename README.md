@@ -10,7 +10,7 @@ Agent Browser 让 coding agent 接着处理你指定的 Chrome 标签页. 你点
 | 登录态 | 你的真实 profile | 独立 profile, 从零开始 |
 | 谁管理生命周期 | 你, Agent 只借用 | Agent Browser 的租约回收器 |
 | 结束方式 | `release` 归还原标签 | `close-tab` 或空闲回收 |
-| 首次准备 | `br setup` 加每个 Chrome 配置手动加载一次扩展 | 无 |
+| 首次准备 | `br setup` 加每个 Chrome 配置首次加载一次扩展 | 无 |
 
 两条路共用同一套命令和同一套 `ab.envelope.v1` 单行 JSON 输出. `br mcp` 这个 MCP 入口只服务系统 Chrome 那条路, 托管 Agent Chrome 通过 CLI 驱动. 正式命令是 `agent-browser`, `br` 是短命令别名, `agent-browser-cli` 是兼容入口.
 
@@ -86,11 +86,27 @@ br setup --connect all
 br setup --connect WINDOW_ID
 ```
 
-`--connect` 会跳过已经连上的窗口, 在待接入的窗口里打开或复用 `chrome://extensions/`, 并用 Finder 选中本机扩展目录. 后面还有需要你操作的地方时, 命令返回非零, 不宣称成功. Chrome 不允许静默安装扩展, 加载这一步必须由你在界面上完成. 未打开的配置不会被切换, 需要你先打开对应窗口.
+不带 `--desktop` 时, `--connect` 会跳过已经连上的窗口, 在待接入的窗口里打开或复用 `chrome://extensions/`, 并用 Finder 选中本机扩展目录. 后面还有需要你操作的地方时, 命令返回非零, 不宣称成功. Chrome 不允许静默安装扩展, 加载这一步要有人在界面上完成. 未打开的配置不会被切换, 需要先打开对应窗口.
 
 1. 在扩展页开启开发者模式.
 2. 把 Finder 里选中的 extension 目录拖进扩展页, 或者用加载已解压的扩展程序选它.
 3. 重新跑 `br doctor --user --windows`, 明确选对应的 `profileId`.
+
+由 agent 完成界面操作时加 `--desktop`. 它每次只定位一个未接入的普通窗口, 保持 Chrome 在前台, 不调 Finder.
+
+```bash
+br setup --connect WINDOW_ID --desktop
+br setup --connect all --desktop
+```
+
+需要界面操作时命令返回非零 `desktop_action_required`, `data.desktop` 给出目标窗口, 标签和随包的桌面操作脚本. agent 凭授权的原生桌面控制打开 Chrome 开发者模式, 用加载未打包的扩展程序在目录选择器里核对固定的 Agent Browser 扩展目录后提交, 再用下面两条命令验证.
+
+```bash
+br doctor --user --windows
+br tabs --user --profile "$P"
+```
+
+验证通过后, 再按授权对剩余目标重复同一流程. 终端本身不代替宿主的原生桌面能力, 也不静默绕过 Chrome 的权限.
 
 然后按固定顺序借标签, 观察, 动作, 归还.
 

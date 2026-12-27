@@ -1,6 +1,7 @@
 """A ready profile is not proof that every regular window has the extension."""
 
 import json
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -50,8 +51,57 @@ def test_doctor_requires_live_window_matches_not_historical_profile_count(window
     assert [row.get("profileId") for row in data["windows"]] == ["p", "q", None]
     assert "private.example" not in json.dumps(reply)
     assert reply["failure"]["recovery"]["command"] == "br setup --connect 303"
+    assert reply["failure"]["recovery"]["desktopCommand"] == "br setup --connect 303 --desktop"
     assert reply["failure"]["recovery"]["requiresConfirmation"]
     assert not prepared and not client.count("open")
+
+
+def test_desktop_mode_uses_one_verified_target_and_skips_profiles_that_join(windows, tmp_path, monkeypatch):
+    client, rows, prepared = windows
+    folder = tmp_path / "extension"
+    shutil.copytree(install.BUNDLE_ROOT / "extension", folder)
+    rows.append({"windowId": 404, "front": False, "hasWebTab": True, "minimized": False})
+    result = {**install.install(), "extensionId": install.DEFAULT_EXTENSION_ID}
+    monkeypatch.setattr(install, "install", lambda: result)
+    original = mac._apple_events
+
+    def desktop(*args):
+        if args:
+            assert args[2:] == ("desktop",)
+        return original(*args)
+
+    monkeypatch.setattr(mac, "_apple_events", desktop)
+    pending = client.run("setup", "--connect", "all", "--desktop", code=1)
+    assert pending["failure"]["error_class"] == "desktop_action_required"
+    assert pending["failure"]["replay"] is False
+    assert pending["failure"]["recovery"]["command"] == "br doctor --user --windows"
+    assert prepared == [303]
+    plan = pending["data"]["desktop"]
+    assert plan == {
+        "app": "com.google.Chrome",
+        "windowId": 303,
+        "tabId": 304,
+        "opened": False,
+        "driver": str(mac.DESKTOP_DRIVER),
+        "extension": str(folder),
+        "extensionId": install.DEFAULT_EXTENSION_ID,
+    }
+    assert "private.example" not in json.dumps(pending)
+    client.profiles.append({"id": "r", "name": "Three", "connected": True, "paused": False})
+    client.rows["r"] = {n: {"id": n, "windowId": n, "url": "https://example.test/"} for n in (303, 404)}
+    done = client.run("setup", "--connect", "all", "--desktop")
+    assert done["data"]["readyWindows"] == 4 and "desktop" not in done["data"]
+    assert prepared == [303]
+
+
+def test_desktop_refuses_unverified_bundle_and_missing_target(windows, monkeypatch):
+    client, _, prepared = windows
+    result = {**install.install(), "extensionId": install.DEFAULT_EXTENSION_ID}
+    monkeypatch.setattr(install, "install", lambda: result)
+    reply = client.run("setup", "--connect", "303", "--desktop", code=1)
+    assert reply["failure"]["error_class"] == "extension_unverified" and not prepared
+    monkeypatch.setattr(install, "install", lambda: pytest.fail("must validate scope before installing"))
+    assert client.run("setup", "--desktop", code=2)["failure"]["error_class"] == "invalid_args"
 
 
 def test_prepare_only_the_missing_window_and_reverify_without_opening_more(windows):
@@ -177,6 +227,47 @@ def test_wait_for_focus_without_replaying_ui_actions(scenario):
     else:
         assert observed["result"]["error"] == "chrome_window_changed" and not observed["reveals"]
         assert observed["moves"] == (0 if scenario == "tab_changed" else 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS JavaScript for Automation")
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_desktop_staging_binds_one_page_without_invoking_finder(ambiguous):
+    fixture = r"""
+    function run(args) {
+      let additions=0, finder=0;
+      const tab=(id,url)=>({id:()=>id,url:()=>url});
+      const contents=[tab(8,"https://example.test/")];
+      const tabs=()=>contents;
+      tabs[0]=contents[0];
+      tabs.push=t=>{additions++;tabs[1]=t;contents.push(t);};
+      const first={id:()=>101, mode:()=>'normal', minimized:()=>false, tabs, activeTabIndex:1,
+        get activeTab(){return contents[this.activeTabIndex-1];}};
+      const other={id:()=>202, mode:()=>'normal',
+        activeTab:tab(7, args[0]==='yes'?'chrome://extensions/':'about:blank')};
+      const windows=()=>[first,other];windows[0]=first;
+      const chrome={running:()=>true, windows, activate:()=>{},frontmost:()=>true,Tab:({url})=>tab(9,url)};
+      const Application=bundle=>{if (bundle!=='com.google.Chrome') finder++;return chrome;};
+      const delay=()=>{};
+      const prepare=(()=>{ /* SCRIPT */ return run; })();
+      const result=JSON.parse(prepare(['[101]','/tmp/fixture','desktop']));
+      return JSON.stringify({result,additions,finder});
+    }
+    """
+    proc = subprocess.run(
+        ["/usr/bin/osascript", "-l", "JavaScript", "-", "yes" if ambiguous else "no"],
+        input=fixture.replace("/* SCRIPT */", mac._CHROME),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+    )
+    out = json.loads(proc.stdout)
+    assert out["finder"] == 0
+    if ambiguous:
+        assert out["result"]["error"] == "ambiguous_extension_pages" and out["additions"] == 0
+    else:
+        assert out["result"]["prepared"] == [{"windowId": 101, "tabId": 9, "opened": True, "previousTabId": 8}]
+        assert out["additions"] == 1
 
 
 def test_partial_preparation_reports_even_unconfirmed_opened_windows(monkeypatch):

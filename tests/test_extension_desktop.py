@@ -95,6 +95,26 @@ function fixture(initial=panel, lost=false) {
   const results=await Promise.all([parallel.run(),parallel.run()]);
   assert.deepEqual(results.map(v=>v.stage),['open_picker','in_progress']);
   assert.deepEqual(parallel.writes,[5]);
+  // The first two AX reads after a click can still show the old window.
+  // Reading the dialog must not require clicking the load button again.
+  const clicks=[];
+  let reads=0;
+  const delayed=agentBrowserInstaller({
+    getAXState:async()=>++reads<=3 ? panel : dialog+selected+ok,
+    click:async i=>clicks.push(i),
+  },plan);
+  assert.equal((await delayed()).stage,'open_picker');
+  assert.equal((await delayed()).stage,'ready');
+  assert.deepEqual(clicks,[5]);
+  // A frozen panel must have a finite read budget, even if its caller tries again.
+  reads=0;
+  const frozen=agentBrowserInstaller({
+    getAXState:async()=>{reads++;return panel;},click:async i=>clicks.push(i),
+  },plan);
+  assert.equal((await frozen()).stage,'open_picker');
+  assert.equal((await frozen()).stage,'extension_picker_unconfirmed');
+  assert(reads<=5);
+  assert.deepEqual(clicks,[5,5]);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
 

@@ -1,6 +1,7 @@
 // Run in the agent's native desktop session. No shell, browser debugging or page JS.
 // const next = agentBrowserInstaller(await cua.getApp(plan.app), plan); // plan = data.desktop
-// Bind once. Call next() through picker stages, inspect ready, then next("submit") separately.
+// Bind once. Do not run setup again while this picker is open. After ready, recheck the
+// planned Chrome window, tab and extension directory before a separate next("submit").
 // On focus_chrome, bring back ONLY this Chrome window and tab. Stop on unexpected state.
 // A submission is never a verified connection. Check the window again with br.
 function agentBrowserInstaller(app, plan) {
@@ -20,15 +21,20 @@ function agentBrowserInstaller(app, plan) {
     if (end) return report(end);
     if (busy) return report('in_progress');
     busy = true;
-    const act = async (stage, action) => {
-      if (once.has(stage)) return stop('inspect_before_retry');
-      once.add(stage);
-      await action();
-      await read();
-      return report(stage);
-    };
     try {
-      const lines = (await read()).split('\n').filter(x => /^\s*\d+ /.test(x));
+      const before = await read();
+      const act = async (stage, action) => {
+        if (once.has(stage)) return stop('inspect_before_retry');
+        once.add(stage);
+        await action();
+        // Native panels sometimes publish the previous AX tree briefly after a click.
+        // Resample only unchanged snapshots. Never repeat the action or reuse an index.
+        for (let i=0; i<3; i++) {
+          if (await read() !== before) break;
+        }
+        return report(stage);
+      };
+      const lines = before.split('\n').filter(x => /^\s*\d+ /.test(x));
       const one = test => {
         const matches = lines.filter(test);
         return matches.length === 1 ? matches[0] : undefined;

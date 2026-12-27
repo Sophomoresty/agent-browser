@@ -10,6 +10,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from typing import TypeGuard
 from urllib.parse import urlsplit
 
@@ -34,6 +35,15 @@ _DRIVER = Path(__file__).with_suffix(".js")
 _CHROME = SRC_APP / "Contents/MacOS/Google Chrome"
 _DEFAULT = STATE_DIR / "native-default.json"
 _PROBE_TIMEOUT = 5
+
+
+class _LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer resolves its host name through reverse DNS, even for 127.0.0.1.
+        # Keep this one-use listener local and independent of the system resolver.
+        TCPServer.server_bind(self)
+        self.server_name = str(self.server_address[0])
+        self.server_port = self.server_address[1]
 
 
 def validate_native(args, argv: list[str]) -> str:
@@ -139,6 +149,8 @@ def _probe(before: dict, proof: dict) -> int:
     seen = threading.Event()
 
     class Marker(BaseHTTPRequestHandler):
+        timeout = _PROBE_TIMEOUT
+
         def log_message(self, *args):
             pass
 
@@ -155,7 +167,7 @@ def _probe(before: dict, proof: dict) -> int:
             self.wfile.write(body)
             seen.set()
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Marker) as server:
+    with _LoopbackServer(("127.0.0.1", 0), Marker) as server:
         host = f"127.0.0.1:{server.server_port}"
         url = f"http://{host}{path}"
         worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)

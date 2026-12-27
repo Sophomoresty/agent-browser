@@ -1,6 +1,7 @@
 """Native routing never needs the extension, a real Chrome profile or a debug server."""
 
 import json
+import socket
 import stat
 import subprocess
 import sys
@@ -121,6 +122,15 @@ def test_setup_verifies_default_once_and_expires_binding_on_restart_or_close(des
     assert len(set(desktop.probes)) == 2
     desktop.windows.pop()
     assert "defaultWindowId" not in desktop.run("doctor", "--native", "--user")["data"]
+
+
+def test_local_marker_never_waits_for_reverse_dns(desktop, monkeypatch):
+    def denied(*args):
+        pytest.fail("a numeric loopback address requires no reverse lookup")
+
+    monkeypatch.setattr(socket, "gethostbyaddr", denied)
+    result = desktop.run("setup", "--native")
+    assert result["data"]["verified"] and result["data"]["probeCleared"]
 
 
 @pytest.mark.parametrize(

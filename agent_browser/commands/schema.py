@@ -119,6 +119,13 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "desktopInstall": "br setup --connect WINDOW_ID --desktop",
             "desktopInstallAll": "br setup --connect all --desktop",
             "profile": "--profile ID (required if ambiguous)",
+            "tabGroups": {
+                "option": "--task",
+                "mcp": "browser_open.taskName",
+                "instruction": "Choose a short, non-sensitive name from the user's goal. Reuse it for all pages of the task.",
+                "maxLength": 32,
+                "scope": "Extension 3.2+. Same profile, window, session and task. Release scope remains the session.",
+            },
             "lease": "go URL [--tab ID] -> look/do --tab ID -> release --tab ID",
             "cleanup": {
                 "finish": "br release --user --profile PROFILE --all",

@@ -11,7 +11,8 @@ const event=()=>({
   addListener(fn){this.listeners.push(fn);},
   async emit(...args){await Promise.all(this.listeners.map(fn=>fn(...args)));}
 });
-const alarms=new Map(), rows=new Map(), removals=[];
+const alarms=new Map(), rows=new Map(), removals=[], groups=new Map(), visits=[];
+let groupFailure;
 const blank=id=>({id,windowId:1,groupId:-1,url:"https://example.test/"+id,status:"complete",
   active:false,pinned:false,audible:false,incognito:false});
 // This record predates the new creation proof. It must not be grandfathered into deletion.
@@ -28,7 +29,21 @@ const tabs={
     rows.set(id,{...blank(id),url,active});
     return tabs.get(id);
   },
-  async group({tabIds,groupId=nextGroup++}){for(const id of tabIds)rows.get(id).groupId=groupId;return groupId;},
+  async update(id,{url}){
+    if(groupFailure==="navigate")throw Error("navigation rejected");
+    const tab=rows.get(id);
+    visits.push({id,url,groupId:tab.groupId,title:groups.get(tab.groupId)?.title});
+    tab.url=url;
+    await tabs.onUpdated.emit(id,{url},{...tab});
+    return {...tab};
+  },
+  async group({tabIds,groupId=nextGroup++,createProperties}){
+    if(groupFailure==="create")throw Error("tab strip busy");
+    if(createProperties)groups.set(groupId,{id:groupId,windowId:createProperties.windowId,title:""});
+    assert(groups.has(groupId));
+    for(const id of tabIds)rows.get(id).groupId=groupId;
+    return groupId;
+  },
   async ungroup(ids){for(const id of ids)rows.get(id).groupId=-1;},
   async remove(id){
     removals.push(id);
@@ -39,9 +54,12 @@ const tabs={
 };
 globalThis.chrome={
   tabs, alarms:{onAlarm:event(),get:async name=>alarms.get(name),create:async (name,opts)=>alarms.set(name,opts)},
-  runtime:{onStartup:event(),onInstalled:event(),onMessage:event(),getManifest:()=>({version:"3.1.1"}),
+  runtime:{onStartup:event(),onInstalled:event(),onMessage:event(),getManifest:()=>({version:"3.2.0"}),
     connectNative:()=>({onMessage:event(),onDisconnect:event(),postMessage(){}})},
-  action:{setBadgeText:noop,setBadgeBackgroundColor:noop},tabGroups:{get:noop,update:noop},
+  action:{setBadgeText:noop,setBadgeBackgroundColor:noop},tabGroups:{
+    async get(id){if(!groups.has(id))throw Error("group gone");return {...groups.get(id)};},
+    async update(id,fields){if(groupFailure!=="title")Object.assign(groups.get(id),fields);return {...groups.get(id)};},
+  },
   storage:{local:{get:async()=>({}),set:noop},session:{get:async()=>structuredClone(session),
     set:async value=>{session=structuredClone(value);}}},
   scripting:{executeScript:async()=>{await gate;return [{result:{text:"ok",x:2,y:3}}];}},
@@ -146,6 +164,100 @@ const changeUrl=async(id,url)=>{
 };
 const act=async(id,method)=>call(method,{tabId:id,expectedUrl:rows.get(id).url,ref:"link",expression:"location.href='/go'"});
 const info=async(id)=>(await call("tabs")).tabs.find(t=>t.id===id);
+// Grouping must be observable before the first navigation and must be scoped
+// to this window, session and task, even for two copies of the same URL.
+const logistics=await open({taskName:" 查物流 "});
+const partition=await info(logistics);
+assert.equal(partition.groupStatus,"grouped");
+assert.equal(partition.groupTitle,"查物流 · AB");
+assert.equal(visits.at(-1).title,partition.groupTitle);
+assert.equal((await info(await open())).groupId,partition.groupId);
+const billing=await open({taskName:"核对账单"});
+assert.notEqual((await info(billing)).groupId,partition.groupId);
+assert.equal((await info(billing)).groupTitle,"核对账单 · AB");
+assert.equal(await open({reuse:"exact",taskName:"核对账单"}),billing);
+await assert.rejects(open({tabId:billing,taskName:"查物流"}),{code:"TASK_MISMATCH"});
+const concurrent=await open({sessionId:"two",taskName:"查物流"});
+const otherInfo=(await call("tabs",{sessionId:"two"})).tabs.find(t=>t.id===concurrent);
+assert.notEqual(otherInfo.groupId,partition.groupId);
+assert.equal(otherInfo.groupTitle,"查物流 2 · AB");
+assert.equal((await info(concurrent)).taskName,undefined);
+let finishRead;
+gate=new Promise(resolve=>{finishRead=resolve;});
+const reading=act(logistics,"snapshot");
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal((await info(logistics)).groupTitle,"● 查物流 · AB");
+assert.equal((await info(billing)).groupTitle,"核对账单 · AB");
+finishRead();
+await reading;
+assert.equal((await info(logistics)).groupTitle,"查物流 · AB");
+await call("release");
+await call("release",{sessionId:"two"});
+
+const fallback=await open({url:"https://www.example.test/private?code=nav-sentinel"});
+assert.equal((await info(fallback)).groupTitle,"example.test · AB");
+await release(fallback);
+for(const taskName of [" ","x".repeat(33),"https://x.example/?secret","user@example.test","a\nb"]){
+  await assert.rejects(open({taskName}),{code:"INVALID_ARGUMENT"});
+}
+const firstForeign=3;
+rows.set(firstForeign,{...blank(firstForeign),groupId:999});
+groups.set(999,{title:"个人分组",windowId:1});
+rows.set(4,{...blank(4),pinned:true});
+for(const [id,expected] of [[firstForeign,"user_group"],[4,"pinned"]]){
+  const before={...rows.get(id)};
+  await open({tabId:id,url:before.url,taskName:"核对资料"});
+  assert.equal((await info(id)).groupStatus,expected);
+  await release(id);
+  assert.deepEqual(rows.get(id),before);
+}
+assert.equal(groups.get(999).title,"个人分组");
+const loan=await open({tabId:2,url:rows.get(2).url,taskName:"检查状态"});
+const loanInfo=await info(loan);
+assert.equal(loanInfo.groupTitle,"检查状态 · AB");
+await release(loan);
+assert.equal(rows.get(2).groupId,-1);
+assert.deepEqual(session.orders,{});
+// A user can take over the whole group by renaming it without changing any tab IDs.
+const renamed=await open({taskName:"临时任务"});
+const renamedGroup=groups.get(rows.get(renamed).groupId);
+renamedGroup.title="用户保留";
+assert.equal((await info(renamed)).groupStatus,"user_group");
+assert.equal((await info(renamed)).closeEligible,false);
+const nextPage=await open({taskName:"临时任务"});
+const nextChild=await open({taskName:"临时任务"});
+assert.notEqual(rows.get(nextPage).groupId,renamedGroup.id);
+assert.equal(rows.get(nextPage).groupId,rows.get(nextChild).groupId);
+assert.equal((await release(nextPage)).closed,1);
+assert.equal((await release(nextChild)).closed,1);
+assert.equal((await release(renamed)).closed,0);
+assert.equal(rows.get(renamed).groupId,renamedGroup.id);
+assert.equal(renamedGroup.title,"用户保留");
+const expiringLoan=await open({tabId:2,url:rows.get(2).url,taskName:"到期归还"});
+const expiringTemp=await open({taskName:"到期归还"});
+assert.equal(rows.get(expiringLoan).groupId,rows.get(expiringTemp).groupId);
+clock+=600001;
+await expire();
+assert(!rows.has(expiringTemp) && !session.leases[expiringLoan]);
+assert.equal(rows.get(expiringLoan).groupId,-1);
+assert.deepEqual(session.orders,{});
+assert.equal(groups.get(999).title,"个人分组");
+assert.equal(rows.get(firstForeign).groupId,999);
+for(const fault of ["create","title"]){
+  const count=rows.size, sent=visits.length;
+  groupFailure=fault;
+  await assert.rejects(open({taskName:"校验分组"}),{code:"GROUP_UNCONFIRMED"});
+  groupFailure=undefined;
+  assert.equal(visits.length,sent);
+  assert.equal(rows.size,count);
+  assert.deepEqual((await call("tabs")).leasedTabIds,[]);
+}
+groupFailure="navigate";
+const beforeNavigate=rows.size;
+await assert.rejects(open({taskName:"校验导航"}),/navigation rejected/);
+assert.equal(rows.size,beforeNavigate);
+assert.deepEqual((await call("tabs")).leasedTabIds,[]);
+groupFailure=undefined;
 for(const method of ["click","evaluate"]){
   const id=await open();
   await act(id,method);

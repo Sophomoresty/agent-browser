@@ -83,7 +83,12 @@ def main(argv: list[str] | None = None) -> int:
         invalid = validate_user_args(args, argv)
         if invalid:
             return fail("args", invalid, error_class="invalid_args", exit_code=2)
-    elif args.profile is not None or command == "release" or getattr(args, "allow_user_navigation", False):
+    elif (
+        args.profile is not None
+        or command == "release"
+        or getattr(args, "allow_user_navigation", False)
+        or getattr(args, "task_name", None) is not None
+    ):
         return fail("args", "user profile operations require --user", error_class="invalid_args", exit_code=2)
     if command == "do" and args.frame and args.wait:
         return fail("args", "frame actions require a separate wait", error_class="invalid_args", exit_code=2)

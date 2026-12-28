@@ -87,6 +87,16 @@ def user_browser(monkeypatch, tmp_path):
                     "owned": True,
                     "sessionId": user_chrome.SESSION,
                     "active": bool(args.get("allowActive")),
+                    **(
+                        {
+                            "taskName": args["taskName"],
+                            "groupTitle": args["taskName"] + " · AB",
+                            "groupId": 100 + tid,
+                            "groupStatus": "grouped",
+                        }
+                        if "taskName" in args
+                        else {}
+                    ),
                 }
                 return {
                     "structuredContent": {

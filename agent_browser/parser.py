@@ -339,6 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("go")
     p.add_argument("url")
+    task_help = "Name the --user tab group after the current task (1-32 non-sensitive characters)"
+    p.add_argument("--task", dest="task_name", action=_ExactRoute, help=task_help)
     p.add_argument(
         "--allow-user-navigation", action="store_true", help="Allow changing the URL of an explicitly pinned --user tab"
     )
@@ -406,6 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     web_sub = p.add_subparsers(parser_class=AgentJsonArgumentParser, dest="web_command", required=True)
     wo = web_sub.add_parser("open")
     wo.add_argument("url")
+    wo.add_argument("--task", dest="task_name", action=_ExactRoute, help=task_help)
     wo.set_defaults(func=cmd_web)
     wr = web_sub.add_parser("read")
     wr.add_argument("--chars", type=int, default=2000)

@@ -12,6 +12,57 @@ from agent_browser.config import SESSION_ID
 OTHER = {"id": "q", "name": "Two", "connected": True, "paused": False}
 
 
+def test_task_label_selects_only_matching_tab_and_keeps_ownership_private(user_browser):
+    url = "https://x.example/"
+    assert "--task" in user_browser.run("doctor", "--user")["data"]["tabGroups"]
+    assert "--task" in web_facade.user_schema("go")["options"]
+    a = user_browser.run("go", url, "--user", "--task", " 查物流 ")["data"]
+    b = user_browser.run("go", url, "--user", "--task", "对账")["data"]
+    assert a["taskName"] == "查物流" and a["groupTitle"] == "查物流 · AB" and a["groupStatus"] == "grouped"
+    assert a["tabId"] != b["tabId"] and a["groupId"] != b["groupId"]
+    assert user_browser.run("go", url, "--user", "--task", "对账")["data"]["tabId"] == b["tabId"]
+    assert user_browser.run("web", "open", url, "--task", "查物流")["data"]["tabId"] == a["tabId"]
+    assert user_browser.run("go", url, "--user", code=1)["failure"]["error_class"] == "tab_required"
+    user_browser.rows["p"][a["tabId"]]["sessionId"] = "another"
+    rows = user_browser.run("tabs", "--user")["data"]["tabs"]
+    assert rows[0]["busy"] and "taskName" not in rows[0] and "groupTitle" not in rows[0]
+    assert rows[1]["groupTitle"] == "对账 · AB"
+
+
+@pytest.mark.parametrize(
+    "name", ["", "  ", "x" * 33, "https://x.example/?private", "person@example.com", "zero\nwidth", "a\u202eb"]
+)
+def test_private_or_invalid_group_title_does_not_dispatch(user_browser, name):
+    out = user_browser.run("go", "https://x.example/", "--task", name, "--user", code=2)
+    assert out["failure"]["error_class"] == "invalid_args" and not user_browser.calls
+
+
+def test_grouping_requires_extension_route_and_upgraded_extension(user_browser):
+    for route in [[], ["--user", "--native", "--window", "40", "--new-tab"]]:
+        user_browser.run("go", "https://x.example/", "--task", "查资料", *route, code=2)
+    assert not user_browser.calls
+    user_browser.profiles[0]["version"] = "3.1.1"
+    stale = user_browser.run("go", "https://x.example/", "--user", "--task", "查资料", code=1)
+    assert stale["failure"]["error_class"] == "extension_reload_required" and not user_browser.count("open")
+
+
+def test_unconfirmed_group_keeps_cleanup_proof_and_stops_before_snapshot(user_browser, monkeypatch):
+    previous = user_browser.call
+
+    def missing_title(tool, args):
+        result = previous(tool, args)
+        if tool == "browser_open":
+            result["structuredContent"].pop("groupTitle")
+        return result
+
+    monkeypatch.setattr(user_browser, "call", missing_title)
+    failed = user_browser.run("go", "https://x.example/", "--user", "--task", "核对", code=1)
+    assert failed["failure"]["error_class"] == "group_unconfirmed" and not failed["failure"]["replay"]
+    assert failed["data"]["cleanup"]["command"].endswith("release --tab 7")
+    assert not user_browser.count("snapshot")
+    assert user_browser.run("release", "--user")["data"]["verified"]
+
+
 @pytest.mark.parametrize("profiles", [[], [{**OTHER, "connected": False}], [{**OTHER, "paused": True}]])
 def test_user_doctor_reports_unavailable_extension_without_taking_a_tab(user_browser, profiles, monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_BROWSER_USER_CHROME_HOME", str(tmp_path))

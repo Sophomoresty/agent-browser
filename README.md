@@ -64,7 +64,7 @@ br close-tab "$T"
 
 ## 路径二, 系统 Chrome 里已有的标签 (扩展模式)
 
-同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 当前扩展版本是 3.1.1. 已经装过旧版的, 先执行 `br setup` 更新本机扩展文件, 再在每个要用到的 Chrome 配置里重新加载一次扩展, `br doctor --user` 可以看到每个配置当前加载的版本.
+同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 当前扩展版本是 3.2.0. 已经装过旧版的, 先执行 `br setup` 更新本机扩展文件, 再在每个要用到的 Chrome 配置里重新加载一次扩展, `br doctor --user` 可以看到每个配置当前加载的版本.
 
 已经装过就先看状态, 这条命令只观察, 不会启动任何浏览器.
 
@@ -123,7 +123,7 @@ br tabs --user --profile "$P"
 
 ```bash
 br tabs --user --profile "$P"
-br go "$URL" --user --profile "$P" --tab "$T"
+br go "$URL" --user --profile "$P" --task '查物流' --tab "$T"
 br look --user --profile "$P" --tab "$T"
 br do @e1 click --user --profile "$P" --tab "$T"
 br release --user --profile "$P" --tab "$T"
@@ -132,6 +132,11 @@ br release --user --profile "$P" --tab "$T"
 - 只有一条可用 profile 时, 后续命令可以省略 `--profile`. `doctor --user` 在有多条可用 profile 时仍然成功, 这时 `data.profileRequired` 是 `true`, `data.profiles[]` 列出全部, 取 `connected=true` 且 `paused=false` 的那一行的 id 或唯一 name. 有多条时必须写 `--profile`, 否则命令以 `profile_required` 停止.
 - `--tab` 取 `data.tabs[].targetId`, 和 `tabId` 同值. `go` 里的 `$URL` 要和标签当前地址一致, 要改已打开标签的地址必须同时加 `--allow-user-navigation`. 目标标签 `active=true` 时 `go` 必须同时加 `--active`, 它只在该标签确实是 active 时才被接受.
 - `@eN` 同样只对最近一次 `look` 有效, 不要盲点.
+- `--task` 给这一组页面起任务名, Agent 按你的目标自己拟一个简短的名称传进来, 不用你每次起名. 名称最多 32 个字符, 不要写账号, 订单号这类敏感信息. 用 MCP 时对应 `browser_open.taskName`.
+- 带任务名的页面在标签栏显示 `查物流 · AB`, Agent 正在操作时前面多一个 `●`.
+- 同一个窗口里, 同一个会话的同一个任务名会并成一组, 从这些页面点开的子页跟着继承同一个任务名.
+- 没有传任务名的旧调用沿用当前唯一在用任务的名称, 没有在用任务时用站点名.
+- 分组只加在 Agent 自己接手的页面上, 不改你已有的分组和固定页面, 也不改变 `release` 的会话作用域.
 - `release` 默认把借用的标签原样还给你, 页面上已经点过或填过的地方不会撤销, 同时关闭本会话新建且没有被用到的安全后台临时页.
 - 加 `--keep` 时保留本会话新建的页面, 并解除对它们的控制.
 - `--close-created` 是原有的严格单页关闭参数, 只关 `--tab` 指定的这一页.
@@ -179,7 +184,7 @@ Cursor, Codex, Claude Code 以及其他支持本地 stdio MCP 的工具都用同
 }
 ```
 
-`br mcp` 暴露的是用户 Chrome 桥接的 `browser_*` 工具, 走的是扩展模式的 `--user`. 托管 Agent Chrome 和 `--native` 都不在 MCP 里. `browser_release` 默认按同一套规则回收, 传 `closeCreated: false` 保留本会话新建的页面. 不支持 MCP 的工具直接执行 `br schema` 拿命令和参数契约, 或者直接跑 CLI. 配置里不需要写 Python 路径, 虚拟环境路径或 session socket.
+`br mcp` 暴露的是用户 Chrome 桥接的 `browser_*` 工具, 走的是扩展模式的 `--user`. 托管 Agent Chrome 和 `--native` 都不在 MCP 里. `browser_open` 的 `taskName` 给页面起任务名, 分组规则和 CLI 的 `--task` 相同. `browser_release` 默认按同一套规则回收, 传 `closeCreated: false` 保留本会话新建的页面. 不支持 MCP 的工具直接执行 `br schema` 拿命令和参数契约, 或者直接跑 CLI. 配置里不需要写 Python 路径, 虚拟环境路径或 session socket.
 
 ## 输出和失败
 

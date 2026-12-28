@@ -167,7 +167,20 @@ def public_tabs(rows: dict[int, dict]) -> list[dict]:
             "owned": owned(row),
             "busy": bool(row.get("owned")) and not owned(row),
             **fields(row, "title", "url", "windowId", "active", "pinned", "audible", "status"),
-            **(fields(row, "created", "closeEligible", "agentNavigation") if owned(row) else {}),
+            **(
+                fields(
+                    row,
+                    "created",
+                    "closeEligible",
+                    "agentNavigation",
+                    "taskName",
+                    "groupTitle",
+                    "groupId",
+                    "groupStatus",
+                )
+                if owned(row)
+                else {}
+            ),
         }
         for tid, row in rows.items()
     ]
@@ -195,6 +208,8 @@ def open_tab(pid: str, args, pinned: str | None, lease: dict) -> dict:
     tid = int(pinned) if pinned else None
     # The extension breaks URL ties by tab ID. Never let that pick a user's page.
     params = {"profileId": pid, "url": args.url, "reuse": "never"}
+    if getattr(args, "task_name", None):
+        params["taskName"] = args.task_name
     if tid is not None:
         row = tabs(pid).get(tid)
         if not row:

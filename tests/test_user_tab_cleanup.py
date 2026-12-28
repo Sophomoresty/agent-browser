@@ -25,8 +25,22 @@ def test_background_worker_lifetime(tmp_path):
 
 def test_extension_and_runtime_versions_match():
     manifest = json.loads((install.BUNDLE_ROOT / "extension/manifest.json").read_text())
-    assert bridge.VERSION == manifest["version"] == "3.1.1"
+    assert bridge.VERSION == manifest["version"] == "3.2.0"
     assert f"v{bridge.VERSION}" in (install.BUNDLE_ROOT / "extension/popup.html").read_text()
+
+
+def test_mcp_group_name_is_validated_before_browser_access(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bridge, "rpc", lambda method, args: calls.append((method, args)) or {})
+    spec = next(s for s in bridge.TOOLS if s["name"] == "browser_open")
+    assert spec["inputSchema"]["properties"]["taskName"]["maxLength"] == 32
+    args = {"profileId": "p", "url": "https://example.test/"}
+    for invalid in ["  ", "x" * 33, "https://example.test/", "person@example.test", "a\nb", True]:
+        with pytest.raises(bridge.BridgeError):
+            bridge.call_tool("browser_open", {**args, "taskName": invalid}, "one")
+    assert not calls
+    bridge.call_tool("browser_open", {**args, "taskName": "  核对  部署  "}, "one")
+    assert calls == [("open", {**args, "taskName": "核对 部署", "sessionId": "one"})]
 
 
 @pytest.fixture

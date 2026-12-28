@@ -10,12 +10,20 @@ export function webURL(value) {
   return u;
 }
 export const sameURL = (a, b) => { try { return webURL(a).href === webURL(b).href; } catch { return false; } };
-export function selectTab(tabs, {url, sessionId, reuse = 'related', excludeTabId}, leases) {
+export function taskLabel(value) {
+  if(value===undefined)return;
+  if(typeof value!=='string' || !value.trim() || [...value].length>32 ||
+      /[\p{Cc}\u202a-\u202e\u2066-\u2069]|:\/\/|\S+@\S+/u.test(value))
+    throw new BridgeError('INVALID_ARGUMENT','Use a short, non-sensitive task name (1-32 characters).');
+  return value.trim().replace(/\s+/gu,' ');
+}
+export function selectTab(tabs, {url, sessionId, taskName, reuse = 'related', excludeTabId}, leases) {
   const target = webURL(url);
   if (reuse === 'never') return null;
   return tabs.map(tab => {
     const lease = leases[tab.id];
     if (tab.id === excludeTabId || tab.active || tab.pinned || tab.audible || tab.incognito || (lease && lease.sessionId !== sessionId)) return null;
+    if (taskName && lease && lease.taskName!==taskName) return null;
     let u; try { u = webURL(tab.pendingUrl || tab.url); } catch { return null; }
     const exact = u.href === target.href;
     // A user's unrelated document must never be redirected. Related reuse is for owned tabs.
@@ -49,6 +57,6 @@ export const tabInfo = t => ({id:t.id, url:t.pendingUrl || t.url, title:t.title 
 export function canCloseCreated(lease, tab) {
   return lease?.created === true && !lease.keep && Number.isInteger(lease.createdWindow) &&
     tab?.windowId === lease.createdWindow && !tab.incognito && !tab.active && !tab.pinned &&
-    !tab.audible && !tab.pendingUrl && /^https?:/.test(tab.url || '') &&
+    !tab.audible && !tab.pendingUrl && (/^https?:/.test(tab.url || '') || (lease.preparing && tab.url==='about:blank')) &&
     tab.groupId === (lease.agentGroup ?? -1);
 }

@@ -25,7 +25,7 @@ from .user_chrome_bundle.install import user_chrome_home
 
 _OPTIONS = {
     "doctor": ["--windows"],
-    "go": ["--tab", "--active", "--allow-user-navigation", "--new-tab", "--limit"],
+    "go": ["--tab", "--active", "--allow-user-navigation", "--new-tab", "--limit", "--task"],
     "look": ["--tab", "--limit", "--text"],
     "do": ["--tab", "--value"],
     "eval": ["--tab", "--timeout"],
@@ -33,7 +33,7 @@ _OPTIONS = {
     "browser-cdp-command": ["--tab", "--params-json"],
     "screenshot": ["--tab", "--output", "-o", "--no-annotate"],
     "release": ["--tab", "--all", "--keep", "--close-created"],
-    "web": ["--tag", "--trusted", "--out", "--chars"],
+    "web": ["--tag", "--trusted", "--out", "--chars", "--task"],
 }
 _CDP = {
     "Accessibility.getFullAXTree",
@@ -46,6 +46,7 @@ _CDP = {
     "Page.getLayoutMetrics",
 }
 _COMMON = {"--user", "--profile", "--session-id", "--allow-domains", "--max-output", "--content-boundaries", "--jq"}
+_GROUP_HINT = "For go --user, choose --task from the user's goal (1-32 non-sensitive characters). Reuse it across pages. Verify groupStatus and groupTitle."
 _SENSITIVE_HOSTS = ("binance.com", "bnbstatic.com", "binance.cc")
 
 
@@ -61,6 +62,8 @@ def user_schema(command: str) -> dict:
             "transport": "chrome-apple-events",
             "options": ["--user", "--native", *NATIVE_OPTIONS[command]],
         }
+    if command == "go":
+        schema["task"] = _GROUP_HINT
     if command == "do":
         schema["actions"] = ["click", "fill"]
     if command == "release":
@@ -92,6 +95,13 @@ def validate_user_args(args, argv: list[str]) -> str:
         if token.startswith("--") and token.partition("=")[0] not in allowed:
             return "unsupported --user option, see agent-browser schema " + cmd
     if cmd == "go" or cmd == "web" and args.web_command == "open":
+        if args.task_name is not None:
+            from .user_chrome_bundle.runtime.bridge import normalize_task_name
+
+            try:
+                args.task_name = normalize_task_name(args.task_name)
+            except ValueError as exc:
+                return str(exc)
         if not chrome.valid_url(args.url):
             return "expected http(s) URL without credentials"
         if (args.active or getattr(args, "allow_user_navigation", False)) and not args.tab:
@@ -196,11 +206,15 @@ class UserPage:
 
     def open(self, args):
         pinned = args.tab
-        if self.leases:
-            self.inventory()
+        rows = self.inventory() if self.leases else {}
         if not pinned and not getattr(args, "new_tab", False):
             digest = chrome.url_digest(args.url)
-            matches = [tid for tid, lease in self.leases.items() if lease.get("urlDigest") == digest]
+            matches = [
+                tid
+                for tid, lease in self.leases.items()
+                if lease.get("urlDigest") == digest
+                and (not args.task_name or rows.get(int(tid), {}).get("taskName") == args.task_name)
+            ]
             if len(matches) > 1:
                 raise UserError("tab_required", "target")
             pinned = matches[0] if matches else None
@@ -212,12 +226,26 @@ class UserPage:
         self.url = result["expectedUrl"]
         self.save()
         self.proof.update(acquired=True, created=result["created"], url=self.url)
+        self.proof.update(chrome.fields(result, "taskName", "groupTitle", "groupId", "groupStatus"))
         prefix = f"br --session-id {shlex.quote(SESSION_ID)} --user --profile {shlex.quote(self.pid)}"
         self.proof["cleanup"] = {
             "command": f"{prefix} release --tab {tid}",
             "finish": f"{prefix} release --all",
             "verify": f"{prefix} tabs",
         }
+        if args.task_name or "taskName" in result:
+            status = result.get("groupStatus")
+            if (args.task_name and result.get("taskName") != args.task_name) or (
+                status not in {"pinned", "user_group", "user_ungrouped"}
+                and not (
+                    status == "grouped"
+                    and type(result.get("groupId")) is int
+                    and result["groupId"] >= 0
+                    and isinstance(result.get("groupTitle"), str)
+                    and result["groupTitle"].strip()
+                )
+            ):
+                raise UserError("group_unconfirmed", "open")
 
     def select(self, args, action: str):
         if not args.tab and len(self.leases) != 1:
@@ -301,6 +329,7 @@ class UserPage:
                 "targetId": str(tid),
                 "url": result["openedTab"]["expectedUrl"],
                 "created": result["openedTab"]["created"],
+                **chrome.fields(result["openedTab"], "taskName", "groupTitle", "groupId", "groupStatus"),
             }
         elif result.get("clicked" if action == "click" else "filled") is not True:
             raise UserError(action + "_unconfirmed", action)
@@ -454,9 +483,14 @@ def cmd_web(args) -> int:
             if args.profile is not None or not proof["ready"]:
                 proof["profileId"] = chrome.select_profile(rows, args.profile)
             proof["profileRequired"] = proof["ready"] > 1
+            proof["tabGroups"] = _GROUP_HINT
         else:
             pid = chrome.select_profile(rows, args.profile)
             proof["profileId"] = pid
+            if getattr(args, "task_name", None):
+                version = next(p.get("version", "") for p in rows if p["id"] == pid)
+                if re.match(r"^3\.[01]\.", version):
+                    raise UserError("extension_reload_required", "open")
             STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
             with session_guard():
                 page = UserPage(pid, proof)

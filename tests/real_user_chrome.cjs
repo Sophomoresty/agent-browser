@@ -113,7 +113,7 @@ async function test() {
   }
   const health = (await br(["--user", "doctor"])).data;
   assert.equal(health.ready, 1);
-  assert.equal(health.profiles[0].version,"3.1.1");
+  assert.equal(health.profiles[0].version,"3.2.0");
   const panel = await browser.newPage();
   try {
     await panel.goto(new URL("popup.html", worker.url()).toString());
@@ -141,8 +141,23 @@ async function test() {
   await outside.goto(url + "second-profile");
   const untouched = (await br([...route2, "tabs"])).data.tabs[0];
   assert(!untouched.owned && untouched.active && untouched.url === url + "second-profile");
-  const open = (await br([...route, "go", url, "--new-tab"])).data;
+  const groupFor = async tabId => worker.evaluate(async id=>{
+    const tab=await chrome.tabs.get(id);
+    if(tab.groupId<0)return null;
+    const group=await chrome.tabGroups.get(tab.groupId);
+    return {id:group.id,title:group.title,color:group.color};
+  },tabId);
+  const open = (await br([...route, "go", url, "--new-tab", "--task", "查物流"])).data;
   assert.equal(open.created, true);
+  assert.equal(open.groupStatus,"grouped");
+  assert.equal(open.groupTitle,"查物流 · AB");
+  assert.deepEqual(await groupFor(open.tabId),{id:open.groupId,title:open.groupTitle,color:"grey"});
+  await worker.evaluate(id=>{
+    globalThis.sawBusy=false;
+    chrome.tabGroups.onUpdated.addListener(g=>{
+      if(g.id===id && g.title==="● 查物流 · AB" && g.color==="purple")globalThis.sawBusy=true;
+    });
+  },open.groupId);
   const tab = ["--tab", open.targetId];
   const look = async () => (await br([...route, "look", ...tab])).data;
   const ref = (snap, name) => snap.refs.find(e => e.name === name).ref;
@@ -156,6 +171,8 @@ async function test() {
   await br([...route, "do", input, "fill", "Verified", ...tab]);
   assert.equal((await br([...route, "do", submit, "click", ...tab], 1)).failure.error_class, "stale_ref");
   const ready = await look();
+  assert(await worker.evaluate(()=>globalThis.sawBusy));
+  assert.equal((await groupFor(open.tabId)).title,"查物流 · AB");
   await br([...route, "do", ref(ready, "Save"), "click", ...tab]);
   const page = browser.pages().find(p => p.url() === url);
   assert(page);
@@ -173,6 +190,14 @@ async function test() {
   const link = ref(await look(), "Details");
   const child = (await br([...route, "do", link, "click", ...tab])).data.openedTab;
   assert.equal(child.url, url + "next");
+  assert.equal(child.taskName,"查物流");
+  assert.equal((await groupFor(child.tabId)).id,open.groupId);
+  const otherTask = (await br([...route,"go",url,"--task","核对账单"])).data;
+  assert(otherTask.created && otherTask.tabId!==open.tabId && otherTask.groupId!==open.groupId);
+  assert.equal((await groupFor(otherTask.tabId)).title,"核对账单 · AB");
+  const grouped = (await br([...route,"tabs"])).data.tabs.filter(t=>t.owned);
+  assert.equal(grouped.filter(t=>t.groupId===open.groupId && t.groupTitle==="查物流 · AB").length,2);
+  assert.equal((await br([...route,"release","--tab",otherTask.targetId])).data.closed,1);
   assert.equal((await br([...route, "look"], 1)).failure.error_class, "tab_required");
   assert.equal((await br([...route, "release", "--tab", child.targetId, "--close-created"])).data.closed, 1);
   const old = ref(await look(), "Save");
@@ -188,13 +213,56 @@ async function test() {
   const current = (await br([...route, "tabs"])).data.tabs.find(t => t.active);
   const pin = ["--tab", current.targetId];
   assert.equal((await br([...route, "go", current.url, ...pin], 1)).failure.error_class, "user_active_tab");
-  await br([...route, "go", current.url, ...pin, "--active"]);
+  const borrowed=(await br([...route, "go", current.url, ...pin, "--active", "--task", "校验表单"])).data;
+  assert.equal((await groupFor(current.tabId)).title,"校验表单 · AB");
+  assert.equal(borrowed.groupStatus,"grouped");
   assert.equal((await br([...route, "release", ...pin, "--close-created"], 1)).failure.error_class, "close_protected");
   assert.equal((await br([...route, "release", ...pin])).data.released, 1);
+  assert.equal(await groupFor(current.tabId),null);
   assert.equal(original.url(), url + "active");
   // Neither of the user's two same-URL pages may be implicitly acquired.
   const duplicate = await browser.newPage();
   await duplicate.goto(original.url());
+  const privateGroup=await worker.evaluate(async id=>{
+    const groupId=await chrome.tabs.group({tabIds:[id]});
+    await chrome.tabGroups.update(groupId,{title:"我的资料",color:"blue"});
+    return groupId;
+  },current.tabId);
+  const personal=(await br([...route,"go",original.url(),...pin,"--task","核对资料"])).data;
+  assert.equal(personal.groupStatus,"user_group");
+  await br([...route,"release",...pin]);
+  assert.deepEqual(await groupFor(current.tabId),{id:privateGroup,title:"我的资料",color:"blue"});
+  await worker.evaluate(async id=>{
+    await chrome.tabs.ungroup([id]);
+    await chrome.tabs.update(id,{pinned:true});
+  },current.tabId);
+  const fixed=(await br([...route,"go",original.url(),...pin,"--task","核对资料"])).data;
+  assert.equal(fixed.groupStatus,"pinned");
+  await br([...route,"release",...pin]);
+  assert(await worker.evaluate(async id=>(await chrome.tabs.get(id)).pinned,current.tabId));
+  await worker.evaluate(id=>chrome.tabs.update(id,{pinned:false}),current.tabId);
+  // Borrow non-adjacent user tabs and return them without changing the tab strip.
+  const samples=[];
+  for(let i=0;i<5;i++){
+    const p=await browser.newPage();
+    await p.goto(url+"position-"+i);
+    samples.push(p);
+  }
+  const order=()=>worker.evaluate(async()=>(await chrome.tabs.query({})).sort((a,b)=>a.index-b.index).map(t=>t.id));
+  const beforeBorrow=await order();
+  const available=(await br([...route,"tabs"])).data.tabs;
+  const shared=[];
+  for (const i of [3,0,2]){
+    const t=available.find(t=>t.url===samples[i].url());
+    const acquired=(await br([...route,"go",t.url,"--task","多页校验","--tab",t.targetId])).data;
+    assert(!acquired.created && acquired.groupStatus==="grouped");
+    shared.push(acquired.groupId);
+  }
+  assert.equal(new Set(shared).size,1);
+  const restored=(await br([...route,"release","--all"])).data;
+  assert(restored.verified && restored.released===3 && restored.closed===0);
+  assert.deepEqual(await order(),beforeBorrow);
+  for(const p of samples)await p.close();
   const same = (await br([...route, "go", original.url()])).data;
   assert(same.created && same.targetId !== current.targetId);
   const again = (await br([...route, "go", original.url()])).data;
@@ -204,8 +272,16 @@ async function test() {
   assert.equal(browser.pages().length, 2);
   const openTemp = async (part, selected=route, session) =>
     (await br([...selected, "go", url+part, "--new-tab"], 0, session)).data;
+  const renamed=await openTemp("rename-group");
+  await worker.evaluate(id=>chrome.tabGroups.update(id,{title:"我的任务",color:"blue"}),renamed.groupId);
+  const renamedInfo=(await br([...route,"tabs"])).data.tabs.find(t=>t.tabId===renamed.tabId);
+  assert(renamedInfo.groupStatus==="user_group" && !renamedInfo.closeEligible);
+  assert.equal((await br([...route,"release","--all"])).data.closed,0);
+  assert.deepEqual(await groupFor(renamed.tabId),{id:renamed.groupId,title:"我的任务",color:"blue"});
+  await browser.pages().find(p=>p.url()===url+"rename-group").close();
   const keep = await openTemp("keep");
   assert.equal((await br([...route, "release", "--tab", keep.targetId, "--keep"])).data.closed, 0);
+  assert.equal(await groupFor(keep.tabId),null);
   const viewed = await openTemp("viewed");
   const firstTemp = await openTemp("one");
   const secondTemp = await openTemp("two");
@@ -298,11 +374,12 @@ async function test() {
   const chunks = [];
   mcp.stdout.on("data", chunk => chunks.push(chunk));
   mcp.stdin.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{
-    name:"browser_open",arguments:{profileId:other.id,url:url+"mcp-cleanup",reuse:"never"}
+    name:"browser_open",arguments:{profileId:other.id,url:url+"mcp-cleanup",reuse:"never",taskName:"MCP 回归"}
   }})+"\n");
   assert.equal((await exited)[0],0);
   const receipt = JSON.parse(Buffer.concat(chunks).toString()).result.structuredContent;
   assert(receipt.created && receipt.id !== untouched.tabId && receipt.url === url+"mcp-cleanup");
+  assert.equal(receipt.groupTitle,"MCP 回归 · AB");
   const afterMcp = (await br([...route2,"tabs"])).data;
   assert.deepEqual(afterMcp.tabs.map(t=>t.tabId),[untouched.tabId]);
   assert(!afterMcp.tabs[0].busy && !afterMcp.tabs[0].owned && outside.url()===untouched.url);
@@ -376,7 +453,7 @@ async function test() {
   await browser.tracing.stop({path: trace});
   assert(fs.statSync(trace).size > 1000);
   const result = {app: "Agent Chrome", chrome: browser.browser().version(), bridge: health.profiles[0].version,
-    profiles: 3, reconnected: true, brokerRecovered: true, mcpEof: true, trace: true, screenshot: true, popup: true, leases: final.leases.length};
+    profiles: 3, taskGroups:true, reconnected: true, brokerRecovered: true, mcpEof: true, trace: true, screenshot: true, popup: true, leases: final.leases.length};
   if(process.argv.includes("--idle")){
     // The idle check needs only the first profile. Release the other windows
     // and finish tracing before leaving the page alone for ten minutes.
@@ -385,15 +462,22 @@ async function test() {
     await secondary.close();
     secondary=null;
     const started=Date.now();
+    const beforeIdle=await order();
+    const live=(await br([...route,"tabs"])).data.tabs.find(t=>!t.active && !t.owned);
+    const loan=(await br([...route,"go",live.url,"--tab",live.targetId,"--task","空闲归还"])).data;
+    assert(!loan.created && loan.groupStatus==="grouped");
     const {temp:idle,tab:idlePage,commit}=await startNavigation("Follow");
     await commit();
-    assert(idlePage && idle.created);
+    assert(idlePage && idle.created && idle.groupId===loan.groupId);
+    console.log(JSON.stringify({idleStarted:true,borrowedAndCreated:true,group:loan.groupTitle}));
     await idlePage.waitForEvent("close",{timeout:12*60*1000});
     assert(Date.now()-started>=10*60*1000);
     const afterIdle=(await br([...route,"tabs"])).data;
     assert(!afterIdle.leases.length && !afterIdle.tabs.some(t=>t.tabId===idle.tabId));
+    assert.equal(await groupFor(loan.tabId),null);
+    assert.deepEqual(await order(),beforeIdle);
     assert.equal(browser.pages().length,2);
-    Object.assign(result,{idleVerified:true,elapsedSeconds:Math.round((Date.now()-started)/1000)});
+    Object.assign(result,{idleVerified:true,loanRestored:true,elapsedSeconds:Math.round((Date.now()-started)/1000)});
   }
   return result;
 }

@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import time
 
-from . import bridge_reaper, cdp, instances
+from . import bridge_reaper, cdp, context_store, instances
 from .target_lifecycle import gc_orphan_leases
 
 
@@ -32,6 +32,7 @@ def _sweep(entries: dict, name: str, since: float | None, info: dict | None) -> 
             instances.save_instances(entries)
         return None
     if bridge_reaper._has_leases(port, port):
+        context_store.reconcile_browser(port, current_id=entry["browser_id"])
         result = gc_orphan_leases(port, owner=None)
         if not result["ok"] or bridge_reaper._has_leases(port, port):
             return None

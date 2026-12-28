@@ -148,3 +148,24 @@ def forget(row: sqlite3.Row) -> list[str]:
             db.clear_target_refs(conn, row["session_id"], row["port"], tid, row["context_id"])
     notify_keeper()
     return [r[0] for r in targets]
+
+
+def reconcile_browser(port: int, *, current_id: str | None) -> None:
+    """Under the exclusive port guard, pass None only after proving the browser exited."""
+    with db.read_connection() as conn:
+        rows = conn.execute("SELECT * FROM context_leases WHERE port=?", (port,)).fetchall()
+    for row in rows:
+        if row["browser_id"] == current_id:
+            # The keeper owns published contexts. Only an abandoned creation
+            # may expire here, using the same deadline as pending() and the keeper.
+            if row["context_id"] or time.time() - row["updated_at"] <= START_TIMEOUT:
+                continue
+        if not row["context_id"]:
+            cancel(row["lease_id"])
+            continue
+        try:
+            forget(row)
+        except ContextError as exc:
+            # The keeper can independently confirm replacement and win the delete.
+            if exc.code != "context_lease_changed":
+                raise

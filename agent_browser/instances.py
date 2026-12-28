@@ -408,10 +408,11 @@ def _stop_registered(instances: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _forget_closed_pages(port: int) -> None:
     """A verified exit invalidates page IDs, even if the same port is reused."""
-    from . import state_db
+    from . import context_store, state_db
 
     if not state_db.STATE_DB_FILE.is_file():
         return
+    context_store.reconcile_browser(port, current_id=None)
     for row in state_db.read_leases(port=port)["leases"]:
         if not row.get("contextId"):
             state_db.remove_lease(lease_id=row["leaseId"], target_id=row["targetId"], owner=row["owner"], port=port)

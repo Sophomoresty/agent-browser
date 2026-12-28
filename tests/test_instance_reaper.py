@@ -211,6 +211,52 @@ def test_reconcile_manual_quit_and_dead_leases_without_signalling(lab, monkeypat
     assert not instances.load_instances()
 
 
+@pytest.mark.parametrize("saw_quit", [True, False])
+def test_context_on_quit_cannot_pin_a_reused_port(lab, monkeypatch, saw_quit):
+    lab.add("beta", PORT + 1, "two")
+    for port, browser, cid in ((PORT, "one", "old"), (PORT + 1, "two", "other")):
+        key = context_store.pending(port, "/devtools/browser/" + browser, 60)
+        assert context_store.publish(key, context_id=cid)
+        state_db.upsert_lease(
+            {
+                "owner": "session-" + context_store.SESSION_ID,
+                "port": port,
+                "leaseId": "lease-" + cid,
+                "targetId": "tab-" + cid,
+                "contextId": cid,
+            }
+        )
+    if saw_quit:
+        del lab.identity[PORT]
+        assert lab.tick() and context_store.owned(PORT)  # CDP unavailable but process still alive.
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                instances.bridge, "chrome_launch_diagnostics", lambda p: {"error": "managed Chrome process not found"}
+            )
+            assert lab.tick() and not context_store.owned(PORT)
+            assert not state_db.read_leases(port=PORT)["leases"]
+
+    lab.add(browser_id="next")
+    lab.now = 200
+    assert lab.tick()
+    assert [r["context_id"] for r in context_store.owned()] == ["other"]
+    assert [r["targetId"] for r in state_db.read_leases()["leases"]] == ["tab-other"]
+    lab.now = 205
+    assert lab.tick() and lab.stopped == [PORT] and not lab.closed
+
+
+def test_abandoned_creation_expires_but_current_browser_context_is_kept(lab):
+    pending = context_store.pending(PORT, "/devtools/browser/one", 60)
+    active = context_store.pending(PORT, "/devtools/browser/one", 60)
+    assert context_store.publish(active, context_id="current")
+    with state_db.transaction() as conn:
+        conn.execute("UPDATE context_leases SET updated_at=0 WHERE lease_id=?", (pending,))
+    lab.now = 200
+    assert lab.tick() and not lab.stopped
+    with state_db.read_connection() as conn:
+        assert [r[0] for r in conn.execute("SELECT lease_id FROM context_leases")] == [active]
+
+
 def test_explicit_exit_removes_only_that_instances_page_state(lab):
     lab.add("beta", PORT + 1, "b")
     lab.claim("one")

@@ -167,7 +167,7 @@ def public_tabs(rows: dict[int, dict]) -> list[dict]:
             "owned": owned(row),
             "busy": bool(row.get("owned")) and not owned(row),
             **fields(row, "title", "url", "windowId", "active", "pinned", "audible", "status"),
-            **(fields(row, "created", "closeEligible") if owned(row) else {}),
+            **(fields(row, "created", "closeEligible", "agentNavigation") if owned(row) else {}),
         }
         for tid, row in rows.items()
     ]
@@ -243,6 +243,20 @@ def record_lease(leases: dict, result: dict, pinned: str | None = None, active: 
     return tid
 
 
+def _agent_navigation(row: dict) -> bool:
+    # Only the current extension can attribute a redirect to the action that
+    # dispatched it. Never grant this exception to a reused or protected page.
+    return (
+        owned(row)
+        and row.get("created") is True
+        and not any(row.get(k) for k in ("active", "pinned", "audible"))
+        and (
+            (row.get("agentNavigation") == "committed" and row.get("closeEligible") is True)
+            or (row.get("agentNavigation") == "pending" and row.get("closeEligible") is False)
+        )
+    )
+
+
 def release_tab(pid: str, tid: int, lease: dict, close: bool | None) -> dict:
     before = tabs(pid).get(tid)
     # tabs excludes non-web pages. Even if the page vanished, ask the broker
@@ -252,18 +266,21 @@ def release_tab(pid: str, tid: int, lease: dict, close: bool | None) -> dict:
     )
     if not reconcile:
         check_target(before, lease, release=True)
+    navigated = _agent_navigation(before or {})
     protected = (
         not lease.get("created")
         or not before
         or any(before.get(k) for k in ("active", "pinned", "audible"))
-        or before.get("closeEligible") is False
-        or url_digest(before["url"]) != lease.get("urlDigest")
+        or (
+            not navigated
+            and (before.get("closeEligible") is False or url_digest(before["url"]) != lease.get("urlDigest"))
+        )
     )
     if close and protected:
         raise UserError("close_protected", "release")
     # Old extensions cannot attest to intervening user activity. Only the new
     # extension can opt a page into automatic disposal, and it checks once more.
-    auto = close is None and not protected and before is not None and before.get("closeEligible") is True
+    auto = close is None and not protected and before is not None and (navigated or before.get("closeEligible") is True)
     policy = {} if auto else {"closeCreated": bool(close)}
     result = call("release", profileId=pid, tabId=tid, **policy)
     if any(type(result.get(k)) is not int for k in ("released", "closed")):
@@ -295,7 +312,9 @@ def release_all(pid: str, *, keep: bool) -> dict:
         raise UserError("extension_reload_required", "release")
     if not live:
         return {"released": 0, "closed": 0, "verified": True, "alreadyReleased": True}
-    eligible = {tid for tid in live if before.get(tid, {}).get("closeEligible") is True}
+    eligible = {
+        tid for tid in live if (row := before.get(tid)) and (row.get("closeEligible") is True or _agent_navigation(row))
+    }
     result = call("release", profileId=pid, **({"closeCreated": False} if keep else {}))
     released = _ids(result.get("releasedIds"), "release")
     closed = _ids(result.get("closedIds"), "release")

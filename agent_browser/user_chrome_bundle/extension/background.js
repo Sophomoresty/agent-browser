@@ -4,6 +4,9 @@ const HOST='com.agentbrowser.user_chrome', TTL=10*60*1000;
 const queue=new SerialQueue();
 let port=null, profile={}, leases={}, paused=false, history=[], connection='disconnected', lastError='', groupIds={};
 const inFlight=new Map(), ownDebuggers=new Set(), opening=new Set();
+// Navigation URLs can contain credentials. Keep them only in memory and bind
+// them to the exact lease, never to a reusable tab number or storage entry.
+const navigation=new WeakMap(), destinations=new WeakMap();
 const ready=(async()=>{
   const local=await chrome.storage.local.get(['profile','paused']);
   profile=local.profile || {id:crypto.randomUUID(),name:'Chrome '+crypto.randomUUID().slice(0,4)};
@@ -23,7 +26,7 @@ async function listTabs() {
   return tabs.filter(t=>!t.incognito && /^https?:/.test(t.pendingUrl || t.url || '')).map(t=>{
     const lease=leases[t.id];
     return {...tabInfo(t),owned:!!lease,sessionId:lease?.sessionId,
-      ...(lease?{created:lease.created,closeEligible:!paused && canCloseCreated(lease,t)}:{})};
+      ...(lease?{created:lease.created,closeEligible:canRelease(lease,t),...navigationInfo(lease,t)}:{})};
   });
 }
 async function publish() {
@@ -72,17 +75,72 @@ async function mark(tabId,busy) {
 async function handoff(tabId) {
   await ready;
   const lease=leases[tabId];
-  if(lease?.created && !lease.keep){lease.keep=true;await save();}
+  if(lease?.created && !lease.keep){
+    navigation.delete(lease);destinations.delete(lease);
+    lease.keep=true;await save();
+  }
 }
-async function releaseTab(tabId, closeCreated=false, strict=false) {
+function canRelease(lease,tab) {
+  const destination=destinations.get(lease);
+  return !paused && canCloseCreated(lease,tab) && (!destination || destination.url===tab.url);
+}
+function navigationInfo(lease,tab) {
+  if(paused || !lease.created || lease.keep)return {};
+  if(!tab.pendingUrl)return destinations.get(lease)?.url===tab.url ? {agentNavigation:'committed'} : {};
+  const intent=navigation.get(lease);
+  if(intent?.pending===tab.pendingUrl && Date.now()<=intent.until && canCloseCreated(lease,{...tab,pendingUrl:undefined}))
+    return {agentNavigation:'pending'};
+  return {};
+}
+async function observeNavigation(tabId,lease,intent) {
+  if(!intent || navigation.get(lease)!==intent)return;
+  // A form or a JS handler may dispatch just after the input acknowledgement.
+  // Only a pending browser navigation can extend this observation past dispatch.
+  let tab=await chrome.tabs.get(tabId);
+  if(!tab.pendingUrl && !intent.sampled && navigation.get(lease)===intent){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    tab=await chrome.tabs.get(tabId);
+  }
+  if(navigation.get(lease)!==intent)return;
+  if(tab.pendingUrl && /^https?:/.test(tab.pendingUrl)){
+    intent.pending=tab.pendingUrl;
+    intent.until=Date.now()+30000;
+  }else{
+    // Drain URL notifications already queued with this reply, then disarm.
+    setTimeout(()=>{if(navigation.get(lease)===intent)navigation.delete(lease);},0);
+  }
+}
+async function confirmRedirect(tabId,loaderId) {
+  // A redirect keeps its document loader. An unrelated background navigation
+  // that supersedes the request gets a new loader, even without tab activation.
+  try {
+    const {frameTree}=await cdp(tabId,send=>send('Page.getFrameTree'),false);
+    return frameTree?.frame?.loaderId===loaderId;
+  }catch{return false;}
+}
+async function releaseTab(tabId, closeCreated=false, strict=false, deadline) {
   const lease=leases[tabId];
   if(!lease)return false;
   let closed=false;
   if(closeCreated){
-    const tab=await chrome.tabs.get(tabId).catch(()=>null);
+    let tab=await chrome.tabs.get(tabId).catch(()=>null);
+    // Never cancel an in-progress submission by closing the tab. If its commit
+    // takes longer than this request, retain the lease for a later idle check.
+    const until=Math.min(Date.now()+10000,deadline || Infinity);
+    while(tab && navigationInfo(lease,tab).agentNavigation==='pending'){
+      if(Date.now()+50>=until)fail('NAVIGATION_PENDING','Navigation is still pending. Inspect tabs before releasing.');
+      await new Promise(resolve=>setTimeout(resolve,50));
+      tab=await chrome.tabs.get(tabId).catch(()=>null);
+    }
+    const destination=destinations.get(lease);
+    if(destination?.loaderId && canRelease(lease,tab)){
+      if(!await confirmRedirect(tabId,destination.loaderId))await handoff(tabId);
+      tab=await chrome.tabs.get(tabId).catch(()=>null);
+    }
     // Check again inside the tab queue, immediately before removal. User takeover
     // is sticky for the entire lease, even after switching to another tab.
-    if(leases[tabId]===lease && !paused && !inFlight.has(tabId) && canCloseCreated(lease,tab)){
+    if(leases[tabId]===lease && !inFlight.has(tabId) && canRelease(lease,tab)){
+      if(deadline && Date.now()>=deadline)fail('EXPIRED','Request expired before tab removal.');
       try {
         await chrome.tabs.remove(tabId);
         if((await chrome.tabs.query({})).some(t=>t.id===tabId))
@@ -156,7 +214,10 @@ async function acquire(args) {
     await save();await mark(tab.id,false);
     opening.add(tab.id);
     try{
-      if(!created && !sameURL(tab.pendingUrl || tab.url,url))await chrome.tabs.update(tab.id,{url});
+      if(!created && !sameURL(tab.pendingUrl || tab.url,url)){
+        navigation.delete(lease);destinations.delete(lease);
+        await chrome.tabs.update(tab.id,{url});
+      }
       await waitLoaded(tab.id,args.timeoutMs);
     }finally{
       opening.delete(tab.id);
@@ -177,11 +238,22 @@ async function page(tabId,action,args){
   const result=r[0]?.result;if(!result)fail('PAGE_UNAVAILABLE','No page result. Refresh the snapshot.');
   if(result.error)fail(result.error.code,result.error.message);return result;
 }
-async function cdp(tabId,fn) {
+async function cdp(tabId,fn,enablePage=true) {
   let attached=false;
-  try{await chrome.debugger.attach({tabId},'1.3');attached=true;ownDebuggers.add(tabId);
-    await chrome.debugger.sendCommand({tabId},'Page.enable');
-    return await fn((method,params={})=>chrome.debugger.sendCommand({tabId},method,params));
+  try{await chrome.debugger.attach({tabId},'1.3');attached=true;
+    if(enablePage){
+      ownDebuggers.add(tabId);
+      await chrome.debugger.sendCommand({tabId},'Page.enable');
+    }
+    const result=await fn((method,params={})=>chrome.debugger.sendCommand({tabId},method,params));
+    const intent=navigation.get(leases[tabId]);
+    if(enablePage && intent && !intent.loaderId && !intent.pending){
+      // Form submission can start just after mouseReleased. Observe the
+      // browser's loader ID before detaching from this command.
+      await new Promise(resolve=>setTimeout(resolve,100));
+      intent.sampled=true;
+    }
+    return result;
   }finally{if(attached){ownDebuggers.delete(tabId);await chrome.debugger.detach({tabId}).catch(()=>{});}}
 }
 async function cookies(args) {
@@ -212,11 +284,18 @@ async function operate(args) {
     if(!args.expectedUrl)fail('EXPECTED_URL_REQUIRED','Use the URL returned by open/snapshot.');
     if(!sameURL(t.url,args.expectedUrl))fail('URL_CHANGED','The tab navigated. Read browser_tabs and acquire/inspect the same tab before acting.');
     l.touched=Date.now();inFlight.set(t.id,{sessionId:l.sessionId});await mark(t.id,true);
+    let intent;
+    const dispatch=()=>{
+      if(l.created && !l.keep && !t.pendingUrl){
+        intent={until:Date.now()+30000};
+        navigation.set(l,intent);
+      }
+    };
     try {
       let result;
       switch(args.method) {
         case 'snapshot': result=await page(t.id,'snapshot',args);break;
-        case 'fill': result=await page(t.id,'fill',args);break;
+        case 'fill': dispatch();result=await page(t.id,'fill',args);break;
         case 'click': {
           const hit=await page(t.id,'click',args);
           if(hit.href && hit.target==='_blank' && /^https?:/.test(hit.href)) result={linkToOpen:hit.href};
@@ -226,14 +305,16 @@ async function operate(args) {
             await send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1,height:1,scale:1},captureBeyondViewport:false});
             const position=await page(t.id,'click',args);
             await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:position.x,y:position.y});
+            dispatch();
             await send('Input.dispatchMouseEvent',{type:'mousePressed',x:position.x,y:position.y,button:'left',buttons:1,clickCount:1});
             await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:position.x,y:position.y,button:'left',buttons:0,clickCount:1});
             return {clicked:true};
           });
           break;
         }
-        case 'navigate': await chrome.tabs.update(t.id,{url:webURL(args.url).href});await waitLoaded(t.id,args.timeoutMs);result=tabInfo(await chrome.tabs.get(t.id));break;
+        case 'navigate': dispatch();await chrome.tabs.update(t.id,{url:webURL(args.url).href});await waitLoaded(t.id,args.timeoutMs);result=tabInfo(await chrome.tabs.get(t.id));break;
         case 'evaluate': result=await cdp(t.id,async send=>{
+          dispatch();
           const r=await send('Runtime.evaluate',{expression:`(() => {if(location.href !== ${JSON.stringify(args.expectedUrl)}) throw new Error('BR_URL_CHANGED'); return (0,eval)(${JSON.stringify(args.expression)});})()`,awaitPromise:true,returnByValue:true,allowUnsafeEvalBlockedByCSP:true,timeout:Math.min(args.timeoutMs||10000,30000)});
           if(r.exceptionDetails)fail('JAVASCRIPT_ERROR',r.exceptionDetails.exception?.description||r.exceptionDetails.text);
           return {value:r.result.value,description:r.result.description};
@@ -242,11 +323,19 @@ async function operate(args) {
         case 'cdp':
           if(!/^(DOM\.|CSS\.|Accessibility\.|Network\.get|Page\.(captureScreenshot|get|printToPDF)|Runtime\.(evaluate|getProperties)|Input\.)/.test(args.cdpMethod))
             fail('CDP_RESTRICTED','Use explicit browser tools for navigation, tabs and focus.');
-          result=await cdp(t.id,send=>send(args.cdpMethod,args.params||{}));break;
+          result=await cdp(t.id,send=>{
+            if(/^(Input\.dispatch|Runtime\.evaluate$)/.test(args.cdpMethod))dispatch();
+            return send(args.cdpMethod,args.params||{});
+          });break;
         default:fail('UNKNOWN_METHOD',args.method);
       }
-      record(args.method,t.id,true);return {...result,tab:tabInfo(await chrome.tabs.get(t.id)),expectedUrl:(await chrome.tabs.get(t.id)).url};
-    }catch(e){record(args.method,t.id,false,e.code||'CHROME_ERROR');throw e;}
+      await observeNavigation(t.id,l,intent);
+      const current=await chrome.tabs.get(t.id);
+      record(args.method,t.id,true);return {...result,tab:tabInfo(current),expectedUrl:current.url};
+    }catch(e){
+      if(intent && navigation.get(l)===intent)navigation.delete(l);
+      record(args.method,t.id,false,e.code||'CHROME_ERROR');throw e;
+    }
     finally {l.touched=Date.now();inFlight.delete(t.id);await mark(t.id,false);await save();await publish();}
   });
 }
@@ -263,7 +352,7 @@ async function route(args) {
     for(const [id,lease] of selected)await queue.run(id,async()=>{
       checkDeadline(args);
       if(leases[id]!==lease)return;
-      if(await releaseTab(id,args.closeCreated!==false,args.tabId!==undefined && args.closeCreated===true))closedIds.push(id);
+      if(await releaseTab(id,args.closeCreated!==false,args.tabId!==undefined && args.closeCreated===true,args._deadline))closedIds.push(id);
       releasedIds.push(id);
     });
     await publish();return {released:releasedIds.length,closed:closedIds.length,releasedIds,closedIds};
@@ -295,7 +384,14 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     fail('UNKNOWN_COMMAND',msg.cmd);
   })().then(data=>reply({ok:true,data}),e=>reply({ok:false,error:e.message,code:e.code}));return true;
 });
-chrome.debugger.onEvent.addListener((source,method)=>{
+chrome.debugger.onEvent.addListener((source,method,params)=>{
+  if(method==='Page.frameStartedNavigating' && ownDebuggers.has(source.tabId)){
+    const intent=navigation.get(leases[source.tabId]);
+    if(intent && !intent.loaderId && params.loaderId){
+      intent.loaderId=params.loaderId;
+      intent.requestUrl=params.url;
+    }
+  }
   if(method==='Page.javascriptDialogOpening' && ownDebuggers.has(source.tabId))
     chrome.debugger.sendCommand(source,'Page.handleJavaScriptDialog',{accept:false}).catch(()=>{});
 });
@@ -308,8 +404,19 @@ chrome.tabs.onUpdated.addListener(async (id,change,tab)=>{
   await ready;
   const lease=leases[id];
   if(lease?.created && (tab.active || tab.pinned || tab.audible ||
-    (change.groupId!==undefined && lease.agentGroup!==undefined && change.groupId!==lease.agentGroup) ||
-    (change.url && lease.loaded && !opening.has(id) && !inFlight.has(id))))await handoff(id);
+    (change.groupId!==undefined && lease.agentGroup!==undefined && change.groupId!==lease.agentGroup)))await handoff(id);
+  if(lease?.created && !lease.keep && lease.loaded && !opening.has(id)){
+    const intent=navigation.get(lease);
+    if(change.url){
+      // Consume exactly one main-tab commit, including a server redirect.
+      navigation.delete(lease);
+      const request=intent?.pending || intent?.requestUrl;
+      const redirect=request && !sameURL(request,change.url);
+      if(!intent || Date.now()>intent.until || !/^https?:/.test(change.url) ||
+         (redirect && (!intent.loaderId || !sameURL(intent.requestUrl,request))))await handoff(id);
+      else destinations.set(lease,{url:change.url,loaderId:redirect ? intent.loaderId : undefined});
+    }else if(change.status==='complete' && intent?.pending)navigation.delete(lease);
+  }
   schedulePublish();
 });
 chrome.tabs.onActivated.addListener(({tabId})=>{handoff(tabId);schedulePublish();});

@@ -26,11 +26,18 @@ delete env.AGENT_BROWSER_USER_CHROME_RUNTIME;
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
 const id = randomBytes(6).toString("hex");
 const host = "test.br_" + id;
-const server = http.createServer((req, res) => {
+let navigationGate;
+const server = http.createServer(async (req, res) => {
+  if(req.url==="/redirect"){
+    res.writeHead(302,{location:"/arrived"});
+    return res.end();
+  }
+  if(req.url.startsWith("/arrived"))await navigationGate;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.end('<!doctype html><title>Local form</title><main><h1>Local example</h1>' +
     '<label>Name<input id="entry"></label><button id="go" onclick="out.textContent=entry.value">Save</button>' +
     '<output id="out">Waiting</output><a href="/next" target="_blank">Details</a>' +
+    '<a href="/redirect">Follow</a><form action="/arrived"><button>Submit</button></form>' +
     '<input type="password" value="fixture-private-input"></main>');
 });
 let browser, secondary, third, broker;
@@ -112,7 +119,7 @@ async function test() {
   }
   const health = (await br(["--user", "doctor"])).data;
   assert.equal(health.ready, 1);
-  assert.equal(health.profiles[0].version,"3.1.0");
+  assert.equal(health.profiles[0].version,"3.1.1");
   const panel = await browser.newPage();
   try {
     await panel.goto(new URL("popup.html", worker.url()).toString());
@@ -224,10 +231,69 @@ async function test() {
   assert.equal((await br([...route,"release","--all"],0,"other")).data.closed,1);
   assert.equal((await br([...route2,"release","--all"])).data.closed,1);
   for(const part of ["keep","viewed"])await browser.pages().find(p=>p.url()===url+part).close();
+  // Deliberately hold the HTTP response until after CDP has acknowledged the
+  // input. A URL_CHANGED guard must not result in replaying the input.
+  const startNavigation=async (kind)=>{
+    const temp=await openTemp("depart");
+    const tab=browser.pages().find(p=>p.url()===url+"depart");
+    let unblock;
+    navigationGate=new Promise(resolve=>{unblock=resolve;});
+    const command=kind==="script" ? ["eval","location.href='/arrived'"] :
+      kind==="async" ? ["eval","setTimeout(()=>location.assign('/arrived'),40)"] :
+      ["do",ref(temp,kind),"click"];
+    const result=await br([...route,...command,"--tab",temp.targetId],[0,1]);
+    if(!result.ok)assert(result.failure.error_class==="url_changed" && result.failure.replay===false);
+    const state=async()=>(await br([...route,"tabs"])).data.tabs.find(t=>t.tabId===temp.tabId);
+    const pending=await state();
+    assert(pending.owned && pending.agentNavigation==="pending" && !pending.closeEligible);
+    const commit=async()=>{
+      unblock();
+      await tab.waitForURL(u=>u.pathname==="/arrived",{timeout:5000});
+    };
+    return {temp,tab,state,commit,unblock};
+  };
+  for(const kind of ["Follow","Submit","script","async"]){
+    const {temp,tab,state,commit,unblock}=await startNavigation(kind);
+    if(kind==="Submit"){
+      const early=br([...route,"release","--all"]);
+      await delay(200);
+      assert(!tab.isClosed());
+      unblock();
+      const batch=(await early).data;
+      assert(batch.verified && batch.closed===1 && batch.closedIds[0]===temp.tabId);
+    }else{
+      await commit();
+      const landed=await state();
+      assert(landed.closeEligible && landed.agentNavigation==="committed");
+      const single=(await br([...route,"release","--tab",temp.targetId])).data;
+      assert(single.closed===1 && single.verified);
+    }
+    assert(!await state());
+  }
+  const taken=await startNavigation("Follow");
+  await focus(taken.temp.tabId);
+  await focus(current.tabId);
+  await taken.commit();
+  assert.equal((await br([...route,"release","--all"])).data.closed,0);
+  assert(!taken.tab.isClosed() && !(await taken.state()).owned);
+  await taken.tab.close();
+  const manual=await startNavigation("script");
+  await manual.commit();
+  await manual.tab.goto(url+"manual");
+  assert.equal((await br([...route,"release","--all"])).data.closed,0);
+  assert(!manual.tab.isClosed() && !(await manual.state()).owned);
+  await manual.tab.close();
+  const replaced=await startNavigation("Follow");
+  await replaced.tab.goto(url+"external");
+  replaced.unblock();
+  assert.equal((await br([...route,"release","--all"])).data.closed,0);
+  assert(!replaced.tab.isClosed() && !(await replaced.state()).owned && replaced.tab.url()===url+"external");
+  await replaced.tab.close();
+  console.log(JSON.stringify({sameTab:true,redirect:true,submission:true,script:true,lateScript:true,takeover:true,replaced:true}));
   if(process.argv.includes("--idle")){
     const started=Date.now();
-    const idle=await openTemp("abandoned");
-    const idlePage=browser.pages().find(p=>p.url()===url+"abandoned");
+    const {temp:idle,tab:idlePage,commit}=await startNavigation("Follow");
+    await commit();
     assert(idlePage && idle.created);
     await idlePage.waitForEvent("close",{timeout:12*60*1000});
     assert(Date.now()-started>=10*60*1000);

@@ -11,7 +11,7 @@ import pytest
 
 from agent_browser import state_db, user_chrome
 from agent_browser.user_chrome_bundle import install
-from agent_browser.user_chrome_bundle.runtime import bridge
+from agent_browser.user_chrome_bundle.runtime import bridge, legacy
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Chrome worker fixture requires Node")
@@ -25,7 +25,7 @@ def test_background_worker_lifetime(tmp_path):
 
 def test_extension_and_runtime_versions_match():
     manifest = json.loads((install.BUNDLE_ROOT / "extension/manifest.json").read_text())
-    assert bridge.VERSION == manifest["version"] == "3.1.0"
+    assert bridge.VERSION == manifest["version"] == "3.1.1"
     assert f"v{bridge.VERSION}" in (install.BUNDLE_ROOT / "extension/popup.html").read_text()
 
 
@@ -74,6 +74,71 @@ def test_default_cleanup_and_explicit_handoff(modern):
     modern.rows["p"][7]["closeEligible"] = True
     assert modern.run("release", "--user", "--keep")["data"]["closed"] == 0
     assert not modern.rows["p"][7]["owned"]
+
+
+@pytest.mark.parametrize("flags", [[], ["--close-created"], ["--all"]])
+@pytest.mark.parametrize("stage", ["pending", "committed"])
+def test_cleanup_accepts_only_confirmed_agent_navigations(modern, monkeypatch, flags, stage):
+    modern.acquire()
+    tab = modern.rows["p"][7]
+    tab.update(
+        created=True, url="https://x.example/redirect", closeEligible=stage == "committed", agentNavigation=stage
+    )
+    original = modern.call
+
+    def commit_on_release(method, args):
+        if method == "browser_release":
+            tab.update(closeEligible=True, agentNavigation="committed", url="https://x.example/final")
+        return original(method, args)
+
+    monkeypatch.setattr(modern, "call", commit_on_release)
+    live = modern.run("tabs", "--user")["data"]["tabs"][0]
+    assert live["agentNavigation"] == stage
+    assert modern.run("do", "@e1", "click", "--user", code=1)["failure"]["error_class"] == "url_changed"
+    assert not modern.count("click")
+    result = modern.run("release", "--user", *flags)["data"]
+    assert result["closed"] == 1 and result["verified"]
+    assert not modern.rows["p"] and modern.count("release") == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"agentNavigation": "unknown"},
+        {"agentNavigation": "pending", "active": True, "closeEligible": False},
+        {"created": False},
+        {"pinned": True},
+        {"audible": True},
+        {"closeEligible": False},
+    ],
+)
+def test_changed_url_never_overrides_takeover_or_missing_proof(modern, change):
+    modern.acquire()
+    tab = modern.rows["p"][7]
+    tab.update(created=True, url="https://x.example/changed", closeEligible=True, agentNavigation="committed")
+    tab.update(change)
+    failed = modern.run("release", "--user", "--close-created", code=1)
+    assert failed["failure"]["error_class"] == "close_protected" and modern.count("release") == 0
+    assert modern.run("release", "--user")["data"]["closed"] == 0
+    assert 7 in modern.rows["p"] and not tab["owned"]
+
+
+def test_legacy_client_can_still_explicitly_handoff(monkeypatch):
+    driver = legacy.NativeDriver()
+    calls = []
+
+    def rpc(method, args=None):
+        if method == "profiles":
+            return {"profiles": [{"id": "p", "connected": True}, {"id": "q", "connected": False}]}
+        assert method == "release"
+        calls.append(args)
+        return {"released": 1, "closed": 0}
+
+    monkeypatch.setattr(driver.bridge, "rpc", rpc)
+    driver.release()
+    driver.release(close_created=False)
+    scope = {"sessionId": driver.session_id, "profileId": "p"}
+    assert calls == [scope, {**scope, "closeCreated": False}]
 
 
 def test_batch_only_releases_selected_session_and_profile(modern):

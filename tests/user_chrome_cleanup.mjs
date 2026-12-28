@@ -39,14 +39,29 @@ const tabs={
 };
 globalThis.chrome={
   tabs, alarms:{onAlarm:event(),get:async name=>alarms.get(name),create:async (name,opts)=>alarms.set(name,opts)},
-  runtime:{onStartup:event(),onInstalled:event(),onMessage:event(),getManifest:()=>({version:"3.1.0"}),
+  runtime:{onStartup:event(),onInstalled:event(),onMessage:event(),getManifest:()=>({version:"3.1.1"}),
     connectNative:()=>({onMessage:event(),onDisconnect:event(),postMessage(){}})},
   action:{setBadgeText:noop,setBadgeBackgroundColor:noop},tabGroups:{get:noop,update:noop},
   storage:{local:{get:async()=>({}),set:noop},session:{get:async()=>structuredClone(session),
     set:async value=>{session=structuredClone(value);}}},
-  scripting:{executeScript:async()=>{await gate;return [{result:{text:"ok"}}];}},
-  debugger:{onEvent:event(),onDetach:event()},
+  scripting:{executeScript:async()=>{await gate;return [{result:{text:"ok",x:2,y:3}}];}},
+  debugger:{onEvent:event(),onDetach:event(),attach:noop,detach:noop,
+    async sendCommand({tabId},method,params){
+      if(method==="Page.getFrameTree"){
+        if(redirectCheckFails)throw Error("detached");
+        return {frameTree:{frame:{loaderId:currentLoader}}};
+      }
+      if(method==="Runtime.evaluate" || (method==="Input.dispatchMouseEvent" && params.type==="mouseReleased")){
+        if(nextDestination){
+          rows.get(tabId).pendingUrl=nextDestination;
+          await chrome.debugger.onEvent.emit({tabId},"Page.frameStartedNavigating",{url:nextDestination,loaderId:"agent"});
+        }
+        return {result:{value:true}};
+      }
+      return {};
+    }},
 };
+let nextDestination, currentLoader="agent", redirectCheckFails=false;
 const {ready,route}=await import(pathToFileURL(process.argv[2]));
 await ready;
 const call=(method,opts={})=>route({sessionId:"one",method,...opts});
@@ -121,3 +136,80 @@ await expire();
 assert.equal(removals.filter(id=>id===uncertain).length,1);
 assert(rows.has(uncertain) && !session.leases[uncertain]);
 assert.equal((await call("tabs")).leasedTabIds.length,0);
+
+// The first navigation is issued by the agent but committed after CDP returns.
+const changeUrl=async(id,url)=>{
+  const t=rows.get(id);
+  delete t.pendingUrl;
+  t.url=url;
+  await tabs.onUpdated.emit(id,{url},{...t});
+};
+const act=async(id,method)=>call(method,{tabId:id,expectedUrl:rows.get(id).url,ref:"link",expression:"location.href='/go'"});
+const info=async(id)=>(await call("tabs")).tabs.find(t=>t.id===id);
+for(const method of ["click","evaluate"]){
+  const id=await open();
+  await act(id,method);
+  await changeUrl(id,"https://example.test/immediate");
+  assert.equal((await info(id)).agentNavigation,"committed");
+  assert.equal((await release(id)).closed,1);
+}
+
+const redirect="https://example.test/redirect?private=nav-sentinel";
+const landed="https://example.test/final?private=nav-sentinel";
+async function navigating(){
+  const id=await open();
+  nextDestination=redirect;
+  await act(id,"click");
+  nextDestination=undefined;
+  const t=await info(id);
+  assert(!t.closeEligible && t.agentNavigation==="pending");
+  return id;
+}
+const late=await navigating();
+clock+=2000;
+await changeUrl(late,landed);
+assert((await info(late)).closeEligible);
+assert(!JSON.stringify(session).includes("nav-sentinel"));
+const tookOver=await navigating();
+await tabs.onActivated.emit({tabId:tookOver});
+await changeUrl(tookOver,landed);
+const redirectedAgain=await navigating();
+await changeUrl(redirectedAgain,landed);
+await changeUrl(redirectedAgain,"https://example.test/outside");
+const stale=await navigating();
+clock+=31000;
+await changeUrl(stale,landed);
+const cancelled=await navigating();
+delete rows.get(cancelled).pendingUrl;
+await tabs.onUpdated.emit(cancelled,{status:"complete"},{...rows.get(cancelled)});
+await changeUrl(cancelled,landed);
+const readOnly=await open();
+await act(readOnly,"snapshot");
+await changeUrl(readOnly,landed);
+assert.deepEqual((await call("release")).closedIds,[late]);
+for(const id of [tookOver,redirectedAgain,stale,cancelled,readOnly])assert(rows.has(id));
+
+// A short MCP deadline must not cancel a submission or discard its lease.
+const unresolved=await navigating();
+await assert.rejects(release(unresolved,{_deadline:clock+20}),{code:"NAVIGATION_PENDING"});
+assert(rows.has(unresolved) && session.leases[unresolved]);
+await changeUrl(unresolved,landed);
+clock+=600001;
+await expire();
+assert(!rows.has(unresolved) && !session.leases[unresolved]);
+
+const handedOff=await navigating();
+assert.equal((await release(handedOff,{closeCreated:false})).closed,0);
+await changeUrl(handedOff,landed);
+assert(rows.has(handedOff) && !(await info(handedOff)).owned);
+
+// An outside program can replace a pending page without activating the tab.
+// Matching the document loader distinguishes this from a legitimate redirect.
+for(const why of ["replaced","unverifiable"]){
+  const id=await navigating();
+  await changeUrl(id,"https://example.test/different");
+  currentLoader=why==="replaced"?"another":"agent";
+  redirectCheckFails=why==="unverifiable";
+  assert.equal((await release(id)).closed,0);
+  assert(rows.has(id) && !session.leases[id] && !removals.includes(id));
+}

@@ -113,7 +113,12 @@ async function connect() {
     await publish();
   }catch(e){lastError=e.message;connection='disconnected';port=null;}
 }
-async function mark(tabId,busy,required=true) {
+function mark(tabId,busy,required=true) {
+  // Joining a group can shift unrelated indices. It must not interleave with
+  // the neighbour lookup and tabs.move used to restore another borrowed tab.
+  return queue.run('tab-strip',()=>markTab(tabId,busy,required));
+}
+async function markTab(tabId,busy,required) {
   await chrome.action.setBadgeText({tabId,text:busy?'RUN':leases[tabId]?'AG':''}).catch(()=>{});
   await chrome.action.setBadgeBackgroundColor({tabId,color:busy?'#8b5cf6':'#475569'}).catch(()=>{});
   const lease=leases[tabId];if(!lease)return;
@@ -463,6 +468,7 @@ async function operate(args) {
     };
     try {
       await mark(t.id,true);
+      checkDeadline(args);
       let result;
       switch(args.method) {
         case 'snapshot': result=await page(t.id,'snapshot',args);break;

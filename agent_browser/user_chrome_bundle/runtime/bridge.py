@@ -282,7 +282,7 @@ def validate(schema, args):
 
 
 def normalize_task_name(value):
-    if not value.strip() or len(value)>32 or re.search(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|://|\S+@\S+',value):
+    if not value.strip() or len(value)>32 or re.search(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufeff]|://|\S+@\S+',value):
         raise ValueError('Use a short, non-sensitive task name (1-32 characters).')
     return ' '.join(value.split())
 

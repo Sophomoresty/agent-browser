@@ -35,7 +35,17 @@ def test_mcp_group_name_is_validated_before_browser_access(monkeypatch):
     spec = next(s for s in bridge.TOOLS if s["name"] == "browser_open")
     assert spec["inputSchema"]["properties"]["taskName"]["maxLength"] == 32
     args = {"profileId": "p", "url": "https://example.test/"}
-    for invalid in ["  ", "x" * 33, "https://example.test/", "person@example.test", "a\nb", True]:
+    for invalid in [
+        "  ",
+        "x" * 33,
+        "https://example.test/",
+        "person@example.test",
+        "a\nb",
+        "\ufeff",
+        "\ufeff查物流",
+        "查\ufeff物流",
+        True,
+    ]:
         with pytest.raises(bridge.BridgeError):
             bridge.call_tool("browser_open", {**args, "taskName": invalid}, "one")
     assert not calls

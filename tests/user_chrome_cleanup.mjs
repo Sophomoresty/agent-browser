@@ -12,7 +12,20 @@ const event=()=>({
   async emit(...args){await Promise.all(this.listeners.map(fn=>fn(...args)));}
 });
 const alarms=new Map(), rows=new Map(), removals=[], groups=new Map(), visits=[];
-let groupFailure,readFailure;
+let groupFailure,readFailure,beforeMove;
+const moves=[];
+const windowTabs=windowId=>[...rows.values()].filter(t=>t.windowId===windowId);
+const indexed=t=>({...t,index:windowTabs(t.windowId).indexOf(t)});
+function reposition(id,index){
+  const t=rows.get(id);
+  const other=windowTabs(t.windowId).filter(u=>u.id!==id);
+  assert(Number.isInteger(index) && index>=0 && index<=other.length);
+  other.splice(index,0,t);
+  let i=0;
+  const reordered=[...rows.values()].map(u=>u.windowId===t.windowId?other[i++]:u);
+  rows.clear();
+  for(const row of reordered)rows.set(row.id,row);
+}
 const blank=id=>({id,windowId:1,groupId:-1,url:"https://example.test/"+id,status:"complete",
   active:false,pinned:false,audible:false,incognito:false});
 // This record predates the new creation proof. It must not be grandfathered into deletion.
@@ -22,11 +35,11 @@ let session={leases:{1:{sessionId:"old",created:true,touched:clock}}};
 const noop=async()=>{};
 const tabs={
   onCreated:event(),onRemoved:event(),onUpdated:event(),onActivated:event(),onMoved:event(),onAttached:event(),
-  query:async()=>[...rows.values()].map(t=>({...t})),
+  query:async({windowId}={})=>(windowId===undefined?[...rows.values()]:windowTabs(windowId)).map(indexed),
   async get(id){
     if(readFailure===id)throw Error("tab read failed");
     if(!rows.has(id))throw Error("tab gone");
-    return {...rows.get(id)};
+    return indexed(rows.get(id));
   },
   async create({url,active}){
     const id=nextId++;
@@ -45,10 +58,31 @@ const tabs={
     if(groupFailure==="create")throw Error("tab strip busy");
     if(createProperties)groups.set(groupId,{id:groupId,windowId:createProperties.windowId,title:""});
     assert(groups.has(groupId));
-    for(const id of tabIds)rows.get(id).groupId=groupId;
+    for(const id of tabIds){
+      const tab=rows.get(id);
+      assert.equal(groups.get(groupId).windowId,tab.windowId);
+      const last=windowTabs(tab.windowId).filter(t=>t.id!==id).map(t=>t.groupId).lastIndexOf(groupId);
+      if(last>=0)reposition(id,last+1);
+      tab.groupId=groupId;
+    }
     return groupId;
   },
-  async ungroup(ids){for(const id of ids)rows.get(id).groupId=-1;},
+  async ungroup(ids){
+    for(const id of ids){
+      const t=rows.get(id), groupId=t.groupId;
+      const strip=windowTabs(t.windowId), index=strip.indexOf(t);
+      if(strip[index-1]?.groupId===groupId && strip[index+1]?.groupId===groupId)
+        reposition(id,strip.map(u=>u.groupId).lastIndexOf(groupId));
+      t.groupId=-1;
+    }
+  },
+  async move(id,{index}){
+    assert(!rows.get(id).pinned && rows.get(id).groupId===-1);
+    await beforeMove?.();
+    moves.push(id);
+    reposition(id,index);
+    return tabs.get(id);
+  },
   async remove(id){
     removals.push(id);
     if(removeError===true || removeError===id)throw Error("missing acknowledgement");
@@ -201,7 +235,7 @@ await call("release",{sessionId:"two"});
 const fallback=await open({url:"https://www.example.test/private?code=nav-sentinel"});
 assert.equal((await info(fallback)).groupTitle,"example.test · AB");
 await release(fallback);
-for(const taskName of [" ","x".repeat(33),"https://x.example/?secret","user@example.test","a\nb"]){
+for(const taskName of [" ","x".repeat(33),"https://x.example/?secret","user@example.test","a\nb","\ufeff","\ufeff查物流","查\ufeff物流"]){
   await assert.rejects(open({taskName}),{code:"INVALID_ARGUMENT"});
 }
 const firstForeign=3;
@@ -247,6 +281,45 @@ assert.equal(rows.get(expiringLoan).groupId,-1);
 assert.deepEqual(session.orders,{});
 assert.equal(groups.get(999).title,"个人分组");
 assert.equal(rows.get(firstForeign).groupId,999);
+
+// Grouping non-adjacent tabs changes the strip. Verify real movement on return
+// and protect both the original group and the pinned prefix of this window.
+const originalOrder=[101,102,103,104,105,106,107,108];
+for(const id of originalOrder)rows.set(id,{...blank(id),windowId:2,pinned:id===101,groupId:[103,104].includes(id)?700:-1});
+groups.set(700,{id:700,title:"参考资料",windowId:2});
+const stripOrder=()=>windowTabs(2).map(t=>t.id);
+const borrow=id=>open({tabId:id,url:rows.get(id).url,taskName:"多页比较"});
+for(const id of [107,102,105])await borrow(id);
+assert.notDeepEqual(stripOrder(),originalOrder);
+assert.deepEqual(session.orders[2],originalOrder);
+const restored=await call("release");
+assert.equal(restored.released,3);
+assert(moves.length>0 && moves.every(id=>[107,102,105].includes(id)));
+assert.deepEqual(stripOrder(),originalOrder);
+assert(rows.get(101).pinned && rows.get(103).groupId===700 && rows.get(104).groupId===700);
+assert.deepEqual(session.orders,{});
+
+// Pause a return between query and move. A new acquisition must wait for the
+// index change before it can insert another tab into the task group.
+await borrow(107);
+await borrow(105);
+let enterMove,resumeMove;
+const enteredMove=new Promise(resolve=>{enterMove=resolve;});
+const canMove=new Promise(resolve=>{resumeMove=resolve;});
+beforeMove=()=>{enterMove();return canMove;};
+const returning=release(105);
+await enteredMove;
+const acquiring=borrow(102);
+await new Promise(resolve=>setImmediate(resolve));
+const concurrentGroup=rows.get(102).groupId;
+resumeMove();
+await Promise.all([returning,acquiring]);
+beforeMove=undefined;
+assert.equal(rows.get(102).groupId,rows.get(107).groupId);
+await call("release");
+assert.deepEqual(stripOrder(),originalOrder);
+assert.equal(concurrentGroup,-1);
+assert.deepEqual(session.orders,{});
 for(const fault of ["create","title"]){
   const count=rows.size, sent=visits.length;
   groupFailure=fault;

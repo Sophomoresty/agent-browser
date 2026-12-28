@@ -13,7 +13,7 @@ export const sameURL = (a, b) => { try { return webURL(a).href === webURL(b).hre
 export function taskLabel(value) {
   if(value===undefined)return;
   if(typeof value!=='string' || !value.trim() || [...value].length>32 ||
-      /[\p{Cc}\u202a-\u202e\u2066-\u2069]|:\/\/|\S+@\S+/u.test(value))
+      /[\p{Cc}\u202a-\u202e\u2066-\u2069\ufeff]|:\/\/|\S+@\S+/u.test(value))
     throw new BridgeError('INVALID_ARGUMENT','Use a short, non-sensitive task name (1-32 characters).');
   return value.trim().replace(/\s+/gu,' ');
 }

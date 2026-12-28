@@ -30,7 +30,19 @@ def test_task_label_selects_only_matching_tab_and_keeps_ownership_private(user_b
 
 
 @pytest.mark.parametrize(
-    "name", ["", "  ", "x" * 33, "https://x.example/?private", "person@example.com", "zero\nwidth", "a\u202eb"]
+    "name",
+    [
+        "",
+        "  ",
+        "x" * 33,
+        "https://x.example/?private",
+        "person@example.com",
+        "zero\nwidth",
+        "a\u202eb",
+        "\ufeff",
+        "\ufeff查物流",
+        "查\ufeff物流",
+    ],
 )
 def test_private_or_invalid_group_title_does_not_dispatch(user_browser, name):
     out = user_browser.run("go", "https://x.example/", "--task", name, "--user", code=2)

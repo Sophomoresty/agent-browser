@@ -524,7 +524,7 @@ def release_target(
     if close:
         append_event("tab.close", {"targetId": tid, "reason": "lease_release"})
     result = {**result, "ok": True, "removed": removed, "ownedCount": len(read_owned_tabs(session_id))}
-    from .bridge_reaper import touch
+    from .bridge_reaper import _marker, touch
 
-    touch()
+    touch(port if _marker(port).exists() else None)
     return result

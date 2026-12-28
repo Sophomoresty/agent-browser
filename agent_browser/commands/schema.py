@@ -140,6 +140,11 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "background": "use go URL --new-tab for known links; only a dedicated --headless instance prevents site popups",
             "crossSessionFallback": False,
             "legacyTabs": "adopt borrows a shared tab; session destroy releases it without closing",
+            "namedInstances": {
+                "finish": "After releasing your pages and contexts, stop an unused instance you created with br instance-down --name NAME",
+                "verify": "br instance-list",
+                "macOS": "Exit after the last lease and page are gone, idle 60s by default. Profiles stay on disk.",
+            },
             "observation": "go --limit N, look --tab ID [-s CSS] [--diff] [--limit N]. Repeat scope and limit for deltas",
             "content": "look --text [-s CSS] [--limit chars] reads visible text without replacing refs",
             "actions": "do uses @e IDs from the latest snapshot. Refresh on stale_ref. AX @a rows are read-only",

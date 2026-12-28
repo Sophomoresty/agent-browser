@@ -19,6 +19,7 @@ from .windows_ps import run_pwsh
 NODE_SHIM = r"""
 const http = require('http');
 const net = require('net');
+const fs = require('fs');
 const { URL } = require('url');
 const listenPort = Number(process.env.CDP_HTTP_PORT || 19222);
 const targetPort = Number(process.env.CDP_TARGET_PORT || 19221);
@@ -44,6 +45,11 @@ server.on('upgrade', (req, socket, head) => {
   upstream.on('error', () => socket.destroy());
 });
 server.listen(listenPort, '127.0.0.1');
+// A disposable state directory can disappear before the reaper can read
+// its PID file. Do not keep forwarding a port to a future browser there.
+if (require.main === module) {
+  setInterval(() => { if (!fs.existsSync(__dirname)) process.exit(0); }, 1000).unref();
+}
 """
 
 
@@ -65,6 +71,8 @@ def _is_windows_path(value: str | None) -> bool:
 def _chrome_launch_diagnostics_posix(port: int) -> dict[str, Any]:
     needle = f"--remote-debugging-port={port}"
     proc = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=5)
+    if proc.returncode:
+        return {"ok": False, "error": "process query failed", "port": port, "source": "posix-ps"}
     cmdline = None
     pid = None
     for line in (proc.stdout or "").splitlines():
@@ -281,6 +289,23 @@ def pid_alive(pid: int) -> bool:
         return False
 
 
+def _shim_identity(pid: int) -> str:
+    """A stale PID file must not authorize signalling a different program."""
+    if pid <= 1:
+        return ""
+    try:
+        row = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart=,command="], capture_output=True, text=True, timeout=3
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    fields = row.split(None, 5)
+    if len(fields) != 6:
+        return ""
+    executable, _, script = fields[5].partition(" ")
+    return row if Path(executable).name in {"node", "nodejs"} and script == str(CDP_HTTP_SCRIPT) else ""
+
+
 def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, Any]:
     info = cdp.version(listen_port)
     if info:
@@ -288,7 +313,7 @@ def start_shim(listen_port: int, target_port: int = CHROME_PORT) -> dict[str, An
     if CDP_HTTP_PID_FILE.exists():
         try:
             old = int(CDP_HTTP_PID_FILE.read_text().strip())
-            if pid_alive(old):
+            if _shim_identity(old):
                 os.kill(old, signal.SIGTERM)
         except Exception:
             pass
@@ -318,14 +343,14 @@ def stop_shim(listen_port: int) -> dict[str, Any]:
     except (OSError, ValueError):
         return {"ok": True, "stopped": False, "port": listen_port}
     try:
-        if pid_alive(pid):
+        if identity := _shim_identity(pid):
             os.kill(pid, signal.SIGTERM)
             deadline = time.monotonic() + 3
-            while pid_alive(pid) and time.monotonic() < deadline:
+            while _shim_identity(pid) == identity and time.monotonic() < deadline:
                 time.sleep(0.05)
-            if pid_alive(pid):
+            if _shim_identity(pid) == identity:
                 os.kill(pid, signal.SIGKILL)
-            return {"ok": not pid_alive(pid), "stopped": True, "pid": pid, "port": listen_port}
+            return {"ok": _shim_identity(pid) != identity, "stopped": True, "pid": pid, "port": listen_port}
     except OSError as exc:
         return {"ok": False, "stopped": False, "pid": pid, "port": listen_port, "error": type(exc).__name__}
     return {"ok": True, "stopped": False, "pid": pid, "port": listen_port}

@@ -16,6 +16,52 @@ from agent_browser.bridge_chrome import NODE_SHIM
 from agent_browser.commands.bridge_cmds import cmd_bridge_health
 
 
+def test_old_pid_file_cannot_signal_a_different_process(tmp_path, monkeypatch):
+    import signal
+
+    from agent_browser import bridge_chrome as launch
+
+    script = tmp_path / "state folder" / "cdp-http-shim.cjs"
+    marker = tmp_path / "shim.pid"
+    marker.write_text("4242")
+    monkeypatch.setattr(launch, "CDP_HTTP_PID_FILE", marker)
+    monkeypatch.setattr(launch, "CDP_HTTP_SCRIPT", script)
+    stamp = "Sun Dec 27 10:00:00 2026 "
+    current = stamp + "node /other/path/cdp-http-shim.cjs"
+    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=current))
+    signals = []
+
+    def signal_process(pid, sig):
+        nonlocal current
+        signals.append((pid, sig))
+        current = f"Sun Dec 27 10:00:05 2026 node {script}"
+
+    monkeypatch.setattr(launch.os, "kill", signal_process)
+    assert not launch.stop_shim(19222)["stopped"]
+    assert not signals
+    current = stamp + f"node {script}"
+    assert launch.stop_shim(19222)["stopped"]
+    assert signals == [(4242, signal.SIGTERM)]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="the managed HTTP bridge requires Node.js")
+def test_discarding_state_also_stops_its_forwarder(tmp_path):
+    folder = tmp_path / "temporary state"
+    folder.mkdir()
+    script = folder / "cdp-http-shim.cjs"
+    script.write_text(NODE_SHIM + "\nserver.on('listening', () => console.log(server.address().port));")
+    with subprocess.Popen(
+        ["node", str(script)], env=dict(os.environ, CDP_HTTP_PORT="0"), stdout=subprocess.PIPE
+    ) as proc:
+        try:
+            assert proc.stdout and int(proc.stdout.readline()) > 0
+            shutil.rmtree(folder)
+            assert proc.wait(timeout=6) == 0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="the managed HTTP bridge requires Node.js")
 def test_disconnect_only_closes_one_upgraded_connection():
     # Two sessions share the HTTP bridge. A client may exit while its

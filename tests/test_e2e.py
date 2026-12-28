@@ -29,7 +29,7 @@ instances.HOME = config.STATE_DIR.parent
 instances.INSTANCE_PORT_BASE = 19460
 
 def existing_only(port):
-    named = any(row.get("port") == port and row.get("headless") and
+    named = any(row.get("port") == port and
                 Path(row["profile"]).is_relative_to(instances.HOME) for row in instances.load_instances().values())
     if (port == config.BRIDGE_PORT or named) and cdp.version(port):
         return {"ok": True, "source": "existing"}
@@ -48,7 +48,7 @@ raise SystemExit(main())
 
 
 @pytest.fixture
-def ab(tmp_path):
+def ab(tmp_path, request):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_BROWSER_", "AB_"))}
     env.update(
         # The session daemon is a fresh interpreter. Keep the existing-only
@@ -63,6 +63,7 @@ def ab(tmp_path):
         NO_PROXY="127.0.0.1,localhost",
         no_proxy="127.0.0.1,localhost",
     )
+    env.update(getattr(request, "param", {}))
 
     def call(*args, code=0, session=env["AB_SESSION_ID"], timeout=25):
         proc = subprocess.run(
@@ -392,6 +393,42 @@ def test_background_expiry_without_a_follow_up_command(ab, managed, local_site, 
         assert not conn.execute("SELECT 1 FROM leases WHERE target_id=?", (tid,)).fetchone()
     assert ab("eval", "1", "--tab", tid, code=1)["failure"]["error_class"] == "target_lease_mismatch"
     assert not ab("tabs")["data"].get("contexts")
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or os.environ.get("AB_E2E") != "1", reason="opt-in macOS named Chrome")
+@pytest.mark.parametrize("ab", [{"AB_MANAGED_IDLE_SHUTDOWN": "3", "AB_PRIMARY_LEASE_TTL": "5"}], indirect=True)
+def test_named_instance_expires_without_another_command(ab, tmp_path):
+    import fcntl
+    import time
+
+    from agent_browser import cdp
+
+    state = tmp_path / "state"
+    state.mkdir()
+    modules = Path.home() / ".local/share/agent-browser-cli/node_modules"
+    assert (modules / "ws/package.json").is_file()
+    (state / "node_modules").symlink_to(modules, target_is_directory=True)
+    fixture = tmp_path / "local.html"
+    fixture.write_text("<title>Named instance expiry</title>")
+    name = "e2e-idle-" + uuid.uuid4().hex[:12]
+    registry = state / "instances.json"
+    try:
+        data = ab("instance-up", "--name", name)["data"]
+        profile = Path(data["profile"])
+        assert profile.is_relative_to(tmp_path) and not data["headless"]
+        assert ab("instance-list")["data"]["instances"][0]["tabs"] == 0
+        ab("go", fixture.as_uri(), "--label", name)
+        deadline = time.monotonic() + 18
+        while name in json.loads(registry.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert name not in json.loads(registry.read_text())
+        assert profile.is_dir() and cdp.version(data["port"]) is None
+        with (state / "instance-reaper.lock").open("a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert not ab("instance-list")["data"]["instances"]
+    finally:
+        if registry.exists() and name in json.loads(registry.read_text()):
+            ab("instance-down", "--name", name)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin Agent Chrome required")

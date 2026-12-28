@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import time
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, suppress
 
 from agent_browser import auto_recover, bridge_reaper, browser_context, context_keeper, context_store, state
-from agent_browser.config import BRIDGE_PORT, CHROME_PORT, MAX_OWNED_TABS, SESSION_ID
+from agent_browser.config import BRIDGE_PORT, CHROME_PORT, IS_DARWIN, MAX_OWNED_TABS, SESSION_ID
 from agent_browser.context_store import ContextError
 from agent_browser.envelope import emit, fail, make
 from agent_browser.facade_common import emit_route_failure, resolve_command_port
@@ -138,6 +138,40 @@ def _select(args: argparse.Namespace) -> sqlite3.Row | None:
     return row
 
 
+@contextmanager
+def _guard(args: argparse.Namespace):
+    """Protect named instances, including clients that selected their port directly."""
+    from agent_browser import instances
+
+    label = getattr(args, "label", None)
+    named = label not in (None, "managed")
+    if IS_DARWIN and (named or args.port >= instances.INSTANCE_PORT_BASE):
+        entries = instances.load_instances()
+        if not named:
+            label = next((name for name, entry in entries.items() if entry.get("port") == args.port), None)
+        if label:
+            entry = entries.get(label)
+            if not entry or entry.get("port") != args.port:
+                raise ContextError("instance_not_running")
+            observe = args.command in {"tabs", "list-tabs"} or (
+                args.command in {"target", "session"} and getattr(args, args.command + "_command", None) == "current"
+            )
+            with bridge_reaper.command_guard(args.port, record=not observe):
+                if instances.load_instances().get(label) != entry or (
+                    entry.get("browser_id") and instances.running_port_for_label(label) != args.port
+                ):
+                    raise ContextError("instance_changed")
+                if not observe and entry.get("browser_id"):
+                    bridge_reaper.schedule_instances()
+                yield
+            return
+    if named:
+        yield
+    else:
+        with bridge_reaper.command_guard():
+            yield
+
+
 def dispatch(args: argparse.Namespace) -> int:
     if args.command == "bridge-up":
         with bridge_reaper.command_guard():
@@ -155,11 +189,7 @@ def dispatch(args: argparse.Namespace) -> int:
     args.port = route["port"]
     row = None
     try:
-        # A plain --port can start a managed bridge on a non-default port.
-        # Only a named instance has its own independent process lifetime.
-        named_instance = getattr(args, "label", None) not in (None, "managed")
-        guard = nullcontext() if named_instance else bridge_reaper.command_guard()
-        with context_store.session_guard(SESSION_ID), guard:
+        with context_store.session_guard(SESSION_ID), _guard(args):
             row = _select(args)
             if row is None:
                 return int(args.func(args) or 0)

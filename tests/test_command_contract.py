@@ -55,12 +55,15 @@ def test_tabs_fails_closed_for_unknown_instance(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("flags,visible", [([], True), (["--hidden"], False), (["--visible"], True)])
-def test_instance_visibility(flags, visible, monkeypatch):
+def test_instance_visibility(flags, visible, monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(instances, "instance_up", lambda **kw: seen.append(kw["visible"]) or {"ok": True})
     args = build_parser().parse_args(["instance-up", "--name", "sample", *flags])
     assert instance_cmds.cmd_instance_up(args) == 0
     assert seen == [visible]
+    cleanup = json.loads(capsys.readouterr().out)["data"]["cleanup"]
+    assert cleanup["command"] == "br instance-down --name sample"
+    assert cleanup["verify"] == "br instance-list" and cleanup["profileRetained"]
 
 
 def test_tabs_distinguishes_transport_failure_from_empty(monkeypatch, capsys):
@@ -205,6 +208,8 @@ def test_concurrent_instances_publish_distinct_ports(tmp_path, monkeypatch):
 
     monkeypatch.setattr(instances, "INSTANCES_FILE", tmp_path / "instances.json")
     monkeypatch.setattr(instances, "IS_DARWIN", True)
+    monkeypatch.setattr(instances.bridge_reaper, "schedule_instances", lambda: None)
+    monkeypatch.setattr(instances.bridge_reaper, "STATE_DIR", tmp_path)
     monkeypatch.setattr(instances.cdp, "version", lambda port: None)
     monkeypatch.setattr(instances, "prepare_instance_extension", lambda *_: (tmp_path, str(tmp_path)))
 

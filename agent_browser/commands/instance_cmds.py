@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 
 from agent_browser import instances
 from agent_browser.envelope import emit, make
@@ -17,6 +18,13 @@ def cmd_instance_up(args: argparse.Namespace) -> int:
         headless=bool(getattr(args, "headless", False)),
         stealth=bool(getattr(args, "stealth", False)),
     )
+    if result.get("ok"):
+        result["cleanup"] = {
+            "when": "After releasing task pages and contexts, if no other session or manual page is using it",
+            "command": shlex.join(["br", "instance-down", "--name", args.name]),
+            "verify": "br instance-list",
+            "profileRetained": True,
+        }
     msg = (
         f"instance '{args.name}' started (port {result.get('port')})"
         if result.get("ok")

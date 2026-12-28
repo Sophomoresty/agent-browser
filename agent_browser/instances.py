@@ -10,7 +10,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from . import bridge, cdp, live
+from . import bridge, bridge_reaper, cdp, live
 from .bridge_extension import _sync_extension_dir
 from .config import HOME, IS_DARWIN, LIVE_PORT, STATE_DIR, WINDOWS_HOME
 from .windows_ps import run_pwsh
@@ -194,6 +194,7 @@ def _instance_up_darwin(
         "label": name,
         "visible": visible and not headless,
         "headless": headless,
+        "idle_shutdown_sec": bridge_reaper.idle_seconds(),
         "stealth": stealth,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -259,7 +260,14 @@ def instance_up(
         return {"ok": False, "error": str(exc)}
 
     if IS_DARWIN:
-        return _instance_up_darwin(
+        # The worker takes the same registry lock before checking for work. It
+        # cannot retire between the successful start and publication below.
+        try:
+            bridge_reaper.schedule_instances()
+            bridge_reaper.touch(port)
+        except OSError:
+            return {"ok": False, "error": "instance_reaper_unavailable", "running": False, "name": name}
+        result = _instance_up_darwin(
             name=name,
             proxy=proxy,
             visible=visible,
@@ -270,6 +278,9 @@ def instance_up(
             ext_dest=ext_dest,
             ext_path=ext_path,
         )
+        if result.get("ok"):
+            bridge_reaper.touch(port)
+        return result
 
     profile_wsl = WINDOWS_HOME / f"AppData/Local/ab-chrome-{name}"
     profile_win = bridge._wsl_to_windows_path(profile_wsl)
@@ -347,6 +358,17 @@ def instance_down(name: str) -> dict[str, Any]:
     instances = load_instances()
     if name not in instances:
         return {"ok": False, "error": f"instance '{name}' not registered"}
+    if IS_DARWIN and (port := instances[name].get("port")):
+        try:
+            with bridge_reaper.command_guard(port, exclusive=True):
+                return _stop_registered(instances, name)
+        except BlockingIOError:
+            return {"ok": False, "error": "instance_busy", "name": name, "port": port}
+    return _stop_registered(instances, name)
+
+
+def _stop_registered(instances: dict[str, Any], name: str) -> dict[str, Any]:
+    """Stop a verified process while the registry is locked. Keep its profile directory."""
     entry = instances[name]
     port = entry.get("port")
     terminated = 0
@@ -359,7 +381,14 @@ def instance_down(name: str) -> dict[str, Any]:
                 entry.get("browser_id") and not _matches_instance(entry, port, info)
             ):
                 return {"ok": False, "error": "instance_profile_mismatch", "name": name}
-        result = bridge._terminate_stale_managed_chrome(port)
+        if IS_DARWIN and not info:
+            # A temporary CDP outage or a recycled port is not permission to signal a process.
+            launch = bridge.chrome_launch_diagnostics(port)
+            if launch.get("error") != "managed Chrome process not found":
+                return {"ok": False, "error": "instance_identity_unconfirmed", "name": name, "port": port}
+            result = {"ok": True}
+        else:
+            result = bridge._terminate_stale_managed_chrome(port)
         terminated = result.get("terminated", 0)
         if not result.get("ok") or result.get("port_alive") or cdp.version(port):
             return {
@@ -370,9 +399,22 @@ def instance_down(name: str) -> dict[str, Any]:
                 "terminated": terminated,
                 "kill": result,
             }
+        if IS_DARWIN:
+            _forget_closed_pages(port)
     del instances[name]
     save_instances(instances)
     return {"ok": True, "name": name, "terminated": terminated}
+
+
+def _forget_closed_pages(port: int) -> None:
+    """A verified exit invalidates page IDs, even if the same port is reused."""
+    from . import state_db
+
+    if not state_db.STATE_DB_FILE.is_file():
+        return
+    for row in state_db.read_leases(port=port)["leases"]:
+        if not row.get("contextId"):
+            state_db.remove_lease(lease_id=row["leaseId"], target_id=row["targetId"], owner=row["owner"], port=port)
 
 
 def instance_list() -> dict[str, Any]:
@@ -385,7 +427,7 @@ def instance_list() -> dict[str, Any]:
         alive = bool(port and _matches_instance(entry, port, cdp.version(port)))
         pid, cpu_pct = _port_process(port) if alive else (None, None)
         try:
-            tab_count = len(cdp.tabs(int(port))) if alive else 0
+            tab_count = sum(row.get("type") == "page" for row in cdp.tabs(int(port))) if alive else 0
         except Exception:
             tab_count = 0
         last_activity = activity.get(int(port)) if alive else None
@@ -394,7 +436,12 @@ def instance_list() -> dict[str, Any]:
             started_ts = _parse_iso_utc(started) if started else None
         except Exception:
             started_ts = None
-        idle_base = last_activity or started_ts
+        idle_base = max(last_activity or 0, started_ts or 0)
+        if IS_DARWIN and alive:
+            try:
+                idle_base = max(idle_base, bridge_reaper._marker(int(port)).stat().st_mtime)
+            except FileNotFoundError:
+                pass
         idle_sec = max(0, int(now - idle_base)) if idle_base else None
         entries.append(
             {
@@ -405,6 +452,7 @@ def instance_list() -> dict[str, Any]:
                 "alive": alive,
                 "visible": entry.get("visible", True),
                 "headless": bool(entry.get("headless")),
+                **({"idleShutdownSec": entry["idle_shutdown_sec"]} if "idle_shutdown_sec" in entry else {}),
                 "started_at": started,
                 "pid": pid,
                 "cpuPct": cpu_pct,

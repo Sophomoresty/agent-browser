@@ -192,9 +192,15 @@ Cursor, Codex, Claude Code 以及其他支持本地 stdio MCP 的工具都用同
 - **临时隔离**. `go URL --context new` 建一次性存储, 保存 `data.contextId`, 之后用 `--context ID` 续用.
 - **持久隔离**. 需要独立账号或独立进程配置时开命名实例 `br instance-up --name N`, 之后所有命令带 `--label NAME`. 实例未运行时命令直接失败, 不会退回托管浏览器.
 - **本地命令运行时**. 每个会话一个常驻进程, 默认空闲 60 秒退出. `AB_RUNTIME_IDLE_SHUTDOWN=秒` 调整, 设为 `0` 关闭空闲退出.
-- **托管 Agent Chrome**. 所有租约释放后默认再等 60 秒退出, `AB_MANAGED_IDLE_SHUTDOWN=秒` 调整, 设为 `0` 表示立即退出.
+- **托管 Chrome 的空闲退出**. 主托管 Chrome 和 macOS 命名实例都在最后一份租约释放后默认空闲 60 秒退出, `AB_MANAGED_IDLE_SHUTDOWN=秒` 调整, 设为 `0` 表示立即退出. 租约不是任务结束的信号, 任务终止后不保证总在 60 秒内退出.
+- **页面租约**. 普通页面租约默认闲置 1800 秒. 活跃或保护中的租约, 在用的临时上下文, 进行中的页面命令都不会被自动打断.
+- **命名实例的保留条件**. 实例里还有未归属的手动网页时, 它不会自动退出.
+- **profile 目录**. 实例进程停掉后独立 profile 目录保留, 同名再启动可以继续用.
+- **`instance-list` 的 `tabs`**. 只计网页, 不算扩展后台页.
 
-两个进程各自独立回收, 用户主 Chrome 永远不在回收范围内. 全部命令和参数用 `br schema` 查, `br schema <command>` 给出该命令的参数和互斥组, 查的过程不创建会话.
+任务结束时主动关闭本任务打开的页面和临时上下文. 对本任务创建且确认没有其他使用者的命名实例, 用 `br instance-down --name NAME` 停掉, 再用 `br instance-list` 复核.
+
+本地命令运行时和托管 Chrome 各自独立回收, 用户主 Chrome 永远不在回收范围内. 全部命令和参数用 `br schema` 查, `br schema <command>` 给出该命令的参数和互斥组, 查的过程不创建会话.
 
 ## 贡献
 

@@ -43,6 +43,22 @@ def _request(path, request):
             return json.loads(stream.readline())
 
 
+def _wait_for_server(path, timeout=3):
+    # bind() publishes the socket path before listen() can accept connections.
+    # Only probe readiness with a ping. Never retry an actual command.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            reply = _request(path, {"ping": True})
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"runtime fixture did not listen on {path}") from exc
+            time.sleep(0.01)
+            continue
+        assert reply == {"ok": True}
+        return
+
+
 def test_runtime_server_handles_ping_and_commands(state):
     path = state / "runtime.sock"
     server = runtime_daemon._Server(
@@ -77,8 +93,7 @@ def test_runtime_server_exits_when_state_parent_is_removed(state, monkeypatch):
     monkeypatch.setattr(runtime_daemon, "RUNTIME_IDLE_SHUTDOWN", 30.0)
     thread = threading.Thread(target=runtime_daemon.run_server, args=(str(path),), daemon=True)
     thread.start()
-    _wait_for_file(path)
-    assert _request(path, {"ping": True})["ok"]
+    _wait_for_server(path)
     shutil.rmtree(state)
     thread.join(timeout=2)
     assert not thread.is_alive()
@@ -181,7 +196,7 @@ def test_slow_concurrent_commands_share_one_daemon_and_use_each_callers_cwd(stat
     second.mkdir()
     path = runtime_daemon.socket_path("test", state)
     server = spawn("server")
-    _wait_for_file(path)
+    _wait_for_server(path)
     slow = spawn("fixture", "slow", cwd=first)
     _wait_for_file(state / "calls")
     fast = spawn("fixture", "fast", cwd=second)
@@ -199,7 +214,7 @@ def test_deleted_caller_directory_never_runs_in_daemon_directory(state, spawn):
     # A deleted cwd is rejected locally. Keep the fixture alive across both
     # client startups even when the runner takes over a second to launch them.
     server = spawn("server", idle_shutdown=0)
-    _wait_for_file(runtime_daemon.socket_path("test", state))
+    _wait_for_server(runtime_daemon.socket_path("test", state))
     removed = state / "removed"
     removed.mkdir()
     reply = _result(spawn("fixture", "deleted", cwd=removed), code=1)
@@ -210,7 +225,7 @@ def test_deleted_caller_directory_never_runs_in_daemon_directory(state, spawn):
 
 def test_busy_daemon_survives_client_disconnect(state, spawn):
     server = spawn("server")
-    _wait_for_file(runtime_daemon.socket_path("test", state))
+    _wait_for_server(runtime_daemon.socket_path("test", state))
     caller = spawn("fixture", "abandoned")
     _wait_for_file(state / "calls")
     caller.kill()
@@ -223,7 +238,7 @@ def test_busy_daemon_survives_client_disconnect(state, spawn):
 def test_lost_reply_never_replays_and_stale_socket_is_recovered(state, spawn):
     path = runtime_daemon.socket_path("test", state)
     server = spawn("server")
-    _wait_for_file(path)
+    _wait_for_server(path)
     reply = _result(spawn("fixture", "lost", "--user"), code=1)
     assert server.wait(timeout=2) == 17
     assert (state / "calls").read_text().splitlines() == [f"lost {server.pid}"]
@@ -245,8 +260,7 @@ def test_lost_reply_never_replays_and_stale_socket_is_recovered(state, spawn):
 def test_retiring_server_does_not_remove_replacement_socket(state, spawn):
     path = runtime_daemon.socket_path("test", state)
     old = spawn("server")
-    _wait_for_file(path)
-    assert _request(path, {"ping": True})["ok"]
+    _wait_for_server(path)
     path.unlink()
     with socket.socket(socket.AF_UNIX) as replacement:
         replacement.bind(str(path))

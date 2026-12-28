@@ -128,8 +128,15 @@ def valid_url(url: str) -> bool:
         return False
 
 
-def tabs(pid: str) -> dict[int, dict]:
-    rows = call("tabs", profileId=pid).get("tabs")
+def _ids(value, stage: str) -> set[int]:
+    if not isinstance(value, list) or any(type(t) is not int or t <= 0 for t in value) or len(value) != len(set(value)):
+        raise UserError("invalid_tab_ids", stage)
+    return set(value)
+
+
+def inventory(pid: str) -> tuple[dict[int, dict], set[int] | None]:
+    result = call("tabs", profileId=pid)
+    rows = result.get("tabs")
     by_id: dict[int, dict] = {}
     if not isinstance(rows, list):
         raise UserError("invalid_tabs", "tabs")
@@ -138,7 +145,14 @@ def tabs(pid: str) -> dict[int, dict]:
         if type(tid) is not int or tid < 1 or tid in by_id or not isinstance(row.get("url"), str):
             raise UserError("invalid_tabs", "tabs")
         by_id[tid] = row
-    return by_id
+    live = _ids(result["leasedTabIds"], "tabs") if "leasedTabIds" in result else None
+    if live is not None and any(owned(row) != (tid in live) for tid, row in by_id.items()):
+        raise UserError("inconsistent_leases", "tabs")
+    return by_id, live
+
+
+def tabs(pid: str) -> dict[int, dict]:
+    return inventory(pid)[0]
 
 
 def owned(row: dict) -> bool:
@@ -152,7 +166,8 @@ def public_tabs(rows: dict[int, dict]) -> list[dict]:
             "targetId": str(tid),
             "owned": owned(row),
             "busy": bool(row.get("owned")) and not owned(row),
-            **fields(row, "title", "url", "windowId", "active", "pinned", "status"),
+            **fields(row, "title", "url", "windowId", "active", "pinned", "audible", "status"),
+            **(fields(row, "created", "closeEligible") if owned(row) else {}),
         }
         for tid, row in rows.items()
     ]
@@ -228,7 +243,7 @@ def record_lease(leases: dict, result: dict, pinned: str | None = None, active: 
     return tid
 
 
-def release_tab(pid: str, tid: int, lease: dict, close: bool) -> dict:
+def release_tab(pid: str, tid: int, lease: dict, close: bool | None) -> dict:
     before = tabs(pid).get(tid)
     # tabs excludes non-web pages. Even if the page vanished, ask the broker
     # whether our specific lease remains before forgetting it locally.
@@ -237,25 +252,64 @@ def release_tab(pid: str, tid: int, lease: dict, close: bool) -> dict:
     )
     if not reconcile:
         check_target(before, lease, release=True)
-    if close and (
+    protected = (
         not lease.get("created")
         or not before
         or any(before.get(k) for k in ("active", "pinned", "audible"))
+        or before.get("closeEligible") is False
         or url_digest(before["url"]) != lease.get("urlDigest")
-    ):
+    )
+    if close and protected:
         raise UserError("close_protected", "release")
-    # The release schema deliberately has no expectedUrl. Ownership remains mandatory.
-    result = call("release", profileId=pid, tabId=tid, closeCreated=close)
+    # Old extensions cannot attest to intervening user activity. Only the new
+    # extension can opt a page into automatic disposal, and it checks once more.
+    auto = close is None and not protected and before is not None and before.get("closeEligible") is True
+    policy = {} if auto else {"closeCreated": bool(close)}
+    result = call("release", profileId=pid, tabId=tid, **policy)
     if any(type(result.get(k)) is not int for k in ("released", "closed")):
         raise UserError("release_unconfirmed", "release")
     # In 3.0.1 tabs.onRemoved may delete the lease before releaseTab counts it.
     # Accept that race only with a positive close ACK and an independent absence check.
-    if result["closed"] != int(close) or result["released"] not in ((0, 1) if close or reconcile else (1,)):
+    if result["closed"] not in ((0, 1) if auto else (int(bool(close)),)) or result["released"] not in (
+        (0, 1) if result["closed"] or reconcile else (1,)
+    ):
         raise UserError("release_unconfirmed", "release", **fields(result, "released", "closed"))
-    after = tabs(pid).get(tid)
-    if after and (close or after.get("sessionId") == SESSION):
+    if "releasedIds" in result or "closedIds" in result:
+        for key in ("released", "closed"):
+            if _ids(result.get(key + "Ids"), "release") != ({tid} if result[key] else set()):
+                raise UserError("release_unconfirmed", "release")
+    rows, live = inventory(pid)
+    after = rows.get(tid)
+    if (live is not None and tid in live) or (after and (result["closed"] or after.get("sessionId") == SESSION)):
         raise UserError("release_unconfirmed", "verify_release")
     proof = {**fields(result, "released", "closed"), "verified": True}
     if reconcile and not result["released"]:
         proof["alreadyReleased"] = True
     return proof
+
+
+def release_all(pid: str, *, keep: bool) -> dict:
+    """Finish one profile and session, including leases whose open acknowledgement was lost."""
+    before, live = inventory(pid)
+    if live is None:
+        raise UserError("extension_reload_required", "release")
+    if not live:
+        return {"released": 0, "closed": 0, "verified": True, "alreadyReleased": True}
+    eligible = {tid for tid in live if before.get(tid, {}).get("closeEligible") is True}
+    result = call("release", profileId=pid, **({"closeCreated": False} if keep else {}))
+    released = _ids(result.get("releasedIds"), "release")
+    closed = _ids(result.get("closedIds"), "release")
+    if (
+        type(result.get("released")) is not int
+        or type(result.get("closed")) is not int
+        or result["released"] != len(released)
+        or result["closed"] != len(closed)
+        or not closed <= released <= live
+        or not closed <= eligible
+        or (keep and closed)
+    ):
+        raise UserError("release_unconfirmed", "release")
+    after, remaining = inventory(pid)
+    if remaining != set() or closed.intersection(after):
+        raise UserError("release_unconfirmed", "verify_release")
+    return {**fields(result, "released", "closed", "releasedIds", "closedIds"), "verified": True}

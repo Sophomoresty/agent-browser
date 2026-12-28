@@ -264,8 +264,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("url")
     p.add_argument("--port", type=int, default=FACADE_PORT)
     p.set_defaults(func=core.cmd_open_tab)
-    p = sub.add_parser("release", help="Return a tab leased via --user without closing it")
-    p.add_argument("--close-created", action="store_true", help="Only close an inactive tab created by this session")
+    p = sub.add_parser("release", help="Return borrowed --user tabs and close untouched temporary tabs")
+    p.add_argument("--all", action="store_true", help="Finish this session's leases in the selected profile")
+    policy = p.add_mutually_exclusive_group()
+    policy.add_argument("--keep", action="store_true", help="Release control and leave the page open")
+    policy.add_argument("--close-created", action="store_true", help="Require a safe close of one session-created tab")
     from agent_browser.web_facade import cmd_web
 
     p.set_defaults(func=cmd_web)

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agent Browser",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "minimum_chrome_version": "132",
   "description": "Agent Browser 用户 Chrome 桥接, 精确标签定位, Agent 标签组, Cookie 工作台和本地 MCP.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6tss1sS6/aMop31nWS24iQJ17kppxrJ40mhOWsxkPNdhKhEVcZV+0Lus9sjZQajx9aHLj2DrKswSgqtmsZ1/0unOqk2zMqkq7i0DsgybOpNkdY1qUQI7wHHf72aoERWDU3lAWrZIBWRwq8hjBkeN8eDQuaCVzdIpz17I0xf8y4f7lBVaF0emlsUTPn69bV18IY3x5OdI6baW2bc262XbMWqvCgAgpn0T/Jj+AL2C1nyDH1mPPLwLNjmNh+gJ2DyFpZCgYL0mSMhh3Ogdp7N5UEncHU65n8wlwNPZ4hHxQrdiXKxiasCzJ2XMh9fisovgPpkab3G1OuHBz6B6mOAciwIDAQAB",

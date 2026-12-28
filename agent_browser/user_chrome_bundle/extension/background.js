@@ -1,9 +1,9 @@
-import {BridgeError, webURL, sameURL, selectTab, mergeCookies, SerialQueue, tabInfo} from './core.mjs';
+import {BridgeError, webURL, sameURL, selectTab, mergeCookies, SerialQueue, tabInfo, canCloseCreated} from './core.mjs';
 import {pageAction} from './page.js';
 const HOST='com.agentbrowser.user_chrome', TTL=10*60*1000;
 const queue=new SerialQueue();
 let port=null, profile={}, leases={}, paused=false, history=[], connection='disconnected', lastError='', groupIds={};
-const inFlight=new Map(), ownDebuggers=new Set();
+const inFlight=new Map(), ownDebuggers=new Set(), opening=new Set();
 const ready=(async()=>{
   const local=await chrome.storage.local.get(['profile','paused']);
   profile=local.profile || {id:crypto.randomUUID(),name:'Chrome '+crypto.randomUUID().slice(0,4)};
@@ -20,7 +20,11 @@ function record(method,tabId,ok,code) {
 }
 async function listTabs() {
   const tabs=await chrome.tabs.query({});
-  return tabs.filter(t=>!t.incognito && /^https?:/.test(t.pendingUrl || t.url || '')).map(t=>({...tabInfo(t),owned:!!leases[t.id],sessionId:leases[t.id]?.sessionId}));
+  return tabs.filter(t=>!t.incognito && /^https?:/.test(t.pendingUrl || t.url || '')).map(t=>{
+    const lease=leases[t.id];
+    return {...tabInfo(t),owned:!!lease,sessionId:lease?.sessionId,
+      ...(lease?{created:lease.created,closeEligible:!paused && canCloseCreated(lease,t)}:{})};
+  });
 }
 async function publish() {
   await ready;
@@ -59,25 +63,55 @@ async function mark(tabId,busy) {
     if(id!==undefined)try{await chrome.tabGroups.get(id);}catch{id=undefined;}
     if(id===undefined) {id=await chrome.tabs.group({tabIds:[tabId]});groupIds[key]=id;}
     else if(tab.groupId!==id)await chrome.tabs.group({tabIds:[tabId],groupId:id});
+    lease.agentGroup=id;
     const groupBusy=[...inFlight.keys()].some(t=>leases[t]?.sessionId===lease.sessionId);
     await chrome.tabGroups.update(id,{title:groupBusy?'● Agent Browser · 运行中':'Agent Browser · 就绪',color:groupBusy?'purple':'grey'});
     await save();
   }catch{}
 }
-async function releaseTab(tabId) {
-  const lease=leases[tabId];delete leases[tabId];
-  await chrome.action.setBadgeText({tabId,text:''}).catch(()=>{});
-  try {const t=await chrome.tabs.get(tabId);if(Object.values(groupIds).includes(t.groupId))await chrome.tabs.ungroup([tabId]);}catch{}
-  await save();return !!lease;
+async function handoff(tabId) {
+  await ready;
+  const lease=leases[tabId];
+  if(lease?.created && !lease.keep){lease.keep=true;await save();}
+}
+async function releaseTab(tabId, closeCreated=false, strict=false) {
+  const lease=leases[tabId];
+  if(!lease)return false;
+  let closed=false;
+  if(closeCreated){
+    const tab=await chrome.tabs.get(tabId).catch(()=>null);
+    // Check again inside the tab queue, immediately before removal. User takeover
+    // is sticky for the entire lease, even after switching to another tab.
+    if(leases[tabId]===lease && !paused && !inFlight.has(tabId) && canCloseCreated(lease,tab)){
+      try {
+        await chrome.tabs.remove(tabId);
+        if((await chrome.tabs.query({})).some(t=>t.id===tabId))
+          fail('RELEASE_UNCONFIRMED','Tab is still present. Inspect it before retrying.');
+        closed=true;
+      }catch(error){
+        // Do not issue a second close on the next alarm after an uncertain reply.
+        await handoff(tabId);
+        throw error;
+      }
+    }else if(strict)fail('CLOSE_PROTECTED','Only untouched background tabs created by this session can close.');
+  }
+  // onRemoved may already have deleted the lease. The caller still released it.
+  if(leases[tabId]===lease)delete leases[tabId];
+  if(!closed){
+    await chrome.action.setBadgeText({tabId,text:''}).catch(()=>{});
+    try {const t=await chrome.tabs.get(tabId);if(Object.values(groupIds).includes(t.groupId))await chrome.tabs.ungroup([tabId]);}catch{}
+  }
+  await save();return closed;
 }
 async function expireLeases() {
+  await ready;
   for(const [key,value] of Object.entries(leases)) {
     const id=Number(key);
     if(inFlight.has(id) || Date.now()-value.touched<=TTL)continue;
     await queue.run(id,async()=>{
       const lease=leases[id];
-      if(lease && !inFlight.has(id) && Date.now()-lease.touched>TTL)await releaseTab(id);
-    });
+      if(lease===value && !inFlight.has(id) && Date.now()-lease.touched>TTL)await releaseTab(id,true);
+    }).catch(e=>record('expire',id,false,e.code||'CHROME_ERROR'));
   }
 }
 function checkDeadline(args) { if(args._deadline && Date.now()>args._deadline)fail('EXPIRED','Request expired in the queue; no action executed.'); }
@@ -98,23 +132,36 @@ async function acquire(args) {
         fail('USER_TAB_PROTECTED','Navigating an existing user tab requires allowUserNavigation.');
     }else tab=selectTab(await chrome.tabs.query({}),{...args,url},leases);
     const created=!tab;
-    if(!tab)tab=await chrome.tabs.create({url,active:false});
+    if(!tab){
+      tab=await chrome.tabs.create({url,active:false});
+      leases[tab.id]={sessionId:args.sessionId,created:true,createdWindow:tab.windowId,touched:Date.now(),
+        keep:!!(tab.active||tab.pinned||tab.audible)};
+      await save();
+    }
     return queue.run(tab.id,async()=>{
     checkDeadline(args);
     if(paused)fail('PAUSED','Browser bridge is paused.');
     const current=await chrome.tabs.get(tab.id);
-    if(!sameURL(current.pendingUrl || current.url,tab.pendingUrl || tab.url))
+    if(!created && !sameURL(current.pendingUrl || current.url,tab.pendingUrl || tab.url))
       fail('TAB_CHANGED','Tab changed while waiting; inspect it before acquiring again.');
+    if(current.active || current.pinned || current.audible)await handoff(current.id);
     if(current.active && !args.allowActive)fail('USER_ACTIVE_TAB','The user selected this tab while waiting.');
     if(args.tabId===undefined && (current.pinned || current.audible))
       fail('USER_TAB_PROTECTED','The user pinned or started using this tab while waiting.');
     const original=leases[tab.id];
     if(original && original.sessionId!==args.sessionId)fail('TAB_BUSY','Tab ownership changed while waiting.');
     tab=current;
-    leases[tab.id]={sessionId:args.sessionId,touched:Date.now(),created:original?.created??created};
+    const lease=leases[tab.id]=original || {sessionId:args.sessionId,created:false};
+    lease.touched=Date.now();
     await save();await mark(tab.id,false);
-    if(!sameURL(tab.pendingUrl || tab.url,url))await chrome.tabs.update(tab.id,{url});
-    await waitLoaded(tab.id,args.timeoutMs);
+    opening.add(tab.id);
+    try{
+      if(!created && !sameURL(tab.pendingUrl || tab.url,url))await chrome.tabs.update(tab.id,{url});
+      await waitLoaded(tab.id,args.timeoutMs);
+    }finally{
+      opening.delete(tab.id);
+      lease.touched=Date.now();lease.loaded=true;await save();
+    }
     tab=await chrome.tabs.get(tab.id);await publish();
     return {...tabInfo(tab),created,reused:!created,expectedUrl:tab.url,sessionId:args.sessionId};
     });
@@ -160,7 +207,7 @@ async function operate(args) {
     if(paused)fail('PAUSED','Browser bridge is paused.');
     const l=leases[args.tabId];
     if(!l || l.sessionId!==args.sessionId)fail('LEASE_REQUIRED','Acquire this tab with browser_open first.');
-    if(Date.now()-l.touched>TTL) {await releaseTab(args.tabId);fail('LEASE_EXPIRED','Acquire this tab again.');}
+    if(Date.now()-l.touched>TTL) {await releaseTab(args.tabId,true);fail('LEASE_EXPIRED','Inspect tabs before acquiring again.');}
     const t=await chrome.tabs.get(args.tabId);webURL(t.url);
     if(!args.expectedUrl)fail('EXPECTED_URL_REQUIRED','Use the URL returned by open/snapshot.');
     if(!sameURL(t.url,args.expectedUrl))fail('URL_CHANGED','The tab navigated. Read browser_tabs and acquire/inspect the same tab before acting.');
@@ -200,26 +247,26 @@ async function operate(args) {
       }
       record(args.method,t.id,true);return {...result,tab:tabInfo(await chrome.tabs.get(t.id)),expectedUrl:(await chrome.tabs.get(t.id)).url};
     }catch(e){record(args.method,t.id,false,e.code||'CHROME_ERROR');throw e;}
-    finally {inFlight.delete(t.id);await mark(t.id,false);await save();await publish();}
+    finally {l.touched=Date.now();inFlight.delete(t.id);await mark(t.id,false);await save();await publish();}
   });
 }
 async function route(args) {
   await ready;
   checkDeadline(args);
   if(args.method==='status')return {connection,lastError,profile,paused,version:chrome.runtime.getManifest().version,tabs:await listTabs(),history};
-  if(args.method==='tabs')return {tabs:await listTabs()};
+  if(args.method==='tabs')return {tabs:await listTabs(),leasedTabIds:Object.keys(leases).map(Number).filter(id=>leases[id].sessionId===args.sessionId)};
   if(typeof args.sessionId!=='string' || !args.sessionId)fail('SESSION_REQUIRED','Missing agent session ID.');
   if(args.method==='release') {
     const ids=args.tabId!==undefined?[args.tabId]:Object.keys(leases).map(Number);
-    let count=0,closed=0;for(const id of ids)if(leases[id]?.sessionId===args.sessionId)await queue.run(id,async()=>{
-      if(leases[id]?.sessionId!==args.sessionId)return;
-      if(args.closeCreated && leases[id]?.created){
-        const tab=await chrome.tabs.get(id);
-        if(!tab.active && !tab.pinned && !tab.audible){await chrome.tabs.remove(id);closed++;}
-      }
-      if(await releaseTab(id))count++;
+    const selected=ids.map(id=>[id,leases[id]]).filter(([,lease])=>lease?.sessionId===args.sessionId);
+    const releasedIds=[],closedIds=[];
+    for(const [id,lease] of selected)await queue.run(id,async()=>{
+      checkDeadline(args);
+      if(leases[id]!==lease)return;
+      if(await releaseTab(id,args.closeCreated!==false,args.tabId!==undefined && args.closeCreated===true))closedIds.push(id);
+      releasedIds.push(id);
     });
-    await publish();return {released:count,closed};
+    await publish();return {released:releasedIds.length,closed:closedIds.length,releasedIds,closedIds};
   }
   if(paused)fail('PAUSED','Browser bridge is paused.');
   if(args.method==='open')return acquire(args);
@@ -253,20 +300,35 @@ chrome.debugger.onEvent.addListener((source,method)=>{
     chrome.debugger.sendCommand(source,'Page.handleJavaScriptDialog',{accept:false}).catch(()=>{});
 });
 chrome.debugger.onDetach.addListener(source=>ownDebuggers.delete(source.tabId));
-chrome.tabs.onRemoved.addListener(id=>{delete leases[id];save();publish();});
+chrome.tabs.onRemoved.addListener(async id=>{await ready;delete leases[id];await save();await publish();});
 let updateTimer;
 const schedulePublish=()=>{clearTimeout(updateTimer);updateTimer=setTimeout(()=>publish().catch(()=>{}),150);};
 chrome.tabs.onCreated.addListener(schedulePublish);
-chrome.tabs.onUpdated.addListener(schedulePublish);
-chrome.tabs.onActivated.addListener(schedulePublish);
+chrome.tabs.onUpdated.addListener(async (id,change,tab)=>{
+  await ready;
+  const lease=leases[id];
+  if(lease?.created && (tab.active || tab.pinned || tab.audible ||
+    (change.groupId!==undefined && lease.agentGroup!==undefined && change.groupId!==lease.agentGroup) ||
+    (change.url && lease.loaded && !opening.has(id) && !inFlight.has(id))))await handoff(id);
+  schedulePublish();
+});
+chrome.tabs.onActivated.addListener(({tabId})=>{handoff(tabId);schedulePublish();});
+chrome.tabs.onAttached.addListener(id=>{handoff(id);schedulePublish();});
 chrome.tabs.onMoved.addListener(schedulePublish);
-chrome.alarms.onAlarm.addListener(a=>{if(a.name==='br-reconnect')connect();if(a.name==='br-expire')expireLeases().then(publish);});
-chrome.runtime.onStartup.addListener(connect);
+chrome.alarms.onAlarm.addListener(a=>{
+  if(a.name==='br-reconnect')return connect();
+  if(a.name==='br-expire')return expireLeases().then(publish);
+});
+async function ensureExpiry(){
+  if(!await chrome.alarms.get('br-expire'))await chrome.alarms.create('br-expire',{periodInMinutes:1});
+}
+chrome.runtime.onStartup.addListener(()=>{ensureExpiry();connect();});
 chrome.runtime.onInstalled.addListener(async()=>{
   // Remove v2's global CSP-stripping rule. DNR permission is retained for this migration only.
   await chrome.declarativeNetRequest.updateDynamicRules({removeRuleIds:[9999],addRules:[]});
-  await chrome.alarms.create('br-expire',{periodInMinutes:1});connect();
+  await ensureExpiry();connect();
 });
+ensureExpiry();
 connect();
 
 // Named exports enable tests with a Chrome API fixture; no external extension messaging is exposed.

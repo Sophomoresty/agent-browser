@@ -42,4 +42,13 @@ export class SerialQueue {
   }
 }
 export const tabInfo = t => ({id:t.id, url:t.pendingUrl || t.url, title:t.title || '', active:!!t.active,
-  pinned:!!t.pinned, windowId:t.windowId, groupId:t.groupId, status:t.status, discarded:!!t.discarded});
+  pinned:!!t.pinned, audible:!!t.audible, windowId:t.windowId, groupId:t.groupId, status:t.status, discarded:!!t.discarded});
+
+// Only a freshly recorded creation is disposable. Old leases and reused user tabs
+// never acquire ownership merely because their URL or tab number matches.
+export function canCloseCreated(lease, tab) {
+  return lease?.created === true && !lease.keep && Number.isInteger(lease.createdWindow) &&
+    tab?.windowId === lease.createdWindow && !tab.incognito && !tab.active && !tab.pinned &&
+    !tab.audible && !tab.pendingUrl && /^https?:/.test(tab.url || '') &&
+    tab.groupId === (lease.agentGroup ?? -1);
+}

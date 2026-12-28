@@ -194,7 +194,7 @@ def install(home: Path | None = None) -> dict[str, Any]:
     installation = {
         **previous,
         "productName": "Agent Browser",
-        "version": "3.0.1",
+        "version": json.loads((BUNDLE_ROOT / "extension/manifest.json").read_text(encoding="utf-8"))["version"],
         "extensionId": extension_id,
         "extensionPath": str(extension),
         "nativeManifest": str(hosts[0]) if hosts else None,

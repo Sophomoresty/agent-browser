@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import time
 
 from agent_browser import cdp
@@ -341,12 +342,20 @@ def cmd_session(args: argparse.Namespace) -> int:
 
         user_leases = state_db.user_state(target_session).get("profiles", {})
         if any(user_leases.values()):
+            cleanup = {
+                pid: shlex.join(["br", "--session-id", target_session, "--user", "--profile", pid, "release", "--all"])
+                for pid, tabs in user_leases.items()
+                if tabs
+            }
             return fail(
                 "session.destroy",
                 "release user Chrome leases before destroying this session",
                 error_class="user_leases_pending",
-                recovery="br --user doctor",
-                data={"userTabs": {pid: list(tabs) for pid, tabs in user_leases.items() if tabs}},
+                recovery=next(iter(cleanup.values())) if len(cleanup) == 1 else "br --user doctor",
+                data={
+                    "userTabs": {pid: list(tabs) for pid, tabs in user_leases.items() if tabs},
+                    "cleanupByProfile": cleanup,
+                },
             )
         leases = [
             item

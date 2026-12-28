@@ -120,6 +120,13 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "desktopInstallAll": "br setup --connect all --desktop",
             "profile": "--profile ID (required if ambiguous)",
             "lease": "go URL [--tab ID] -> look/do --tab ID -> release --tab ID",
+            "cleanup": {
+                "finish": "br release --user --profile PROFILE --all",
+                "verify": "br tabs --user --profile PROFILE",
+                "keep": "br release --user --profile PROFILE --tab ID --keep",
+                "scope": "Extension 3.1+: current session and profile. Only untouched background tabs it created close.",
+                "idleSeconds": 600,
+            },
             "scope": "explicit --user, same session, profile and tab. No managed fallback",
             "commands": sorted(USER_COMMANDS),
         },

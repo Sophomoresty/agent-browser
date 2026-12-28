@@ -9,7 +9,7 @@ Agent Browser 让 coding agent 接着处理你指定的 Chrome 标签页. 你点
 | --- | --- | --- |
 | 登录态 | 你的真实 profile | 独立 profile, 从零开始 |
 | 谁管理生命周期 | 你, Agent 只借用 | Agent Browser 的租约回收器 |
-| 结束方式 | `release` 归还原标签 | `close-tab` 或空闲回收 |
+| 结束方式 | `release` 归还原标签并关闭本会话新建的临时页 | `close-tab` 或空闲回收 |
 | 首次准备 | `br setup` 加每个 Chrome 配置首次加载一次扩展 | 无 |
 
 托管 Agent Chrome, 系统 Chrome 扩展模式和免扩展窗口模式共用同一套命令和同一套 `ab.envelope.v1` 单行 JSON 输出. `br mcp` 这个 MCP 入口只服务扩展模式, 托管 Agent Chrome 和免扩展窗口模式都通过 CLI 驱动. 正式命令是 `agent-browser`, `br` 是短命令别名, `agent-browser-cli` 是兼容入口. 免扩展窗口模式 `--native` 只定位和切换窗口标签, 能力范围见路径三.
@@ -64,7 +64,7 @@ br close-tab "$T"
 
 ## 路径二, 系统 Chrome 里已有的标签 (扩展模式)
 
-同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做.
+同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 当前扩展版本是 3.1.0. 已经装过旧版的, 先执行 `br setup` 更新本机扩展文件, 再在每个要用到的 Chrome 配置里重新加载一次扩展, `br doctor --user` 可以看到每个配置当前加载的版本.
 
 已经装过就先看状态, 这条命令只观察, 不会启动任何浏览器.
 
@@ -131,9 +131,15 @@ br release --user --profile "$P" --tab "$T"
 
 - 只有一条可用 profile 时, 后续命令可以省略 `--profile`. `doctor --user` 在有多条可用 profile 时仍然成功, 这时 `data.profileRequired` 是 `true`, `data.profiles[]` 列出全部, 取 `connected=true` 且 `paused=false` 的那一行的 id 或唯一 name. 有多条时必须写 `--profile`, 否则命令以 `profile_required` 停止.
 - `--tab` 取 `data.tabs[].targetId`, 和 `tabId` 同值. `go` 里的 `$URL` 要和标签当前地址一致, 要改已打开标签的地址必须同时加 `--allow-user-navigation`. 目标标签 `active=true` 时 `go` 必须同时加 `--active`, 它只在该标签确实是 active 时才被接受.
-- `@eN` 同样只对最近一次 `look` 有效, 不要盲点. `release` 把标签原样还给你, 页面上已经点过或填过的地方不会撤销, 只有本会话新建的空闲页可以加 `--close-created` 关闭.
+- `@eN` 同样只对最近一次 `look` 有效, 不要盲点.
+- `release` 默认把借用的标签原样还给你, 页面上已经点过或填过的地方不会撤销, 同时关闭本会话新建且没有被用到的安全后台临时页.
+- 加 `--keep` 时保留本会话新建的页面, 并解除对它们的控制.
+- `--close-created` 是原有的严格单页关闭参数, 只关 `--tab` 指定的这一页.
+- `br release --user --profile "$P" --all` 一次收尾本会话在这个配置里的全部页面, 其他会话和其他配置不受影响.
 
 `--user` 只操作你点名的那个标签. 没有租约就停, 标签被别的会话占用就停, URL 变了就停, 回执不明就停. 它不会退回托管浏览器, 也不会猜另一个标签. 这条路上的动作只有 `@eN click` 和 `@eN fill`, 观察是交互引用和 `look --text`, 另有 `screenshot`, `eval`, 同源 `fetch` 和一组只读 CDP 方法. 每个命令在这条路上支持的选项见 `br schema <command>` 的 `data.user`.
+
+任务中断, 没来得及 `release` 时, 扩展在约 10 分钟没有操作后按分钟检查, 按同一套规则回收. 这期间你主动切到过的页面, 以及固定页面和正在播放音频的页面等受保护页面都会保留. 回收只作用于扩展路由, 不会关闭你的 Chrome 进程, 也不会清理不属于任何会话的历史标签, `--native` 前台接手不受这些规则影响. 不保证每种客户端都能检测到任务结束, 所以任务正常结束时仍然要主动 `release`.
 
 ## 路径三, 系统 Chrome 免扩展窗口 (`--native`)
 
@@ -173,7 +179,7 @@ Cursor, Codex, Claude Code 以及其他支持本地 stdio MCP 的工具都用同
 }
 ```
 
-`br mcp` 暴露的是用户 Chrome 桥接的 `browser_*` 工具, 走的是扩展模式的 `--user`. 托管 Agent Chrome 和 `--native` 都不在 MCP 里. 不支持 MCP 的工具直接执行 `br schema` 拿命令和参数契约, 或者直接跑 CLI. 配置里不需要写 Python 路径, 虚拟环境路径或 session socket.
+`br mcp` 暴露的是用户 Chrome 桥接的 `browser_*` 工具, 走的是扩展模式的 `--user`. 托管 Agent Chrome 和 `--native` 都不在 MCP 里. `browser_release` 默认按同一套规则回收, 传 `closeCreated: false` 保留本会话新建的页面. 不支持 MCP 的工具直接执行 `br schema` 拿命令和参数契约, 或者直接跑 CLI. 配置里不需要写 Python 路径, 虚拟环境路径或 session socket.
 
 ## 输出和失败
 
@@ -200,7 +206,7 @@ Cursor, Codex, Claude Code 以及其他支持本地 stdio MCP 的工具都用同
 
 任务结束时主动关闭本任务打开的页面和临时上下文. 对本任务创建且确认没有其他使用者的命名实例, 用 `br instance-down --name NAME` 停掉, 再用 `br instance-list` 复核.
 
-本地命令运行时和托管 Chrome 各自独立回收, 用户主 Chrome 永远不在回收范围内. 全部命令和参数用 `br schema` 查, `br schema <command>` 给出该命令的参数和互斥组, 查的过程不创建会话.
+本地命令运行时和托管 Chrome 各自独立回收, 用户主 Chrome 的进程永远不在回收范围内; 扩展模式只回收本会话新建的临时页, 见路径二. 全部命令和参数用 `br schema` 查, `br schema <command>` 给出该命令的参数和互斥组, 查的过程不创建会话.
 
 ## 贡献
 

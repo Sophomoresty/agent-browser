@@ -63,10 +63,12 @@ class NativeDriver:
         self.bridge.rpc('open',{**args,'url':tab['url'],'allowActive':True})
         return self.bridge.rpc('navigate',{**args,'url':url},timeout=timeout)
 
-    def release(self,close_created=False):
+    def release(self,close_created=None):
         results=[]
         for profile in self.bridge.rpc('profiles')['profiles']:
             if profile['connected']:
-                results.append(self.bridge.rpc('release',{'profileId':profile['id'],'sessionId':self.session_id,'closeCreated':close_created}))
+                args={'profileId':profile['id'],'sessionId':self.session_id}
+                if close_created is not None:args['closeCreated']=close_created
+                results.append(self.bridge.rpc('release',args))
         self.default_session_id=None
         return results

@@ -95,7 +95,7 @@ async function test() {
     headless: false,
     ignoreDefaultArgs: ["--disable-extensions"],
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension,
-           "--proxy-server=http://127.0.0.1:7890", "--disable-background-networking", "--no-first-run"],
+           "--proxy-server=http://127.0.0.1:7890", "--use-mock-keychain", "--disable-background-networking", "--no-first-run"],
   };
   browser = await chromium.launchPersistentContext(profile, options);
   const worker = browser.serviceWorkers()[0] || await browser.waitForEvent("serviceworker", {timeout: 10000});
@@ -112,6 +112,7 @@ async function test() {
   }
   const health = (await br(["--user", "doctor"])).data;
   assert.equal(health.ready, 1);
+  assert.equal(health.profiles[0].version,"3.1.0");
   const panel = await browser.newPage();
   try {
     await panel.goto(new URL("popup.html", worker.url()).toString());
@@ -177,7 +178,10 @@ async function test() {
   await page.goto(url + "changed");
   assert.equal((await br([...route, "do", old, "click", ...tab], 1)).failure.error_class, "url_changed");
   await br([...route, "go", url + "changed", ...tab]);
-  assert.equal((await br([...route, "release", ...tab, "--close-created"])).data.closed, 1);
+  assert.equal((await br([...route, "release", ...tab, "--close-created"], 1)).failure.error_class, "close_protected");
+  assert.equal((await br([...route, "release", ...tab])).data.closed, 0);
+  assert(!page.isClosed());
+  await page.close();
   const original = browser.pages()[0];
   await original.goto(url + "active");
   const current = (await br([...route, "tabs"])).data.tabs.find(t => t.active);
@@ -194,15 +198,66 @@ async function test() {
   assert(same.created && same.targetId !== current.targetId);
   const again = (await br([...route, "go", original.url()])).data;
   assert(!again.created && again.targetId === same.targetId);
-  assert.equal((await br([...route, "release", "--tab", same.targetId, "--close-created"])).data.closed, 1);
+  assert.equal((await br([...route, "release", "--tab", same.targetId])).data.closed, 1);
   assert.equal(duplicate.url(), original.url());
   assert.equal(browser.pages().length, 2);
+  const openTemp = async (part, selected=route, session) =>
+    (await br([...selected, "go", url+part, "--new-tab"], 0, session)).data;
+  const keep = await openTemp("keep");
+  assert.equal((await br([...route, "release", "--tab", keep.targetId, "--keep"])).data.closed, 0);
+  const viewed = await openTemp("viewed");
+  const firstTemp = await openTemp("one");
+  const secondTemp = await openTemp("two");
+  const separate = await openTemp("other",route,"other");
+  const anotherProfile = await openTemp("second",route2);
+  const focus = async tabId => worker.evaluate(id=>chrome.tabs.update(id,{active:true}),tabId);
+  await focus(viewed.tabId);
+  await focus(current.tabId);
+  const finished = (await br([...route,"release","--all"])).data;
+  assert(finished.verified && finished.released===3 && finished.closed===2);
+  assert.deepEqual(finished.closedIds.sort(),[firstTemp.tabId,secondTemp.tabId].sort());
+  const survivors = (await br([...route,"tabs"])).data.tabs;
+  assert(survivors.some(t=>t.tabId===viewed.tabId && !t.owned && !t.active));
+  assert(survivors.some(t=>t.tabId===keep.tabId && !t.owned));
+  assert(survivors.some(t=>t.tabId===separate.tabId && t.busy));
+  assert((await br([...route2,"tabs"])).data.tabs.some(t=>t.tabId===anotherProfile.tabId && t.owned));
+  assert.equal((await br([...route,"release","--all"],0,"other")).data.closed,1);
+  assert.equal((await br([...route2,"release","--all"])).data.closed,1);
+  for(const part of ["keep","viewed"])await browser.pages().find(p=>p.url()===url+part).close();
+  if(process.argv.includes("--idle")){
+    const started=Date.now();
+    const idle=await openTemp("abandoned");
+    const idlePage=browser.pages().find(p=>p.url()===url+"abandoned");
+    assert(idlePage && idle.created);
+    await idlePage.waitForEvent("close",{timeout:12*60*1000});
+    assert(Date.now()-started>=10*60*1000);
+    const afterIdle=(await br([...route,"tabs"])).data;
+    assert(!afterIdle.leases.length && !afterIdle.tabs.some(t=>t.tabId===idle.tabId));
+    assert.equal(browser.pages().length,2);
+    console.log(JSON.stringify({idleVerified:true,elapsedSeconds:Math.round((Date.now()-started)/1000)}));
+  }
   const final = (await br([...route, "tabs"])).data;
   assert(!final.tabs.some(t => t.owned) && !final.leases.length);
   assert.equal(outside.url(), url + "second-profile");
   assert.equal(await outside.locator("output").textContent(), "Waiting");
   const second = (await br([...route2,"tabs"])).data;
   assert(!second.tabs.some(t => t.owned) && !second.leases.length);
+
+  // End the real stdio client without calling browser_release. Only its new tab should disappear.
+  const mcp = spawn(python, ["-B","-m","agent_browser","mcp"],
+    {cwd:root, env:{...env,AB_DISABLE_RUNTIME:"1"}, stdio:["pipe","pipe","inherit"], timeout:25000});
+  const exited = once(mcp,"close");
+  const chunks = [];
+  mcp.stdout.on("data", chunk => chunks.push(chunk));
+  mcp.stdin.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{
+    name:"browser_open",arguments:{profileId:other.id,url:url+"mcp-cleanup",reuse:"never"}
+  }})+"\n");
+  assert.equal((await exited)[0],0);
+  const receipt = JSON.parse(Buffer.concat(chunks).toString()).result.structuredContent;
+  assert(receipt.created && receipt.id !== untouched.tabId && receipt.url === url+"mcp-cleanup");
+  const afterMcp = (await br([...route2,"tabs"])).data;
+  assert.deepEqual(afterMcp.tabs.map(t=>t.tabId),[untouched.tabId]);
+  assert(!afterMcp.tabs[0].busy && !afterMcp.tabs[0].owned && outside.url()===untouched.url);
 
   // A third independently installed profile must never inherit another profile's route.
   const thirdProfile = path.join(work, "third");
@@ -273,7 +328,7 @@ async function test() {
   await browser.tracing.stop({path: trace});
   assert(fs.statSync(trace).size > 1000);
   console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), bridge: health.profiles[0].version,
-    profiles: 3, reconnected: true, brokerRecovered: true, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
+    profiles: 3, reconnected: true, brokerRecovered: true, mcpEof: true, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
 }
 
 test().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {

@@ -32,7 +32,7 @@ _OPTIONS = {
     "fetch": ["--tab", "--max-chars"],
     "browser-cdp-command": ["--tab", "--params-json"],
     "screenshot": ["--tab", "--output", "-o", "--no-annotate"],
-    "release": ["--tab", "--close-created"],
+    "release": ["--tab", "--all", "--keep", "--close-created"],
     "web": ["--tag", "--trusted", "--out", "--chars"],
 }
 _CDP = {
@@ -63,6 +63,9 @@ def user_schema(command: str) -> dict:
         }
     if command == "do":
         schema["actions"] = ["click", "fill"]
+    if command == "release":
+        schema["cleanup"] = "Return borrowed tabs and close untouched session-created pages. --keep leaves pages open."
+        schema["conflicts"] = [["--tab", "--all"], ["--all", "--close-created"], ["--keep", "--close-created"]]
     if command == "browser-cdp-command":
         schema["methods"] = sorted(_CDP)
     return schema
@@ -78,6 +81,8 @@ def validate_user_args(args, argv: list[str]) -> str:
         return "empty --profile"
     if args.tab is not None and not re.fullmatch(r"[1-9][0-9]{0,9}", args.tab):
         return "--user requires a positive numeric tab ID"
+    if cmd == "release" and args.all and (args.tab or args.close_created):
+        return "use --all without --tab or --close-created"
     allowed = _COMMON.union(_OPTIONS.get(cmd, []))
     if getattr(args, "legacy_user_label", False):
         allowed.add("--label")
@@ -174,6 +179,16 @@ class UserPage:
     def save(self):
         state_db.write_session_state(state_db.USER_CHROME_STATE_KIND, self.state)
 
+    def inventory(self):
+        rows, live = chrome.inventory(self.pid)
+        # A list of web pages alone cannot prove that a lease went away. A tab
+        # could be on a non-web URL, or the extension could be an older build.
+        if live is not None and (stale := set(self.leases) - {str(t) for t in live}):
+            for tid in stale:
+                del self.leases[tid]
+            self.save()
+        return rows
+
     def bind(self, tid: int):
         self.tid = tid
         self.lease = self.leases.get(str(tid), {})
@@ -181,6 +196,8 @@ class UserPage:
 
     def open(self, args):
         pinned = args.tab
+        if self.leases:
+            self.inventory()
         if not pinned and not getattr(args, "new_tab", False):
             digest = chrome.url_digest(args.url)
             matches = [tid for tid, lease in self.leases.items() if lease.get("urlDigest") == digest]
@@ -195,6 +212,12 @@ class UserPage:
         self.url = result["expectedUrl"]
         self.save()
         self.proof.update(acquired=True, created=result["created"], url=self.url)
+        prefix = f"br --session-id {shlex.quote(SESSION_ID)} --user --profile {shlex.quote(self.pid)}"
+        self.proof["cleanup"] = {
+            "command": f"{prefix} release --tab {tid}",
+            "finish": f"{prefix} release --all",
+            "verify": f"{prefix} tabs",
+        }
 
     def select(self, args, action: str):
         if not args.tab and len(self.leases) != 1:
@@ -213,7 +236,7 @@ class UserPage:
             self.save()
             raise
 
-    def release(self, close: bool):
+    def release(self, close: bool | None):
         result = chrome.release_tab(self.pid, self.tid, self.lease, close)
         self.leases.pop(str(self.tid), None)
         self.save()
@@ -273,7 +296,12 @@ class UserPage:
         result = self.op(action, ref=ref, **({"value": value} if action == "fill" else {}))
         if action == "click" and isinstance(result.get("openedTab"), dict):
             tid = chrome.record_lease(self.leases, result["openedTab"])
-            self.proof["openedTab"] = {"tabId": tid, "targetId": str(tid), "url": result["openedTab"]["expectedUrl"]}
+            self.proof["openedTab"] = {
+                "tabId": tid,
+                "targetId": str(tid),
+                "url": result["openedTab"]["expectedUrl"],
+                "created": result["openedTab"]["created"],
+            }
         elif result.get("clicked" if action == "click" else "filled") is not True:
             raise UserError(action + "_unconfirmed", action)
         self.confirm(action)
@@ -308,12 +336,19 @@ class UserPage:
     def run(self, args, action: str):
         from .security import check_domain
 
+        if action == "release" and getattr(args, "all", False):
+            self.proof.update(chrome.release_all(self.pid, keep=args.keep))
+            self.leases.clear()
+            self.save()
+            return
         if action in {"go", "open"}:
             self.open(args)
         else:
             self.select(args, action)
         if action == "release":
-            self.release(getattr(args, "close_created", False))
+            self.release(
+                True if getattr(args, "close_created", False) else False if getattr(args, "keep", False) else None
+            )
             return
         if args.allow_domains and not check_domain(self.url, args.allow_domains.split(","))["allowed"]:
             raise UserError("policy_violation", "domain")
@@ -384,6 +419,10 @@ def _failure(phase: str, proof: dict, exc: UserError) -> int:
     steps = {"command": recovery}
     if exc.code == "bridge_missing":
         steps["command"] = "agent-browser setup"
+    elif exc.code == "extension_reload_required":
+        steps.update(
+            command="br setup", action="reload_extension", settingsUrl="chrome://extensions/", verify="br doctor --user"
+        )
     elif exc.code in {"no_profile", "profile_offline", "profile_paused", "broker_offline"}:
         steps.update(
             action="check_extension",
@@ -418,13 +457,14 @@ def cmd_web(args) -> int:
         else:
             pid = chrome.select_profile(rows, args.profile)
             proof["profileId"] = pid
-            if action in {"tabs", "list-tabs"}:
-                proof["tabs"] = chrome.public_tabs(chrome.tabs(pid))
-                proof["leases"] = list(state_db.user_state().get("profiles", {}).get(pid, {}))
-            else:
-                STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with session_guard():
-                    UserPage(pid, proof).run(args, action)
+            STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with session_guard():
+                page = UserPage(pid, proof)
+                if action in {"tabs", "list-tabs"}:
+                    proof["tabs"] = chrome.public_tabs(page.inventory())
+                    proof["leases"] = list(page.leases)
+                else:
+                    page.run(args, action)
     except UserError as exc:
         return _failure(phase, proof, exc)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:

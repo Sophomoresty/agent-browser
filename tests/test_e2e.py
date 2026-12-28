@@ -395,9 +395,45 @@ def test_background_expiry_without_a_follow_up_command(ab, managed, local_site, 
     assert not ab("tabs")["data"].get("contexts")
 
 
+def _disconnect_named_window(state, name, port, monkeypatch):
+    """Leave a real blank and a detached CDP context without bringing a window to the front."""
+    from agent_browser import bridge_reaper, browser_context, context_store, instances, state_db, visibility
+
+    for module in (bridge_reaper, state_db, instances):
+        monkeypatch.setattr(module, "STATE_DIR", state)
+    monkeypatch.setattr(state_db, "STATE_DB_FILE", state / "state.sqlite3")
+    monkeypatch.setattr(instances, "INSTANCES_FILE", state / "instances.json")
+    entry = instances.load_instances()[name]
+    assert entry["port"] == port and browser_context.endpoint(port) == entry["browser_id"]
+    # Fail just after Chrome creates the actual target. No OS activation or hiding.
+    monkeypatch.setattr(visibility, "_cdp", lambda *a, **kw: {"ok": False, "error": "lost window reply"})
+    result = instances.set_instance_visible(name, visible=True)
+    assert not result["ok"] and instances.load_instances()[name].get("window_target_id")
+    with bridge_reaper.command_guard(port, record=True, exclusive=True), browser_context.browser(port) as client:
+        lease = context_store.pending(port, entry["browser_id"], 60)
+        cid = client.call("Target.createBrowserContext", disposeOnDetach=True)["browserContextId"]
+        assert context_store.publish(lease, context_id=cid)
+        tab = client.call("Target.createTarget", url="about:blank", background=True, browserContextId=cid)["targetId"]
+        state_db.upsert_lease(
+            {
+                "port": port,
+                "contextId": cid,
+                "targetId": tab,
+                "leaseId": "child",
+                "owner": "session-" + context_store.SESSION_ID,
+            }
+        )
+        context_store.closing(context_store.require(cid, port))
+        assert cid in client.ids()
+        browser_context.reconcile_disconnected(port)
+        assert context_store.require(cid, port)["error"] == "context_closing"
+    # Disconnecting this client triggers Chrome's disposeOnDetach without a follow-up CLI call.
+
+
 @pytest.mark.skipif(sys.platform != "darwin" or os.environ.get("AB_E2E") != "1", reason="opt-in macOS named Chrome")
 @pytest.mark.parametrize("ab", [{"AB_MANAGED_IDLE_SHUTDOWN": "3", "AB_PRIMARY_LEASE_TTL": "5"}], indirect=True)
-def test_named_instance_expires_without_another_command(ab, tmp_path):
+@pytest.mark.parametrize("scenario", ["idle", "disconnected"])
+def test_named_instance_expires_without_another_command(ab, tmp_path, monkeypatch, scenario):
     import fcntl
     import time
 
@@ -417,7 +453,10 @@ def test_named_instance_expires_without_another_command(ab, tmp_path):
         profile = Path(data["profile"])
         assert profile.is_relative_to(tmp_path) and not data["headless"]
         assert ab("instance-list")["data"]["instances"][0]["tabs"] == 0
-        ab("go", fixture.as_uri(), "--label", name)
+        if scenario == "disconnected":
+            _disconnect_named_window(state, name, data["port"], monkeypatch)
+        else:
+            ab("go", fixture.as_uri(), "--label", name)
         deadline = time.monotonic() + 18
         while name in json.loads(registry.read_text()) and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -425,6 +464,10 @@ def test_named_instance_expires_without_another_command(ab, tmp_path):
         assert profile.is_dir() and cdp.version(data["port"]) is None
         with (state / "instance-reaper.lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if scenario == "disconnected":
+            from agent_browser import context_store, state_db
+
+            assert not context_store.owned(data["port"]) and not state_db.read_leases(port=data["port"])["leases"]
         assert not ab("instance-list")["data"]["instances"]
     finally:
         if registry.exists() and name in json.loads(registry.read_text()):

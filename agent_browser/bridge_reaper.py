@@ -136,15 +136,17 @@ def _has_leases(chrome_port: int, bridge_port: int) -> bool:
         return True
 
 
-def _reap_expired(port: int) -> None:
+def _reap_expired(port: int) -> bool:
     try:
+        from .browser_context import reconcile_disconnected
         from .target_lifecycle import gc_orphan_leases
 
-        gc_orphan_leases(port, owner=None)
+        reconcile_disconnected(port)
+        return bool(gc_orphan_leases(port, owner=None)["ok"])
     except Exception:
         # The next normal CLI observation can retry cleanup. Ownership errors
         # must never turn into an unconditional process kill.
-        return
+        return False
 
 
 def _stop_if_idle(chrome_port: int, bridge_port: int, stamp: float) -> bool:

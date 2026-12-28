@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from collections.abc import Callable
 from typing import Any
 
 from . import cdp
@@ -211,6 +212,8 @@ def ensure_bridge(
             key = "show" if visible else "hide"
             state[key] = set_chrome_visible(chrome_port, visible=visible)
             if not state[key].get("ok"):
+                if state["launched"] and state["ok"]:
+                    schedule(chrome_port, port)
                 return {**state, "ok": False, "error": "visibility_failed"}
         if state.get("ok"):
             state.setdefault("user_visible", visible)
@@ -263,5 +266,7 @@ def _prune_startup_tabs(port: int, tabs_now: list[dict[str, Any]] | None = None)
     return result
 
 
-def set_chrome_visible(port: int = CHROME_PORT, *, visible: bool) -> dict[str, Any]:
-    return chrome_visibility_state(port=port, visible=visible)
+def set_chrome_visible(
+    port: int = CHROME_PORT, *, visible: bool, on_created: Callable[[str], None] | None = None
+) -> dict[str, Any]:
+    return chrome_visibility_state(port=port, visible=visible, on_created=on_created)

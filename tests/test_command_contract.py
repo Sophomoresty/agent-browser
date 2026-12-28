@@ -87,6 +87,26 @@ def test_window_failure_preserves_visibility_preference(monkeypatch, visible):
     assert not bridge.ensure_bridge(1, visible=visible)["ok"]
 
 
+def test_failed_visibility_still_schedules_cleanup_for_new_browser(monkeypatch):
+    from agent_browser import bridge, bridge_reaper
+
+    calls = []
+    versions = iter([None, None, {"Browser": "test"}, {"Browser": "test"}])
+    monkeypatch.setattr(cdp, "version", lambda port: next(versions))
+    monkeypatch.setattr(cdp, "tabs", lambda port: [])
+    monkeypatch.setattr(bridge, "_windows_extension_dir", lambda: {})
+    monkeypatch.setattr(bridge, "_prune_startup_tabs", lambda *a: None)
+    monkeypatch.setattr(bridge, "IS_DARWIN", True)
+    monkeypatch.setattr(bridge, "extension_port_unhealthy", lambda port: False)
+    monkeypatch.setattr(bridge.proxy_state, "get_proxy", lambda: None)
+    monkeypatch.setattr(bridge, "launch_chrome", lambda *a, **kw: {"ok": True})
+    monkeypatch.setattr(bridge, "start_shim", lambda *a: {"ok": True})
+    monkeypatch.setattr(bridge, "set_chrome_visible", lambda *a, **kw: {"ok": False})
+    monkeypatch.setattr(bridge_reaper, "schedule", lambda *a: calls.append(a))
+    assert bridge.ensure_bridge(7772, chrome_port=7771, visible=False)["error"] == "visibility_failed"
+    assert calls == [(7771, 7772)]
+
+
 @pytest.mark.parametrize(
     "argv", [["go", "--label=", "about:blank"], ["eval", "--tab=", "1"], ["web", "--label", "missing", "read"]]
 )

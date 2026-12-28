@@ -7,15 +7,6 @@ import subprocess
 import time
 
 from . import bridge_reaper, cdp, context_store, instances
-from .target_lifecycle import gc_orphan_leases
-
-
-def _ready_to_stop(port: int) -> bool:
-    # Background extension workers and browser UI targets are not windows. Never
-    # stop a browser that still has an unleased page, e.g. a user-opened tab.
-    rows = cdp.tab_snapshot(port)
-    background = {"service_worker", "background_page", "shared_worker", "worker", "browser_ui"}
-    return rows is not None and all(row.get("type") in background for row in rows)
 
 
 def _sweep(entries: dict, name: str, since: float | None, info: dict | None) -> float | None:
@@ -33,11 +24,13 @@ def _sweep(entries: dict, name: str, since: float | None, info: dict | None) -> 
         return None
     if bridge_reaper._has_leases(port, port):
         context_store.reconcile_browser(port, current_id=entry["browser_id"])
-        result = gc_orphan_leases(port, owner=None)
-        if not result["ok"] or bridge_reaper._has_leases(port, port):
+        if not bridge_reaper._reap_expired(port) or bridge_reaper._has_leases(port, port):
+            if entry.get("window_target_id"):
+                # Notice a manual takeover even while another lease keeps the instance alive.
+                instances._window_empty(entries, name)
             return None
         since = None
-    if not _ready_to_stop(port):
+    if not instances._window_empty(entries, name):
         return None
 
     # A new instance starts its clock at publication. An existing one starts it
@@ -46,14 +39,17 @@ def _sweep(entries: dict, name: str, since: float | None, info: dict | None) -> 
     stamp = bridge_reaper._marker(port).stat().st_mtime
     since = max(now if since is None else since, stamp)
     # A later launch may use a different timeout from the shared worker's parent.
-    if now - since < entry.get("idle_shutdown_sec", bridge_reaper.idle_seconds()):
+    delay = entry.get("idle_shutdown_sec", bridge_reaper.idle_seconds())
+    if now - since < delay:
         return since
     if not instances._matches_instance(entry, port, cdp.version(port)):
         return None
-    if bridge_reaper._has_leases(port, port) or not _ready_to_stop(port):
+    result = instances._stop_registered(entries, name, only_if_idle=True)
+    if result["ok"] or result.get("error") == "instance_busy":
         return None
-    result = instances._stop_registered(entries, name)
-    return None if result["ok"] else now
+    # A failed identity or shutdown check must not run ps/pgrep every second
+    # when the caller requested immediate shutdown.
+    return now + max(0.0, bridge_reaper.DEFAULT_IDLE_SECONDS - delay)
 
 
 @instances._registry_write

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 
-from agent_browser import bridge, bridge_extension, browser_context, cdp, live, state_db
+from agent_browser import bridge, bridge_extension, bridge_reaper, browser_context, cdp, live, state_db
 from agent_browser.config import CHROME_PORT
 from agent_browser.envelope import emit, fail, make
 
@@ -149,39 +149,28 @@ def cmd_bridge_health(args: argparse.Namespace) -> int:
 def cmd_chrome_visibility(args: argparse.Namespace) -> int:
     command = getattr(args, "command", "chrome-hide")
     visible = command == "chrome-show"
-    label = getattr(args, "label", None)
-    port = CHROME_PORT
-    if label:
-        from agent_browser.instances import load_instances, running_port_for_label
+    label = getattr(args, "label", None) or "managed"
+    named = label != "managed"
+    if named:
+        from agent_browser.instances import set_instance_visible
 
-        instance_port = running_port_for_label(label)
-        if instance_port:
-            if load_instances().get(label, {}).get("headless"):
-                return fail(
-                    command,
-                    "headless instance has no window",
-                    error_class="headless_instance",
-                    recovery="br instance-list",
-                )
-            port = instance_port
-        elif label != "managed":
-            return fail(
-                command,
-                f"no running instance for label '{label}'",
-                error_class="instance_not_running",
-                recovery="br instance-list",
-            )
-    result = bridge.set_chrome_visible(port, visible=visible)
+        result = set_instance_visible(label, visible=visible)
+        error = result.get("error")
+        if error in {"headless_instance", "instance_not_running", "instance_busy"}:
+            return fail(command, error, error_class=error, recovery="br instance-list")
+    else:
+        with bridge_reaper.command_guard(record=True):
+            result = bridge.set_chrome_visible(CHROME_PORT, visible=visible)
+            if result.get("ok"):
+                bridge._persist_user_visible(visible)
     ok = bool(result.get("ok"))
-    if ok and port == CHROME_PORT:
-        bridge._persist_user_visible(visible)
     failure = (
         None
         if ok
         else {
             "error_class": "chrome_window_not_found",
             "symptoms": [str(result.get("error") or "managed Chrome window not found")],
-            "recovery": {"command": "br bridge-up"},
+            "recovery": {"command": "br instance-list" if named else "br bridge-up"},
         }
     )
     summary = ("chrome shown" if visible else "chrome hidden") if ok else "chrome visibility failed"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Callable
 from typing import Any
 
 from . import cdp
@@ -24,7 +26,9 @@ def _cdp(ws: str, method: str, params: dict[str, Any] | None = None, *, timeout:
     return cdp.node_cdp_call(ws, method, params or {}, timeout=timeout)
 
 
-def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
+def chrome_visibility_state(
+    *, port: int, visible: bool, on_created: Callable[[str], None] | None = None
+) -> dict[str, Any]:
     """Show or hide the managed Chrome window via CDP `Browser.setWindowBounds`.
 
     Two-step protocol (verified stable):
@@ -45,11 +49,30 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
     if snapshot is None:
         return {"ok": False, "error": "tab_list_unavailable"}
     pages = [t for t in snapshot if t.get("type") == "page"]
-    if not pages and IS_DARWIN:
-        # Explicit window management before the first navigation needs a window.
-        created = cdp.new_tab(port)
-        if created.get("ok"):
+    pid = None
+    if IS_DARWIN:
+        from .darwin_chrome import set_app_foreground
+        from .instances import _port_process
+
+        pid, _ = _port_process(port)
+        if not pid:
+            return {"ok": False, "error": "window_owner_unavailable", "port": port}
+        if not pages and not visible:
+            # Hiding a windowless app requires no window or temporary page.
+            try:
+                result = set_app_foreground(False, pid=pid)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return {"ok": False, "error": type(exc).__name__}
+            return {**result, "verified": bool(result.get("ok") and result.get("hidden"))}
+        if not pages:
+            created = cdp.new_tab(port)
+            if not created.get("ok"):
+                return created
             pages = [created["tab"]]
+            if on_created:
+                # Publish before any slow window RPC. An interrupted caller can
+                # leave this target behind even when the window never appeared.
+                on_created(pages[0]["id"])
     if not pages:
         return {
             "ok": False,
@@ -57,6 +80,13 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
             "error": "no page target found; Chrome has no tabs yet",
             "transport": "cdp",
         }
+    try:
+        return _set_window_bounds(ws, pages, visible, pid)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": type(exc).__name__}
+
+
+def _set_window_bounds(ws: str, pages: list[dict], visible: bool, pid: int | None) -> dict[str, Any]:
     target_id = str(pages[0].get("id") or "")
 
     win_resp = _cdp(ws, "Browser.getWindowForTarget", {"targetId": target_id} if target_id else None)
@@ -78,14 +108,6 @@ def chrome_visibility_state(*, port: int, visible: bool) -> dict[str, Any]:
             "transport": "cdp",
             "raw": win_resp,
         }
-
-    pid = None
-    if IS_DARWIN:
-        from .instances import _port_process
-
-        pid, _ = _port_process(port)
-        if not pid:
-            return {"ok": False, "error": "window_owner_unavailable", "port": port}
 
     def _darwin_foreground(show: bool) -> dict[str, Any] | None:
         if not IS_DARWIN:

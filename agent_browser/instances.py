@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 import time
 from functools import wraps
@@ -200,9 +201,27 @@ def _instance_up_darwin(
     }
     save_instances(instances)
     if not visible and not headless:
-        hidden = bridge.set_chrome_visible(port, visible=False)
+        try:
+            hidden = bridge.set_chrome_visible(port, visible=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            hidden = {"ok": False, "error": type(exc).__name__}
         if not hidden.get("ok"):
-            return {"ok": False, "error": "visibility_failed", "name": name, "port": port, "running": True}
+            # instance_up already owns the registry. Do not re-enter instance_down
+            # or close a page that appeared during the failed launch.
+            try:
+                with bridge_reaper.command_guard(port, exclusive=True):
+                    stopped = _stop_registered(instances, name, only_if_idle=True)
+            except BlockingIOError:
+                stopped = {"ok": False, "error": "instance_busy"}
+            return {
+                "ok": False,
+                "error": "visibility_failed",
+                "name": name,
+                "port": port,
+                "running": not stopped["ok"],
+                "visibility": hidden,
+                "cleanup": stopped,
+            }
     return {
         "ok": True,
         "name": name,
@@ -354,6 +373,51 @@ def instance_up(
 
 
 @_registry_write
+def set_instance_visible(name: str, *, visible: bool) -> dict[str, Any]:
+    """Serialize the window change and publication of any new blank target with shutdown."""
+    entries = load_instances()
+    entry = entries.get(name, {})
+    port = entry.get("port")
+    if not port:
+        return {"ok": False, "error": "instance_not_running"}
+    try:
+        with bridge_reaper.command_guard(port, record=True, exclusive=True):
+            if not _matches_instance(entry, port, cdp.version(port)):
+                return {"ok": False, "error": "instance_not_running"}
+            if entry.get("headless"):
+                return {"ok": False, "error": "headless_instance"}
+            if IS_DARWIN and entry.get("browser_id"):
+                bridge_reaper.schedule_instances()
+
+            def remember(target: str) -> None:
+                entry["window_target_id"] = target
+                save_instances(entries)
+
+            return bridge.set_chrome_visible(port, visible=visible, on_created=remember)
+    except BlockingIOError:
+        return {"ok": False, "error": "instance_busy"}
+
+
+def _window_empty(entries: dict, name: str) -> bool:
+    """Only a blank belonging to this exact chrome-show may expire with the process."""
+    entry = entries[name]
+    rows = cdp.tab_snapshot(entry["port"])
+    if rows is None:
+        return False
+    target = entry.get("window_target_id")
+    if target:
+        page = next((row for row in rows if row.get("id") == target), None)
+        if page and page.get("type") == "page" and page.get("url") == "about:blank":
+            rows = [row for row in rows if row is not page]
+        else:
+            # A navigated page has been taken over, even if it later goes back.
+            del entry["window_target_id"]
+            save_instances(entries)
+    background = {"service_worker", "background_page", "shared_worker", "worker", "browser_ui"}
+    return all(row.get("type") in background for row in rows)
+
+
+@_registry_write
 def instance_down(name: str) -> dict[str, Any]:
     instances = load_instances()
     if name not in instances:
@@ -367,7 +431,7 @@ def instance_down(name: str) -> dict[str, Any]:
     return _stop_registered(instances, name)
 
 
-def _stop_registered(instances: dict[str, Any], name: str) -> dict[str, Any]:
+def _stop_registered(instances: dict[str, Any], name: str, *, only_if_idle: bool = False) -> dict[str, Any]:
     """Stop a verified process while the registry is locked. Keep its profile directory."""
     entry = instances[name]
     port = entry.get("port")
@@ -381,6 +445,8 @@ def _stop_registered(instances: dict[str, Any], name: str) -> dict[str, Any]:
                 entry.get("browser_id") and not _matches_instance(entry, port, info)
             ):
                 return {"ok": False, "error": "instance_profile_mismatch", "name": name}
+            if only_if_idle and (bridge_reaper._has_leases(port, port) or not _window_empty(instances, name)):
+                return {"ok": False, "error": "instance_busy", "name": name}
         if IS_DARWIN and not info:
             # A temporary CDP outage or a recycled port is not permission to signal a process.
             launch = bridge.chrome_launch_diagnostics(port)
@@ -541,8 +607,6 @@ def _port_process(port: int | None) -> tuple[int | None, float | None]:
     if not port:
         return None, None
     try:
-        import subprocess
-
         out = subprocess.run(
             ["lsof", "-ti", f"tcp:{int(port)}", "-sTCP:LISTEN"],
             capture_output=True,
@@ -556,8 +620,6 @@ def _port_process(port: int | None) -> tuple[int | None, float | None]:
         return None, None
     cpu = None
     try:
-        import subprocess
-
         out = subprocess.run(
             ["ps", "-o", "pcpu=", "-p", str(pid)],
             capture_output=True,

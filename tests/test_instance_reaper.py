@@ -8,8 +8,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_browser import bridge_reaper, cdp, context_route, context_store, instance_reaper, instances, state_db
+from agent_browser import (
+    bridge_reaper,
+    browser_context,
+    cdp,
+    context_route,
+    context_store,
+    instance_reaper,
+    instances,
+    state_db,
+    visibility,
+)
 from agent_browser import target_lifecycle as targets
+from agent_browser.commands.bridge_cmds import cmd_chrome_visibility
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX file locks")
 PORT = 19231
@@ -192,6 +203,123 @@ def test_observation_does_not_postpone_shutdown(lab):
     assert not lab.tick()
 
 
+@pytest.mark.parametrize("command", ["chrome-show", "chrome-hide"])
+def test_window_commands_hold_port_guard_and_refresh_activity(lab, monkeypatch, command):
+    def change(port, *, visible, on_created):
+        assert port == PORT and visible == (command == "chrome-show")
+        with pytest.raises(BlockingIOError), bridge_reaper.command_guard(port, exclusive=True):
+            pytest.fail("reaper could acquire a port while changing its window")
+        return {"ok": True}
+
+    monkeypatch.setattr(instances.bridge, "set_chrome_visible", change)
+    args = SimpleNamespace(command=command, label="alpha", func=cmd_chrome_visibility)
+    assert context_route.dispatch(args) == 0
+    assert bridge_reaper._marker(PORT).stat().st_mtime > 100
+
+
+def test_windowless_hide_does_not_create_a_page(lab, monkeypatch):
+    monkeypatch.setattr(visibility, "IS_DARWIN", True)
+    monkeypatch.setattr(cdp, "new_tab", lambda p: pytest.fail("unowned page"))
+    calls = []
+    monkeypatch.setattr(
+        "agent_browser.darwin_chrome.set_app_foreground",
+        lambda show, pid: calls.append((show, pid)) or {"ok": True, "hidden": True},
+    )
+    result = visibility.chrome_visibility_state(port=PORT, visible=False)
+    assert result["ok"] and result["verified"] and calls == [(False, 400)]
+    lab.now = 104
+    assert not lab.tick() and lab.stopped == [PORT]
+
+
+@pytest.mark.parametrize("case", ["blank", "another-blank", "navigated", "failed", "interrupted"])
+def test_only_the_tool_created_untouched_window_can_expire(lab, monkeypatch, case):
+    monkeypatch.setattr(visibility, "IS_DARWIN", True)
+    monkeypatch.setattr("agent_browser.darwin_chrome.set_app_foreground", lambda *a, **k: {"ok": True})
+    page = {"id": "created", "type": "page", "url": "about:blank"}
+
+    def create(port):
+        lab.tabs[port].append(page)
+        return {"ok": True, "tab": page}
+
+    def call(ws, method, params=None, **kwargs):
+        if case == "interrupted":
+            raise KeyboardInterrupt
+        result = {"windowId": 1, "bounds": {"windowState": "normal"}}
+        return {"ok": case != "failed", "response": {"result": result}}
+
+    monkeypatch.setattr(cdp, "new_tab", create)
+    monkeypatch.setattr(visibility, "_cdp", call)
+    args = SimpleNamespace(command="chrome-show", label="alpha", func=cmd_chrome_visibility)
+    if case == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            context_route.dispatch(args)
+    else:
+        assert context_route.dispatch(args) == (1 if case == "failed" else 0)
+    lab.now = bridge_reaper._marker(PORT).stat().st_mtime + 1
+    assert lab.tick() and not lab.stopped
+    if case == "another-blank":
+        lab.tabs[PORT].append({**page, "id": "manual"})
+    if case == "navigated":
+        lab.claim("sibling", ttl=5)
+        page["url"] = "https://example.test/"
+        assert lab.tick() and not lab.stopped
+        page["url"] = "about:blank"
+    lab.now += 10
+    if case in {"another-blank", "navigated"}:
+        assert lab.tick() and not lab.stopped
+        lab.now += 10
+        assert lab.tick() and not lab.stopped
+    else:
+        assert not lab.tick() and lab.stopped == [PORT]
+
+
+def test_failed_stop_does_not_spin_with_zero_idle_delay(lab, monkeypatch):
+    lab.idle = 0
+    attempts = []
+    monkeypatch.setattr(
+        instances.bridge,
+        "_terminate_stale_managed_chrome",
+        lambda port: attempts.append(port) or {"ok": False, "port_alive": True},
+    )
+    assert lab.tick() and attempts == [PORT]
+    lab.now += 5
+    assert lab.tick() and attempts == [PORT]
+    lab.now += 60
+    assert lab.tick() and attempts == [PORT, PORT]
+
+
+@pytest.mark.parametrize("case", ["empty", "user", "unknown", "busy"])
+def test_failed_hidden_launch_rolls_back_only_proven_empty_instance(lab, monkeypatch, tmp_path, case):
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(instances, "HOME", tmp_path)
+    monkeypatch.setattr(instances.bridge, "find_chrome_binary", lambda: tmp_path / "chrome")
+    monkeypatch.setattr(instances.bridge, "posix_spawn_chrome", lambda *a: None)
+    monkeypatch.setattr(instances.bridge, "_load_unpacked_via_cdp", lambda *a: [{"ok": True}])
+    monkeypatch.setattr(instances.bridge, "set_extension_health", lambda *a, **k: None)
+    monkeypatch.setattr(instances.bridge, "set_chrome_visible", lambda *a, **k: {"ok": False})
+    monkeypatch.setattr(cdp, "wait_version", lambda p, **k: lab.identity[p])
+    monkeypatch.setattr(instances, "_matches_profile", lambda *a: True)
+    if case == "unknown":
+        lab.tabs[PORT] = None
+    if case == "user":
+        lab.tabs[PORT].append({"id": "user", "type": "page", "url": "about:blank"})
+    with bridge_reaper.command_guard(PORT) if case == "busy" else nullcontext():
+        result = instances._instance_up_darwin(
+            name="alpha",
+            port=PORT,
+            visible=False,
+            stealth=False,
+            proxy=None,
+            instances={},
+            ext_dest=tmp_path,
+            ext_path=str(tmp_path),
+        )
+    assert not result["ok"] and result["error"] == "visibility_failed"
+    assert result["running"] == ("alpha" in instances.load_instances()) == (case != "empty")
+    assert lab.stopped == ([PORT] if case == "empty" else [])
+
+
 def test_keep_new_page_that_appears_during_final_check(lab, monkeypatch):
     lab.now = 104
     replies = iter([[], [{"type": "page", "id": "manual"}]])
@@ -255,6 +383,38 @@ def test_abandoned_creation_expires_but_current_browser_context_is_kept(lab):
     assert lab.tick() and not lab.stopped
     with state_db.read_connection() as conn:
         assert [r[0] for r in conn.execute("SELECT lease_id FROM context_leases")] == [active]
+
+
+@pytest.mark.parametrize("state", ["closing", "expired"])
+def test_lost_keeper_is_reconciled_only_after_proof_of_disposal(lab, monkeypatch, state):
+    key = context_store.pending(PORT, "/devtools/browser/one", 60)
+    assert context_store.publish(key, context_id="lost")
+    state_db.upsert_lease(
+        {
+            "owner": "session-" + context_store.SESSION_ID,
+            "port": PORT,
+            "leaseId": "L",
+            "targetId": "T",
+            "contextId": "lost",
+        }
+    )
+    if state == "closing":
+        context_store.closing(context_store.require("lost", PORT))
+    else:
+        with state_db.transaction() as conn:
+            conn.execute("UPDATE context_leases SET updated_at=0 WHERE lease_id=?", (key,))
+    monkeypatch.setattr(browser_context.Browser, "__init__", lambda self, p, b: None)
+    monkeypatch.setattr(browser_context.Browser, "close", lambda self: None)
+    replies = iter([{}, {"browserContextIds": ["lost"]}, {"browserContextIds": []}])
+    monkeypatch.setattr(browser_context.Browser, "call", lambda self, method: next(replies))
+    lab.now = 200
+    for _ in range(2):
+        assert lab.tick() and not lab.stopped
+        assert context_store.owned(PORT) and state_db.read_leases(port=PORT)["leases"]
+    assert lab.tick() and not lab.stopped
+    assert not context_store.owned(PORT) and not state_db.read_leases(port=PORT)["leases"]
+    lab.now += 4
+    assert not lab.tick() and lab.stopped == [PORT] and not lab.closed
 
 
 def test_explicit_exit_removes_only_that_instances_page_state(lab):

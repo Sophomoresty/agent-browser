@@ -54,7 +54,7 @@ def test_backend_failure_is_not_reported_as_ok(monkeypatch, capsys, persisted):
 
 
 def test_unknown_label_fails_without_touching_chrome(monkeypatch, capsys, persisted):
-    monkeypatch.setattr("agent_browser.instances.running_port_for_label", lambda label: None)
+    monkeypatch.setattr("agent_browser.instances.load_instances", lambda: {})
     monkeypatch.setattr(bridge, "set_chrome_visible", lambda *a, **k: pytest.fail("chrome must not be touched"))
     code, out = _run(capsys, "chrome-show", label="ghost")
     assert code != 0 and out["failure"]["error_class"] == "instance_not_running"
@@ -63,9 +63,11 @@ def test_unknown_label_fails_without_touching_chrome(monkeypatch, capsys, persis
 
 def test_instance_window_uses_its_port_and_leaves_user_visible_alone(monkeypatch, capsys, persisted):
     calls = []
-    monkeypatch.setattr("agent_browser.instances.running_port_for_label", lambda label: 19231)
+    monkeypatch.setattr("agent_browser.instances.load_instances", lambda: {"us": {"port": 19231}})
+    monkeypatch.setattr("agent_browser.instances.cdp.version", lambda p: {"Browser": "test"})
+    monkeypatch.setattr("agent_browser.instances._matches_profile", lambda e, p: p == 19231)
     monkeypatch.setattr(
-        bridge, "set_chrome_visible", lambda port, *, visible: calls.append((port, visible)) or {"ok": True}
+        bridge, "set_chrome_visible", lambda port, *, visible, **kw: calls.append((port, visible)) or {"ok": True}
     )
     code, out = _run(capsys, "chrome-show", label="us")
     assert code == 0 and out["ok"] is True

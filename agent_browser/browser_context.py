@@ -183,6 +183,29 @@ def in_use(port: int) -> bool:
     return any(r["context_id"] in active for r in rows)
 
 
+def reconcile_disconnected(port: int) -> None:
+    """Drop abandoned leases after Chrome confirms that their contexts are gone."""
+    from agent_browser import state_db
+
+    with state_db.read_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM context_leases WHERE port=? AND context_id IS NOT NULL "
+            "AND (error='context_closing' OR updated_at + ttl_sec <= ?)",
+            (port, time.time()),
+        ).fetchall()
+    if not rows:
+        return
+    # disposeOnDetach closes the context when a keeper loses its connection.
+    # A timeout, invalid inventory or a still-live ID cannot prove disposal.
+    with browser(port) as client:
+        active = client.ids()
+    for row in rows:
+        if row["context_id"] in active:
+            continue
+        with store.session_guard(row["session_id"], blocking=False):
+            store.forget(row)
+
+
 def inventory(port: int) -> tuple[dict[str, dict], set[str]]:
     with browser(port) as client:
         # Take target snapshot first, then classify the non-default contexts.

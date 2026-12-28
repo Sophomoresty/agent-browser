@@ -19,4 +19,12 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: make ci
       - run: make build
-      - run: uvx --isolated --from dist/*.whl br self-test
+      - name: Test the wheel with locked runtime dependencies
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/wheel-test
+          UV_OFFLINE: "1"
+        run: |
+          uv sync --locked --no-dev --no-install-project
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" dist/*.whl
+          uv pip check --python "$UV_PROJECT_ENVIRONMENT/bin/python"
+          "$UV_PROJECT_ENVIRONMENT/bin/br" self-test

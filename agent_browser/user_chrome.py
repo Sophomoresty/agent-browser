@@ -65,7 +65,20 @@ def call(method: str, **args) -> dict:
         # Messages may contain a page's text, parameters or JavaScript exceptions.
         code = str(getattr(exc, "code", "bridge_failed"))
         raise UserError(code.lower() if re.fullmatch(r"[A-Z_]{2,48}", code) else "bridge_failed", method) from exc
-    if not isinstance(result, dict) or result.get("isError"):
+    if not isinstance(result, dict):
+        raise UserError("bridge_failed", method)
+    data = result.get("structuredContent")
+    if result.get("isError"):
+        # A partial batch has a receipt. Validate it against fresh inventory
+        # before accepting any of its IDs or changing the local leases.
+        if (
+            method == "release"
+            and "tabId" not in args
+            and isinstance(data, dict)
+            and data.get("ok") is False
+            and data.get("code") == "RELEASE_PARTIAL"
+        ):
+            return data
         raise UserError("bridge_failed", method)
     if method == "screenshot":
         try:
@@ -77,7 +90,6 @@ def call(method: str, **args) -> dict:
         except (ValueError, TypeError, KeyError):
             pass
         raise UserError("invalid_image", method)
-    data = result.get("structuredContent")
     if not isinstance(data, dict) or data.get("ok", True) is not True or data.get("error"):
         raise UserError("invalid_reply", method)
     return data
@@ -343,7 +355,28 @@ def release_all(pid: str, *, keep: bool) -> dict:
         or (keep and closed)
     ):
         raise UserError("release_unconfirmed", "release")
+    proof = fields(result, "released", "closed", "releasedIds", "closedIds")
+    expected = set()
+    if result.get("ok") is False:
+        failures = result.get("failures")
+        codes = {"NAVIGATION_PENDING", "EXPIRED", "RELEASE_UNCONFIRMED", "CHROME_ERROR"}
+        if (
+            not isinstance(failures, list)
+            or not failures
+            or any(
+                not isinstance(f, dict) or not isinstance(f.get("code"), str) or f["code"] not in codes
+                for f in failures
+            )
+        ):
+            raise UserError("release_unconfirmed", "release")
+        failed = _ids([f.get("tabId") for f in failures], "release")
+        expected = _ids(result.get("remainingIds"), "release")
+        if not expected <= failed <= live - released:
+            raise UserError("release_unconfirmed", "release")
+        proof.update(failures=[fields(f, "tabId", "code") for f in failures], remainingIds=sorted(expected))
+    elif result.get("failures") or result.get("remainingIds") or result.get("code") == "RELEASE_PARTIAL":
+        raise UserError("release_unconfirmed", "release")
     after, remaining = inventory(pid)
-    if remaining != set() or closed.intersection(after):
+    if remaining != expected or closed.intersection(after):
         raise UserError("release_unconfirmed", "verify_release")
-    return {**fields(result, "released", "closed", "releasedIds", "closedIds"), "verified": True}
+    return {**proof, "verified": "failures" not in proof}

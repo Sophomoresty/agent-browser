@@ -216,31 +216,54 @@ async function confirmRedirect(tabId,loaderId) {
     return frameTree?.frame?.loaderId===loaderId;
   }catch{return false;}
 }
+async function releaseTarget(tabId) {
+  try{return await chrome.tabs.get(tabId);}
+  catch(error){
+    // Losing a read is not proof that the tab disappeared. Keep the lease on
+    // an ambiguous reply so a later inspection can still identify the owner.
+    if((await chrome.tabs.query({})).some(t=>t.id===tabId))throw error;
+    return null;
+  }
+}
 async function releaseTab(tabId, closeCreated=false, strict=false, deadline) {
   const lease=leases[tabId];
   if(!lease)return false;
-  let closed=false;
   if(closeCreated){
-    let tab=await chrome.tabs.get(tabId).catch(()=>null);
+    let tab=await releaseTarget(tabId);
     // Never cancel an in-progress submission by closing the tab. If its commit
-    // takes longer than this request, retain the lease for a later idle check.
-    const until=Math.min(Date.now()+10000,deadline || Infinity);
+    // takes longer than this request, leave time for a partial receipt.
+    const until=Math.min(Date.now()+10000,(deadline || Infinity)-200);
     while(tab && navigationInfo(lease,tab).agentNavigation==='pending'){
       if(Date.now()+50>=until)fail('NAVIGATION_PENDING','Navigation is still pending. Inspect tabs before releasing.');
       await new Promise(resolve=>setTimeout(resolve,50));
-      tab=await chrome.tabs.get(tabId).catch(()=>null);
+      tab=await releaseTarget(tabId);
     }
+  }
+  // Each tab waits independently. Change the tab strip in sequence so that
+  // restoring a borrowed tab cannot invalidate another tab's position.
+  return queue.run('tab-strip',async()=>{
+    if(leases[tabId]!==lease)return false;
+    if(deadline && Date.now()>=deadline)fail('EXPIRED','Request expired before tab release.');
+    return finishRelease(tabId,lease,closeCreated,strict,deadline);
+  });
+}
+async function finishRelease(tabId,lease,closeCreated,strict,deadline) {
+  let closed=false;
+  if(closeCreated){
+    let tab=await releaseTarget(tabId);
+    if(tab && navigationInfo(lease,tab).agentNavigation==='pending')
+      fail('NAVIGATION_PENDING','Navigation is still pending. Inspect tabs before releasing.');
     const destination=destinations.get(lease);
     if(destination?.loaderId && canRelease(lease,tab)){
       if(!await confirmRedirect(tabId,destination.loaderId))await handoff(tabId);
-      tab=await chrome.tabs.get(tabId).catch(()=>null);
+      tab=await releaseTarget(tabId);
     }
     // Renaming a group keeps its numeric ID and never fires tabs.onUpdated.
     // Respect this handoff even when no command ran between the rename and release.
     if(lease.groupVerified && canRelease(lease,tab)){
       const group=await chrome.tabGroups.get(lease.agentGroup);
       if(!ownedGroup(group,lease))await handoff(tabId);
-      tab=await chrome.tabs.get(tabId).catch(()=>null);
+      tab=await releaseTarget(tabId);
     }
     // Check again inside the tab queue, immediately before removal. User takeover
     // is sticky for the entire lease, even after switching to another tab.
@@ -259,12 +282,12 @@ async function releaseTab(tabId, closeCreated=false, strict=false, deadline) {
     }else if(strict)fail('CLOSE_PROTECTED','Only untouched background tabs created by this session can close.');
   }
   if(!closed){
-    const t=await chrome.tabs.get(tabId).catch(()=>null);
+    const t=await releaseTarget(tabId);
     if(t && t.groupId===lease.agentGroup && t.windowId===lease.groupWindow){
       const group=await chrome.tabGroups.get(t.groupId);
       if(ownedGroup(group,lease) || (!lease.groupVerified && !group.title)){
         await chrome.tabs.ungroup([tabId]);
-        const restored=await chrome.tabs.get(tabId).catch(()=>null);
+        const restored=await releaseTarget(tabId);
         if(restored?.groupId===lease.agentGroup)fail('RELEASE_UNCONFIRMED','Chrome did not remove the temporary group.');
         if(restored && !lease.created)await restorePosition(tabId,lease);
       }
@@ -494,16 +517,31 @@ async function route(args) {
   if(args.method==='tabs')return {tabs:await listTabs(args.sessionId),leasedTabIds:Object.keys(leases).map(Number).filter(id=>leases[id].sessionId===args.sessionId)};
   if(typeof args.sessionId!=='string' || !args.sessionId)fail('SESSION_REQUIRED','Missing agent session ID.');
   if(args.method==='release') {
-    const ids=args.tabId!==undefined?[args.tabId]:Object.keys(leases).map(Number);
+    const single=args.tabId!==undefined;
+    const ids=single?[args.tabId]:Object.keys(leases).map(Number);
     const selected=ids.map(id=>[id,leases[id]]).filter(([,lease])=>lease?.sessionId===args.sessionId);
-    const releasedIds=[],closedIds=[];
-    for(const [id,lease] of selected)await queue.run(id,async()=>{
+    const outcomes=await Promise.allSettled(selected.map(([id,lease])=>queue.run(id,async()=>{
       checkDeadline(args);
       if(leases[id]!==lease)return;
-      if(await releaseTab(id,args.closeCreated!==false,args.tabId!==undefined && args.closeCreated===true,args._deadline))closedIds.push(id);
-      releasedIds.push(id);
-    });
-    await publish();return {released:releasedIds.length,closed:closedIds.length,releasedIds,closedIds};
+      return releaseTab(id,args.closeCreated!==false,single && args.closeCreated===true,args._deadline);
+    })));
+    const releasedIds=[],closedIds=[],failures=[];
+    for(const [i,outcome] of outcomes.entries()){
+      const [tabId]=selected[i];
+      if(outcome.status==='rejected'){
+        if(single)throw outcome.reason;
+        const code=outcome.reason instanceof BridgeError ? outcome.reason.code : 'CHROME_ERROR';
+        failures.push({tabId,code});
+      }else if(outcome.value!==undefined){
+        releasedIds.push(tabId);
+        if(outcome.value)closedIds.push(tabId);
+      }
+    }
+    await publish();
+    const receipt={released:releasedIds.length,closed:closedIds.length,releasedIds,closedIds};
+    if(!failures.length)return receipt;
+    const remainingIds=ids.filter(id=>leases[id]?.sessionId===args.sessionId);
+    return {...receipt,ok:false,code:'RELEASE_PARTIAL',failures,remainingIds};
   }
   if(paused)fail('PAUSED','Browser bridge is paused.');
   if(args.method==='open')return acquire(args);

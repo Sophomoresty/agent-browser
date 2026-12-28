@@ -113,7 +113,7 @@ async function test() {
   }
   const health = (await br(["--user", "doctor"])).data;
   assert.equal(health.ready, 1);
-  assert.equal(health.profiles[0].version,"3.2.0");
+  assert.equal(health.profiles[0].version,"3.2.1");
   const panel = await browser.newPage();
   try {
     await panel.goto(new URL("popup.html", worker.url()).toString());
@@ -340,6 +340,30 @@ async function test() {
     }
     assert(!await state());
   }
+  // Keep a real form pending longer than the ten-second release window. Its
+  // siblings must disappear while the HTTP response is still blocked.
+  const edgeA=await openTemp("before-submit");
+  const held=await startNavigation("Submit");
+  const edgeB=await openTemp("after-submit");
+  const edges=[edgeA,edgeB];
+  const gone=edges.map(t=>browser.pages().find(p=>p.url()===t.url).waitForEvent("close",{timeout:5000}));
+  try{
+    const [failed]=await Promise.all([br([...route,"release","--all"],1),...gone]);
+    assert(!held.tab.isClosed());
+    assert.equal(failed.failure.error_class,"release_partial");
+    assert(!failed.failure.replay && failed.data.verified===false);
+    assert.deepEqual(failed.data.releasedIds,edges.map(t=>t.tabId));
+    assert.deepEqual(failed.data.closedIds,failed.data.releasedIds);
+    assert.deepEqual(failed.data.failures,[{tabId:held.temp.tabId,code:"NAVIGATION_PENDING"}]);
+    assert.deepEqual(failed.data.remainingIds,[held.temp.tabId]);
+    assert.equal((await held.state()).agentNavigation,"pending");
+  }finally{
+    await held.commit();
+  }
+  const afterCommit=(await br([...route,"release","--all"])).data;
+  assert(afterCommit.verified);
+  assert.deepEqual(afterCommit.closedIds,[held.temp.tabId]);
+  console.log(JSON.stringify({pendingIsolated:true,readyClosed:2,pendingClosedAfterCommit:true}));
   const taken=await startNavigation("Follow");
   await focus(taken.temp.tabId);
   await focus(current.tabId);

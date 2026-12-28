@@ -68,6 +68,9 @@ def user_schema(command: str) -> dict:
         schema["actions"] = ["click", "fill"]
     if command == "release":
         schema["cleanup"] = "Return borrowed tabs and close untouched session-created pages. --keep leaves pages open."
+        schema["partial"] = (
+            "On release_partial inspect failures and remainingIds with tabs before continuing. Never replay a submission."
+        )
         schema["conflicts"] = [["--tab", "--all"], ["--all", "--close-created"], ["--keep", "--close-created"]]
     if command == "browser-cdp-command":
         schema["methods"] = sorted(_CDP)
@@ -366,7 +369,13 @@ class UserPage:
         from .security import check_domain
 
         if action == "release" and getattr(args, "all", False):
-            self.proof.update(chrome.release_all(self.pid, keep=args.keep))
+            receipt = chrome.release_all(self.pid, keep=args.keep)
+            self.proof.update(receipt)
+            if not receipt["verified"]:
+                for tid in receipt["releasedIds"]:
+                    self.leases.pop(str(tid), None)
+                self.save()
+                raise UserError("release_partial", "release")
             self.leases.clear()
             self.save()
             return

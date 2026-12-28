@@ -24,6 +24,8 @@ def main():
         print(json.dumps({"isError": True, "code": getattr(exc, "code", "INVALID_REQUEST"), "message": str(exc)}))
         raise SystemExit(1)
     print(json.dumps(result, ensure_ascii=False))
+    if result.get("isError"):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

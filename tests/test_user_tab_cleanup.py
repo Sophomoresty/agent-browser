@@ -25,7 +25,7 @@ def test_background_worker_lifetime(tmp_path):
 
 def test_extension_and_runtime_versions_match():
     manifest = json.loads((install.BUNDLE_ROOT / "extension/manifest.json").read_text())
-    assert bridge.VERSION == manifest["version"] == "3.2.0"
+    assert bridge.VERSION == manifest["version"] == "3.2.1"
     assert f"v{bridge.VERSION}" in (install.BUNDLE_ROOT / "extension/popup.html").read_text()
 
 
@@ -229,6 +229,99 @@ def test_batch_preserves_state_on_inconsistent_inventory_or_lost_ack(modern, mon
     assert "7" in state_db.user_state()["profiles"]["p"]
     assert not modern.run("tabs", "--user")["data"]["leases"]
     assert modern.count("release") == 1
+
+
+def partial_receipt():
+    return {
+        "ok": False,
+        "code": "RELEASE_PARTIAL",
+        "released": 2,
+        "closed": 2,
+        "releasedIds": [7, 9],
+        "closedIds": [7, 9],
+        "failures": [{"tabId": 8, "code": "NAVIGATION_PENDING"}],
+        "remainingIds": [8],
+    }
+
+
+@pytest.mark.parametrize("fault", ["none", "foreign", "overlap", "hidden", "unknown_code", "false_success"])
+def test_partial_batch_reconciles_only_verified_ids(modern, monkeypatch, fault):
+    for n in (7, 8, 9):
+        modern.acquire(f"https://x.example/{n}")
+        modern.rows["p"][n].update(created=True, closeEligible=True)
+    modern.rows["p"][8].update(closeEligible=False, agentNavigation="pending")
+    original = modern.call
+
+    def call(method, args):
+        if method != "browser_release" or modern.count("release"):
+            return original(method, args)
+        modern.calls.append(("release", args.copy()))
+        for tid in (7, 9):
+            del modern.rows["p"][tid]
+        response = partial_receipt()
+        if fault == "foreign":
+            response["failures"][0]["tabId"] = 77
+        elif fault == "overlap":
+            response["failures"].append({"tabId": 7, "code": "CHROME_ERROR"})
+        elif fault == "hidden":
+            response["remainingIds"] = []
+        elif fault == "unknown_code":
+            response["failures"][0]["code"] = "private-error-text"
+        elif fault == "false_success":
+            response["ok"] = True
+        return {"isError": not response["ok"], "structuredContent": response}
+
+    monkeypatch.setattr(modern, "call", call)
+    failed = modern.run("release", "--user", "--all", code=1)
+    assert not failed["failure"]["replay"] and failed["failure"]["recovery"]["command"].endswith(" tabs")
+    assert modern.count("release") == 1
+    local = state_db.user_state()["profiles"]["p"]
+    if fault != "none":
+        assert failed["failure"]["error_class"] == "release_unconfirmed"
+        assert set(local) == {"7", "8", "9"} and "private-error-text" not in json.dumps(failed)
+        return
+    assert failed["failure"]["error_class"] == "release_partial" and failed["data"]["verified"] is False
+    for key in ("closed", "released", "closedIds", "releasedIds", "failures", "remainingIds"):
+        assert failed["data"][key] == partial_receipt()[key]
+    assert set(local) == {"8"}
+    assert modern.run("tabs", "--user")["data"]["leases"] == ["8"]
+    modern.rows["p"][8].update(closeEligible=True, agentNavigation="committed")
+    assert modern.run("release", "--user", "--all")["data"]["closedIds"] == [8]
+    assert not state_db.user_state()["profiles"]["p"]
+
+
+def test_mcp_partial_receipt_is_an_error_and_eof_does_not_repeat_it(monkeypatch):
+    calls = []
+
+    def rpc(method, args, **kw):
+        calls.append(method)
+        return partial_receipt() if method == "release" else {"ok": True}
+
+    messages = [
+        bridge.json_line(
+            {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
+        )
+        for i, (name, args) in enumerate(
+            [
+                ("browser_open", {"profileId": "p", "url": "https://example.test/"}),
+                ("browser_release", {"profileId": "p"}),
+            ]
+        )
+    ]
+    output = io.BytesIO()
+    monkeypatch.setattr(bridge, "rpc", rpc)
+    monkeypatch.setattr(
+        bridge,
+        "sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(buffer=io.BytesIO(b"".join(messages))), stdout=SimpleNamespace(buffer=output)
+        ),
+    )
+    bridge.mcp_main()
+    result = json.loads(output.getvalue().splitlines()[-1])["result"]
+    assert calls == ["open", "release"]
+    assert result["isError"] and result["structuredContent"] == partial_receipt()
+    assert json.loads(result["content"][0]["text"]) == partial_receipt()
 
 
 @pytest.mark.parametrize(

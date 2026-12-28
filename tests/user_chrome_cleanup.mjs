@@ -12,7 +12,7 @@ const event=()=>({
   async emit(...args){await Promise.all(this.listeners.map(fn=>fn(...args)));}
 });
 const alarms=new Map(), rows=new Map(), removals=[], groups=new Map(), visits=[];
-let groupFailure;
+let groupFailure,readFailure;
 const blank=id=>({id,windowId:1,groupId:-1,url:"https://example.test/"+id,status:"complete",
   active:false,pinned:false,audible:false,incognito:false});
 // This record predates the new creation proof. It must not be grandfathered into deletion.
@@ -23,7 +23,11 @@ const noop=async()=>{};
 const tabs={
   onCreated:event(),onRemoved:event(),onUpdated:event(),onActivated:event(),onMoved:event(),onAttached:event(),
   query:async()=>[...rows.values()].map(t=>({...t})),
-  async get(id){if(!rows.has(id))throw Error("tab gone");return {...rows.get(id)};},
+  async get(id){
+    if(readFailure===id)throw Error("tab read failed");
+    if(!rows.has(id))throw Error("tab gone");
+    return {...rows.get(id)};
+  },
   async create({url,active}){
     const id=nextId++;
     rows.set(id,{...blank(id),url,active});
@@ -47,14 +51,14 @@ const tabs={
   async ungroup(ids){for(const id of ids)rows.get(id).groupId=-1;},
   async remove(id){
     removals.push(id);
-    if(removeError)throw Error("missing acknowledgement");
+    if(removeError===true || removeError===id)throw Error("missing acknowledgement");
     rows.delete(id);
     await tabs.onRemoved.emit(id);
   },
 };
 globalThis.chrome={
   tabs, alarms:{onAlarm:event(),get:async name=>alarms.get(name),create:async (name,opts)=>alarms.set(name,opts)},
-  runtime:{onStartup:event(),onInstalled:event(),onMessage:event(),getManifest:()=>({version:"3.2.0"}),
+  runtime:{onStartup:event(),onInstalled:event(),onMessage:event(),getManifest:()=>({version:"3.2.1"}),
     connectNative:()=>({onMessage:event(),onDisconnect:event(),postMessage(){}})},
   action:{setBadgeText:noop,setBadgeBackgroundColor:noop},tabGroups:{
     async get(id){if(!groups.has(id))throw Error("group gone");return {...groups.get(id)};},
@@ -309,6 +313,48 @@ await changeUrl(unresolved,landed);
 clock+=600001;
 await expire();
 assert(!rows.has(unresolved) && !session.leases[unresolved]);
+
+// A short MCP shutdown deadline must not strand the tabs after a pending submit.
+const firstReady=await open();
+const midSubmit=await navigating();
+const lastReady=await open();
+const another=await open({sessionId:"two"});
+const partial=await call("release",{_deadline:clock+20});
+assert.deepEqual(partial,{
+  ok:false,code:"RELEASE_PARTIAL",released:2,closed:2,
+  releasedIds:[firstReady,lastReady],closedIds:[firstReady,lastReady],
+  failures:[{tabId:midSubmit,code:"NAVIGATION_PENDING"}],remainingIds:[midSubmit]
+});
+assert(!rows.has(firstReady) && !rows.has(lastReady));
+assert(rows.has(midSubmit) && rows.has(another) && session.leases[another]);
+assert.deepEqual((await call("tabs")).leasedTabIds,[midSubmit]);
+await changeUrl(midSubmit,landed);
+assert.deepEqual((await call("release")).closedIds,[midSubmit]);
+assert.deepEqual((await call("release",{sessionId:"two"})).closedIds,[another]);
+
+// Missing acknowledgements are also isolated. Do not retry a possibly applied close.
+const noAck=await open(), nextReady=await open();
+removeError=noAck;
+const uncertainBatch=await call("release");
+removeError=false;
+assert.deepEqual(uncertainBatch.failures,[{tabId:noAck,code:"CHROME_ERROR"}]);
+assert.deepEqual(uncertainBatch.closedIds,[nextReady]);
+assert.deepEqual(uncertainBatch.remainingIds,[noAck]);
+assert(!JSON.stringify(uncertainBatch).includes("missing acknowledgement"));
+assert(rows.has(noAck) && !rows.has(nextReady));
+assert.deepEqual((await call("release")).closedIds,[]);
+assert.equal(removals.filter(id=>id===noAck).length,1);
+
+// A transient tabs.get rejection is not proof of tab removal.
+const unreadable=await open(), readable=await open();
+readFailure=unreadable;
+const readBatch=await call("release");
+readFailure=undefined;
+assert.deepEqual(readBatch.closedIds,[readable]);
+assert.deepEqual(readBatch.failures,[{tabId:unreadable,code:"CHROME_ERROR"}]);
+assert.deepEqual(readBatch.remainingIds,[unreadable]);
+assert(rows.has(unreadable) && session.leases[unreadable]);
+assert.equal((await release(unreadable)).closed,1);
 
 const handedOff=await navigating();
 assert.equal((await release(handedOff,{closeCreated:false})).closed,0);

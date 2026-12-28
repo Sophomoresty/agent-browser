@@ -64,7 +64,7 @@ br close-tab "$T"
 
 ## 路径二, 系统 Chrome 里已有的标签 (扩展模式)
 
-同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 当前扩展版本是 3.2.0. 已经装过旧版的, 先执行 `br setup` 更新本机扩展文件, 再在每个要用到的 Chrome 配置里重新加载一次扩展, `br doctor --user` 可以看到每个配置当前加载的版本.
+同一台 Mac 只需要安装一次本机桥接. 扩展要在每个 Chrome 配置里各自首次加载一次, 加载过的配置不用重做. 当前扩展版本是 3.2.1. 已经装过旧版的, 先执行 `br setup` 更新本机扩展文件, 再在每个要用到的 Chrome 配置里重新加载一次扩展, `br doctor --user` 可以看到每个配置当前加载的版本.
 
 已经装过就先看状态, 这条命令只观察, 不会启动任何浏览器.
 
@@ -141,6 +141,7 @@ br release --user --profile "$P" --tab "$T"
 - 加 `--keep` 时保留本会话新建的页面, 并解除对它们的控制.
 - `--close-created` 是原有的严格单页关闭参数, 只关 `--tab` 指定的这一页.
 - `br release --user --profile "$P" --all` 一次收尾本会话在这个配置里的全部页面, 其他会话和其他配置不受影响.
+- `--all` 不会因为一页还在等提交就阻塞同一批其他可归还页. 部分失败时命令非零且 `ok=false`, `failure.error_class` 是 `release_partial`, `data.releasedIds` 和 `data.closedIds` 是已核对的成功部分, `data.failures[]` 每项带 `tabId` 和 `code` (例如 `NAVIGATION_PENDING`), `data.remainingIds` 是核实后仍在本会话控制中的标签. 再次收尾前先用原会话和配置的 `tabs` 对账, 不重复提交, 不盲目重放, 也不强关未完成的提交. MCP 的 `browser_release` 部分失败时 `isError=true`, 并给出同样的部分回执.
 
 `--user` 只操作你点名的那个标签. 没有租约就停, 标签被别的会话占用就停, URL 变了就停, 回执不明就停. 它不会退回托管浏览器, 也不会猜另一个标签. 这条路上的动作只有 `@eN click` 和 `@eN fill`, 观察是交互引用和 `look --text`, 另有 `screenshot`, `eval`, 同源 `fetch` 和一组只读 CDP 方法. 每个命令在这条路上支持的选项见 `br schema <command>` 的 `data.user`.
 

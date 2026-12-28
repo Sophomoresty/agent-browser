@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 
-VERSION = os.environ.get('AGENT_BROWSER_USER_CHROME_VERSION', '3.2.0')
+VERSION = os.environ.get('AGENT_BROWSER_USER_CHROME_VERSION', '3.2.1')
 ROOT = Path(os.environ.get('AGENT_BROWSER_USER_CHROME_HOME', str(Path.home() / '.agent-browser')))
 SOCKET = ROOT / 'bridge.sock'
 MAX_MESSAGE = 32 * 1024 * 1024
@@ -263,7 +263,7 @@ TOOLS=[
  tool('screenshot','Capture this background tab with CDP without selecting it.',TARGET,list(TARGET),True),
  tool('cookies','Inspect cookies for an explicit tab or URL. Values are redacted unless includeValues is true and the user requested them. Never copy cookie values into logs.',{**PROFILE,'tabId':{'type':'integer','minimum':1},'url':{'type':'string'},'includeValues':{'type':'boolean'}},['profileId'],True),
  tool('cdp','Advanced CDP within the acquired tab. Restricts tab/window activation and browser-wide commands.',{**TARGET,'cdpMethod':{'type':'string'},'params':{'type':'object'}},[*TARGET,'cdpMethod']),
- tool('release','Finish one tab or this session in one profile. Return borrowed tabs and close only untouched temporary background tabs created by this session.',{**PROFILE,'tabId':{'type':'integer','minimum':1},'closeCreated':{'type':'boolean','description':'Omit for automatic cleanup. False preserves pages. True with tabId requires a safe close.'}},['profileId'])
+ tool('release','Return borrowed tabs and close only untouched temporary tabs in this session and profile. On RELEASE_PARTIAL check failures and remainingIds with browser_tabs before continuing. Never replay a submission.',{**PROFILE,'tabId':{'type':'integer','minimum':1},'closeCreated':{'type':'boolean','description':'Omit for automatic cleanup. False preserves pages. True with tabId requires a safe close.'}},['profileId'])
 ]
 
 
@@ -303,7 +303,10 @@ def call_tool(name, args, session_id):
     if method=='screenshot' and isinstance(result,dict) and result.get('data'):
         data=result.pop('data')
         return {'content':[{'type':'image','mimeType':'image/png','data':data},{'type':'text','text':json.dumps(result,ensure_ascii=False)}]}
-    return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}],'structuredContent':result if isinstance(result,dict) else {'result':result}}
+    reply={'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}],'structuredContent':result if isinstance(result,dict) else {'result':result}}
+    if method=='release' and isinstance(result,dict) and result.get('ok') is False:
+        reply['isError']=True
+    return reply
 
 
 def mcp_main():

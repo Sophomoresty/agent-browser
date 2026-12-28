@@ -217,6 +217,32 @@ def test_window_commands_hold_port_guard_and_refresh_activity(lab, monkeypatch, 
     assert bridge_reaper._marker(PORT).stat().st_mtime > 100
 
 
+def test_instance_list_tracks_only_applied_visibility_changes(lab, monkeypatch):
+    lab.add("beta", PORT + 1, "two")
+
+    def modes():
+        return {row["name"]: row["visible"] for row in instances.instance_list()["instances"]}
+
+    def change(port, *, visible, on_created):
+        assert port == PORT
+        if visible:
+            on_created("display")
+        return {"ok": next(results), "visible": visible}
+
+    results = iter([True, False, True, False])
+    monkeypatch.setattr(instances.bridge, "set_chrome_visible", change)
+    with bridge_reaper.command_guard(PORT):
+        assert instances.set_instance_visible("alpha", visible=False)["error"] == "instance_busy"
+    assert modes() == {"alpha": True, "beta": True}
+    assert instances.set_instance_visible("alpha", visible=False)["ok"]
+    assert not instances.set_instance_visible("alpha", visible=True)["ok"]
+    assert instances.load_instances()["alpha"]["window_target_id"] == "display"
+    assert modes() == {"alpha": False, "beta": True}
+    assert instances.set_instance_visible("alpha", visible=True)["ok"]
+    assert not instances.set_instance_visible("alpha", visible=False)["ok"]
+    assert modes() == {"alpha": True, "beta": True}
+
+
 def test_windowless_hide_does_not_create_a_page(lab, monkeypatch):
     monkeypatch.setattr(visibility, "IS_DARWIN", True)
     monkeypatch.setattr(cdp, "new_tab", lambda p: pytest.fail("unowned page"))
@@ -288,8 +314,8 @@ def test_failed_stop_does_not_spin_with_zero_idle_delay(lab, monkeypatch):
     assert lab.tick() and attempts == [PORT, PORT]
 
 
-@pytest.mark.parametrize("case", ["empty", "user", "unknown", "busy"])
-def test_failed_hidden_launch_rolls_back_only_proven_empty_instance(lab, monkeypatch, tmp_path, case):
+@pytest.mark.parametrize("case", ["empty", "user", "unknown", "busy", "hidden"])
+def test_hidden_launch_records_outcome_and_only_rolls_back_a_proven_empty_instance(lab, monkeypatch, tmp_path, case):
     from contextlib import nullcontext
 
     monkeypatch.setattr(instances, "HOME", tmp_path)
@@ -297,7 +323,13 @@ def test_failed_hidden_launch_rolls_back_only_proven_empty_instance(lab, monkeyp
     monkeypatch.setattr(instances.bridge, "posix_spawn_chrome", lambda *a: None)
     monkeypatch.setattr(instances.bridge, "_load_unpacked_via_cdp", lambda *a: [{"ok": True}])
     monkeypatch.setattr(instances.bridge, "set_extension_health", lambda *a, **k: None)
-    monkeypatch.setattr(instances.bridge, "set_chrome_visible", lambda *a, **k: {"ok": False})
+
+    def hide(port, *, visible):
+        assert port == PORT and not visible
+        assert instances.load_instances()["alpha"]["visible"] is True
+        return {"ok": case == "hidden", "visible": False}
+
+    monkeypatch.setattr(instances.bridge, "set_chrome_visible", hide)
     monkeypatch.setattr(cdp, "wait_version", lambda p, **k: lab.identity[p])
     monkeypatch.setattr(instances, "_matches_profile", lambda *a: True)
     if case == "unknown":
@@ -315,8 +347,12 @@ def test_failed_hidden_launch_rolls_back_only_proven_empty_instance(lab, monkeyp
             ext_dest=tmp_path,
             ext_path=str(tmp_path),
         )
-    assert not result["ok"] and result["error"] == "visibility_failed"
-    assert result["running"] == ("alpha" in instances.load_instances()) == (case != "empty")
+    assert result["ok"] == (case == "hidden")
+    if not result["ok"]:
+        assert result["error"] == "visibility_failed"
+        assert result["running"] == ("alpha" in instances.load_instances()) == (case != "empty")
+    if case != "empty":
+        assert instances.instance_list()["instances"][0]["visible"] == (case != "hidden")
     assert lab.stopped == ([PORT] if case == "empty" else [])
 
 

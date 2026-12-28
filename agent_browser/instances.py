@@ -193,7 +193,8 @@ def _instance_up_darwin(
         "browser_id": browser_id,
         "extension": ext_path,
         "label": name,
-        "visible": visible and not headless,
+        # A windowed Mac launch starts normally. Hiding is a separate action.
+        "visible": not headless,
         "headless": headless,
         "idle_shutdown_sec": bridge_reaper.idle_seconds(),
         "stealth": stealth,
@@ -222,6 +223,8 @@ def _instance_up_darwin(
                 "visibility": hidden,
                 "cleanup": stopped,
             }
+        instances[name]["visible"] = False
+        save_instances(instances)
     return {
         "ok": True,
         "name": name,
@@ -393,7 +396,11 @@ def set_instance_visible(name: str, *, visible: bool) -> dict[str, Any]:
                 entry["window_target_id"] = target
                 save_instances(entries)
 
-            return bridge.set_chrome_visible(port, visible=visible, on_created=remember)
+            result = bridge.set_chrome_visible(port, visible=visible, on_created=remember)
+            if result.get("ok") and entry.get("visible", True) != visible:
+                entry["visible"] = visible
+                save_instances(entries)
+            return result
     except BlockingIOError:
         return {"ok": False, "error": "instance_busy"}
 

@@ -5,10 +5,7 @@ const path = require("node:path");
 const { once } = require("node:events");
 const { execFile } = require("node:child_process");
 const run = require("node:util").promisify(execFile);
-const home = require("node:os").homedir();
-const qa = process.env.BR_QA_ROOT || path.join(home, ".local/opt/br-qa");
-process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.BR_QA_BROWSERS || path.join(home, ".local/share/browser-binaries/playwright");
-const {chromium} = require(path.join(qa, "node_modules/@playwright/test"));
+const {launchAgentChrome, qa} = require("./agent_chrome.cjs");
 const server = require("node:http").createServer((req,res)=>{
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.end('<!doctype html><title>Form fixture</title><main><label>Name<input id="entry"></label>' +
@@ -23,17 +20,27 @@ const tools = {
 
 async function exercise(name) {
   const dir = fs.mkdtempSync("/tmp/brqa-");
-  const session = "qa" + path.basename(dir).split("-").at(-1).toLowerCase();
   const profile = path.join(dir,"profile");
-  const browser = await chromium.launchPersistentContext(profile, {
-    headless:false, args:["--remote-debugging-port=0","--proxy-server=http://127.0.0.1:7890",
-                         "--disable-background-networking","--no-first-run"],
-  });
+  let browser;
+  try {
+    browser = await launchAgentChrome(profile);
+    return await compare(name, dir, profile, browser);
+  } finally {
+    try {
+      if (browser) await browser.close();
+    } finally {
+      fs.rmSync(dir,{recursive:true,force:true});
+    }
+  }
+}
+
+async function compare(name, dir, profile, browser) {
+  const session = "qa" + path.basename(dir).split("-").at(-1).toLowerCase();
   const port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split(/\s/)[0];
   assert(Number(port)>19231);
   const url = "http://127.0.0.1:" + server.address().port + "/";
   const env = {PATH:process.env.PATH, HOME:dir, TMPDIR:dir, LANG:"en_US.UTF-8",
-    npm_config_offline:"true"};
+    npm_config_offline:"true", PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1"};
   const prefix = name==="playwright"?["-s="+session]:["--session",session,"--json"];
   if (name==="br") {
     prefix.splice(0,prefix.length,"--session-id",session);
@@ -110,8 +117,6 @@ async function exercise(name) {
   } finally {
     if (name==="playwright") await command("detach").catch(()=>{});
     if (name==="vercel") await command("close").catch(()=>{});
-    await browser.close().catch(()=>{});
-    fs.rmSync(dir,{recursive:true,force:true});
   }
 }
 (async()=>{
@@ -120,6 +125,6 @@ async function exercise(name) {
   try {
     const rows=[];
     for(const tool of Object.keys(tools)) rows.push(await exercise(tool));
-    console.log(JSON.stringify({ok:true, rows}));
+    console.log(JSON.stringify({ok:true, app:"Agent Chrome", rows}));
   } finally { server.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

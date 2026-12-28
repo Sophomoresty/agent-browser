@@ -6,18 +6,18 @@ Agent Browser 可以操作用户指定的现有 Chrome 标签, 也可以单独�
 
 ## 本机测量
 
-在同一台 Mac 上用 Chrome for Testing 161.0.8219.4 分别启动独立配置. 每轮打开本地表单, 观察输入框, 填写, 再观察按钮, 点击并读取结果. 每个工具跑 6 轮, 排除首次连接和首轮预热, 取后 5 轮的中位数. 测试还核对了每轮只提交一次. 以下数据只反映本机的这次运行.
+在同一台 Mac 上用 Agent Chrome 159.0.8154.113 分别启动独立配置. 每轮打开本地表单, 观察输入框, 填写, 再观察按钮, 点击并读取结果. 每个工具跑 6 轮, 排除首次连接和首轮预热, 取后 5 轮的中位数. 测试还核对了每轮只提交一次. 以下数据只反映本机的这次运行.
 
 | 工具 | 版本 | 六步热身中位数 | 主要定位 |
 | --- | --- | ---: | --- |
-| Agent Browser | 2.0.0, 常驻 runtime | 240 ms | 托管 Chrome, 用户 Chrome, 租约和 Agent 接入 |
+| Agent Browser | 2.0.0, 常驻 runtime | 248 ms | 托管 Chrome, 用户 Chrome, 租约和 Agent 接入 |
 | Vercel agent-browser | 0.45.1 | 132 ms | 通用 Chromium 操作和后台 daemon |
-| Playwright CLI | 0.1.27 | 1889 ms | 回放, 断言和复杂测试流程 |
+| Playwright CLI | 0.1.27 | 1875 ms | 回放, 断言和复杂测试流程 |
 
-按[贡献指南](../CONTRIBUTING.md#验证)准备独立的 Playwright 目录和 Chromium. 在同一终端运行下面的命令. 对照工具仅安装在测试目录, 避免覆盖 Agent Browser 的同名命令.
+按[贡献指南](../CONTRIBUTING.md#验证)准备独立的 Playwright 目录. 三个工具均连接同一版本的 Agent Chrome, 每个工具使用单独的临时配置. 对照工具仅安装在测试目录, 避免覆盖 Agent Browser 的同名命令.
 
 ```bash
-npm install --prefix "$BR_QA_ROOT" @playwright/cli@0.1.27 agent-browser@0.45.1
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --prefix "$BR_QA_ROOT" @playwright/cli@0.1.27 agent-browser@0.45.1
 node tests/compare_browsers.cjs
 ```
 

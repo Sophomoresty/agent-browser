@@ -10,11 +10,7 @@ const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const run = promisify(execFile);
 const root = path.resolve(__dirname, "..");
-const python = process.env.AB_TEST_PYTHON || path.join(root, ".venv/bin/python");
-const home = require("node:os").homedir();
-const qa = process.env.BR_QA_ROOT || path.join(home, ".local/opt/br-qa");
-process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.BR_QA_BROWSERS || path.join(home, ".local/share/browser-binaries/playwright");
-const { chromium } = require(path.join(qa, "node_modules/@playwright/test"));
+const {launchAgentChrome, python} = require("./agent_chrome.cjs");
 const work = fs.mkdtempSync("/tmp/agent-browser-native-");
 const userHome = path.join(work, "broker");
 const extension = path.join(userHome, "extension");
@@ -73,6 +69,7 @@ async function setup() {
   fs.writeFileSync(path.join(dir, host + ".json"), JSON.stringify({
     name: host, path: executable, type: "stdio", description: "Isolated br regression",
     allowed_origins: ["chrome-extension://" + eid + "/"]}));
+  return eid;
 }
 
 async function br(args, code=0, session="fixture") {
@@ -86,7 +83,7 @@ async function br(args, code=0, session="fixture") {
 }
 
 async function test() {
-  await setup();
+  const extensionId = await setup();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = "http://127.0.0.1:" + server.address().port + "/";
@@ -98,14 +95,11 @@ async function test() {
     assert(fs.existsSync(socket) && broker.exitCode === null);
   }
   await startBroker();
-  const options = {
-    headless: false,
-    ignoreDefaultArgs: ["--disable-extensions"],
-    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension,
-           "--proxy-server=http://127.0.0.1:7890", "--use-mock-keychain", "--disable-background-networking", "--no-first-run"],
-  };
-  browser = await chromium.launchPersistentContext(profile, options);
-  const worker = browser.serviceWorkers()[0] || await browser.waitForEvent("serviceworker", {timeout: 10000});
+  const options = {extension, extensionId};
+  browser = await launchAgentChrome(profile, options);
+  const isWorker = w => w.url() === "chrome-extension://" + extensionId + "/background.js";
+  const worker = browser.serviceWorkers().find(isWorker) ||
+    await browser.waitForEvent("serviceworker", {predicate:isWorker, timeout:10000});
   await browser.tracing.start({screenshots: true, snapshots: true});
   for (let i = 0; i < 60; i++) {
     if ((await worker.evaluate(() => chrome.runtime.getManifest().version)) && fs.existsSync(path.join(env.AGENT_BROWSER_USER_CHROME_HOME, "profiles.json"))) break;
@@ -133,7 +127,7 @@ async function test() {
   const route = ["--user", "--profile", health.profiles[0].id];
   const secondProfile = path.join(work, "other");
   fs.cpSync(path.join(profile, "NativeMessagingHosts"), path.join(secondProfile, "NativeMessagingHosts"), {recursive:true});
-  secondary = await chromium.launchPersistentContext(secondProfile, options);
+  secondary = await launchAgentChrome(secondProfile, options);
   let other;
   for (let i = 0; i < 50 && !other; i++) {
     const discovery = (await br(["--user", "doctor"])).data;
@@ -290,18 +284,6 @@ async function test() {
   assert(!replaced.tab.isClosed() && !(await replaced.state()).owned && replaced.tab.url()===url+"external");
   await replaced.tab.close();
   console.log(JSON.stringify({sameTab:true,redirect:true,submission:true,script:true,lateScript:true,takeover:true,replaced:true}));
-  if(process.argv.includes("--idle")){
-    const started=Date.now();
-    const {temp:idle,tab:idlePage,commit}=await startNavigation("Follow");
-    await commit();
-    assert(idlePage && idle.created);
-    await idlePage.waitForEvent("close",{timeout:12*60*1000});
-    assert(Date.now()-started>=10*60*1000);
-    const afterIdle=(await br([...route,"tabs"])).data;
-    assert(!afterIdle.leases.length && !afterIdle.tabs.some(t=>t.tabId===idle.tabId));
-    assert.equal(browser.pages().length,2);
-    console.log(JSON.stringify({idleVerified:true,elapsedSeconds:Math.round((Date.now()-started)/1000)}));
-  }
   const final = (await br([...route, "tabs"])).data;
   assert(!final.tabs.some(t => t.owned) && !final.leases.length);
   assert.equal(outside.url(), url + "second-profile");
@@ -339,7 +321,7 @@ async function test() {
     }
     assert.fail("Unexpected number of connected profiles, expected " + n);
   }
-  third = await chromium.launchPersistentContext(thirdProfile, options);
+  third = await launchAgentChrome(thirdProfile, options);
   const triple = await waitProfiles(3);
   const thirdId = triple.profiles.find(p => p.id !== route[2] && p.id !== other.id).id;
   const route3 = ["--user", "--profile", thirdId];
@@ -371,7 +353,7 @@ async function test() {
   await waitProfiles(2);
   assert.equal((await br([...route3,"tabs"],1)).failure.error_class, "profile_offline");
   assert.equal((await br(["tabs","--user"],1)).failure.error_class, "profile_required");
-  third = await chromium.launchPersistentContext(thirdProfile, options);
+  third = await launchAgentChrome(thirdProfile, options);
   const reconnected = await waitProfiles(3);
   assert(reconnected.profiles.some(p => p.id === thirdId && p.connected));
   await exercise(third,route3,"Third reconnected");
@@ -393,19 +375,38 @@ async function test() {
   const trace = path.join(work, "trace.zip");
   await browser.tracing.stop({path: trace});
   assert(fs.statSync(trace).size > 1000);
-  console.log(JSON.stringify({ok: true, chrome: browser.browser().version(), bridge: health.profiles[0].version,
-    profiles: 3, reconnected: true, brokerRecovered: true, mcpEof: true, trace: true, screenshot: true, popup: true, leases: final.leases.length}));
+  const result = {app: "Agent Chrome", chrome: browser.browser().version(), bridge: health.profiles[0].version,
+    profiles: 3, reconnected: true, brokerRecovered: true, mcpEof: true, trace: true, screenshot: true, popup: true, leases: final.leases.length};
+  if(process.argv.includes("--idle")){
+    // The idle check needs only the first profile. Release the other windows
+    // and finish tracing before leaving the page alone for ten minutes.
+    await third.close();
+    third=null;
+    await secondary.close();
+    secondary=null;
+    const started=Date.now();
+    const {temp:idle,tab:idlePage,commit}=await startNavigation("Follow");
+    await commit();
+    assert(idlePage && idle.created);
+    await idlePage.waitForEvent("close",{timeout:12*60*1000});
+    assert(Date.now()-started>=10*60*1000);
+    const afterIdle=(await br([...route,"tabs"])).data;
+    assert(!afterIdle.leases.length && !afterIdle.tabs.some(t=>t.tabId===idle.tabId));
+    assert.equal(browser.pages().length,2);
+    Object.assign(result,{idleVerified:true,elapsedSeconds:Math.round((Date.now()-started)/1000)});
+  }
+  return result;
 }
 
-test().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
-  if (third) await third.close().catch(() => {});
-  if (secondary) await secondary.close().catch(() => {});
-  if (browser) await browser.close().catch(() => {});
+test().finally(async () => {
+  const closed=await Promise.allSettled([third,secondary,browser].filter(Boolean).map(ctx=>ctx.close()));
   if (broker && broker.exitCode === null) {
     const exited = once(broker, "exit");
     broker.kill();
     await exited;
   }
-  server.close();
+  if(server.listening)await new Promise(resolve=>server.close(resolve));
   fs.rmSync(work, {recursive:true, force:true});
-});
+  for(const close of closed)if(close.status==="rejected")throw close.reason;
+}).then(result=>console.log(JSON.stringify({ok:true,...result,cleaned:true})))
+  .catch(e=>{console.error(e);process.exitCode=1;});

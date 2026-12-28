@@ -218,9 +218,9 @@ make ci      # ruff + pyright + 单元测试
 make build   # 先出 sdist, 再从 sdist 构建 wheel
 ```
 
-涉及用户主 Chrome, 扩展, Native Messaging 或 MCP 时, 额外跑 `node tests/real_user_chrome.cjs`. 它用三个互相隔离的临时 profile 走完加载, 断开和重连, 不连接个人 Chrome. 提交说明写清变更范围, 跑过的验证命令和已知边界. 不要把本机性能数据写成跨机器承诺, 不要提交 cookies, profile 数据, token, 截图里的个人信息或本地状态文件.
+涉及用户主 Chrome, 扩展, Native Messaging 或 MCP 时, 额外跑 `node tests/real_user_chrome.cjs`. macOS 实机扩展回归只用 Agent Chrome. 首次运行时, Agent Browser 会从系统 Google Chrome 准备这个应用. 测试用三个互相隔离的临时可见 profile 验证加载, 断开和重连, 不连接个人浏览器, 也不用日常的 Agent Chrome 配置. Playwright 只做驱动, 不安装它自带的浏览器. 加 `--idle` 会实测 10 分钟闲置后的清理, 测试结束清理它创建的测试对象. 提交说明写清变更范围, 跑过的验证命令和已知边界. 不要把本机性能数据写成跨机器承诺, 不要提交 cookies, profile 数据, token, 截图里的个人信息或本地状态文件.
 
-`tests/compare_browsers.cjs` 在同一台机器上对同一套六步流程做对比, 需要另外装好 Playwright 和被比较的 CLI, 结果只用于本机回归, 说明见 [docs/competitive-analysis.md](docs/competitive-analysis.md). 详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md), 发布约束见 [docs/open-source.md](docs/open-source.md).
+`tests/compare_browsers.cjs` 在同一台机器上用 Agent Chrome 对同一套六步流程做对比, 需要另外装好 Playwright 和被比较的 CLI, Playwright 同样只做驱动, 结果只用于本机回归, 说明见 [docs/competitive-analysis.md](docs/competitive-analysis.md). 详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md), 发布约束见 [docs/open-source.md](docs/open-source.md).
 
 ## 许可证
 

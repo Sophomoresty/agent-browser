@@ -32,7 +32,7 @@ br mcp
 ## 发布前检查
 
 1. `make ci` 通过 ruff, pyright 和完整单元测试.
-2. `node tests/real_user_chrome.cjs` 通过三个隔离临时 Chrome profile 的扩展, Native Messaging, 操作, 截图, 断开重连和归还回归.
+2. `node tests/real_user_chrome.cjs` 用三个临时 Agent Chrome 配置验证扩展, Native Messaging, 操作, 截图, 断开重连和归还. 核对 `app="Agent Chrome"`, `leases=0` 和 `cleaned=true`.
 3. `node tests/compare_browsers.cjs` 记录同一机器的本地比较数据, 不把单机数据写成普遍性能承诺.
 4. `make build` 生成 sdist 和 wheel, 检查扩展图标, 用户 Chrome bundle 和 runtime daemon 都在 wheel 内.
 5. GitHub Actions 在 macOS 上运行 `make ci`, 构建发布包并在隔离环境中执行 wheel 的 `br self-test`.

@@ -47,17 +47,17 @@ make build
 uvx --isolated --from dist/*.whl br self-test
 ```
 
-涉及系统 Google Chrome, 扩展, Native Messaging 或 MCP 时, 在 macOS 上用 Node.js 和 Playwright 做真实回归. 将测试依赖与日常浏览器隔离.
+涉及系统 Google Chrome, 扩展, Native Messaging 或 MCP 时, 在 macOS 上用 Agent Chrome 做真实回归. Playwright 只负责驱动. 保留系统 Google Chrome, 由 AB 准备并验证 Agent Chrome 应用.
 
 ```bash
 export BR_QA_ROOT="$HOME/.local/opt/br-qa"
-export BR_QA_BROWSERS="$HOME/.local/share/browser-binaries/playwright"
-npm install --prefix "$BR_QA_ROOT" @playwright/test@1.66.1
-PLAYWRIGHT_BROWSERS_PATH="$BR_QA_BROWSERS" "$BR_QA_ROOT/node_modules/.bin/playwright" install chromium
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --prefix "$BR_QA_ROOT" @playwright/test@1.66.1
 node tests/real_user_chrome.cjs
 ```
 
-`real_user_chrome.cjs` 从本次检出的源码执行 `setup`, 使用临时主目录和三个互相隔离的 Chrome 配置, 覆盖重复 `setup`, 第三个配置的断开和重连. 结果应包含 `ok=true`, `profiles=3`, `reconnected=true` 和 `leases=0`. 测试不需要本机安装过扩展, 不连接个人 Chrome.
+`real_user_chrome.cjs` 从本次检出的源码执行 `setup`, 通过独立的调试管道在三个临时可见的 Agent Chrome 配置中加载测试扩展. 测试使用独立的 Native Messaging 宿主和本地页面, 不连接个人 Chrome 或日常 Agent Chrome 实例. 核对 `app="Agent Chrome"`, `ok=true`, `profiles=3`, `reconnected=true`, `leases=0` 和 `cleaned=true`.
+
+实测闲置回收时运行 `node tests/real_user_chrome.cjs --idle`. 三配置回归结束后只保留一个临时窗口, 等待超过 10 分钟, 核对 `idleVerified=true`. 应用准备或扩展加载失败时按报错检查环境, 不下载或切换浏览器.
 
 ## 性能和竞品数据
 

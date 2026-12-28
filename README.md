@@ -31,6 +31,7 @@ uv tool install 'git+https://github.com/Sophomoresty/agent-browser.git'
 ```
 
 后半段的 `br setup --native` 是免扩展窗口接入的首次核验, 见路径三.
+之前已经从这个 GitHub 仓库用 uv 安装过, 想显式刷新到最新版时可以执行 `uv tool install --reinstall 'git+https://github.com/Sophomoresty/agent-browser.git'`, 需要默认窗口时再执行一次 `br setup --native`. 用源码 editable 安装的用户不要用它覆盖自己的安装.
 
 ## 先确认托管 Chrome 的出口代理
 
@@ -157,6 +158,7 @@ br go "$URL" --user --native --window "$W" --new-tab
 - `tabs` 列出指定窗口里的 HTTP(S) 标签, 取 `data.tabs[].tabId` 和 `url`.
 - 带 `--tab "$T" --active` 的 `go` 只核对 `$URL` 和该标签当前地址精确一致, 然后把它切到前台, 不改地址.
 - 带 `--new-tab` 的 `go` 在指定窗口里显式新开一个网页.
+- 带 `--new-tab` 的 `go` 识别到唯一新增标签但地址出现意外变化时, 操作停止, 不自动跟随. 这时可以用返回里的 `data.tabId` 和 `failure.recovery.command` 在原窗口做只读核对, 不要重复开页. 不是每次失败都带 `tabId`, 后续的页面跳转也不保证都能捕获.
 
 查看, 点击, 填写由已获授权的宿主桌面工具在前台核对完成. 免扩展 CLI 自身没有 DOM, 脚本, 后台点击, 租约或 MCP. 扩展模式单独使用, 这条路的命令不要和 `--profile` 混用.
 

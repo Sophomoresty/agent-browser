@@ -1,6 +1,8 @@
 """Native routing never needs the extension, a real Chrome profile or a debug server."""
 
 import json
+import os
+import shlex
 import socket
 import stat
 import subprocess
@@ -133,6 +135,18 @@ def test_local_marker_never_waits_for_reverse_dns(desktop, monkeypatch):
     assert result["data"]["verified"] and result["data"]["probeCleared"]
 
 
+def test_setup_creates_private_state_even_with_permissive_umask(desktop, tmp_path, monkeypatch):
+    target = tmp_path / "new-state" / "native-default.json"
+    monkeypatch.setattr(native, "_DEFAULT", target)
+    previous = os.umask(0o022)
+    try:
+        desktop.run("setup", "--native")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -190,7 +204,134 @@ def test_preflight_rejects_another_installation_before_dispatch(desktop):
     desktop.replies["snapshot"] = UserError("unexpected_chrome_installation", "chrome_windows")
     result = desktop.run("setup", "--native", code=1)
     assert result["failure"]["error_class"] == "unexpected_chrome_installation"
+    assert result["failure"]["recovery"]["action"] == "use_standard_chrome_installation"
     assert desktop.steps == ["snapshot"] and not desktop.probes
+
+
+@pytest.mark.parametrize(
+    "code,action",
+    [
+        ("ambiguous_chrome_process", "identify_single_chrome_process"),
+        ("probe_missing", "locate_verification_tab"),
+        ("ambiguous_probe", "inspect_duplicate_verification_tabs"),
+    ],
+)
+def test_setup_recovery_identifies_failed_step(desktop, code, action):
+    stage = "snapshot" if code == "ambiguous_chrome_process" else "marker"
+    desktop.replies[stage] = UserError(code, "chrome_windows")
+    result = desktop.run("setup", "--native", code=1)
+    assert result["failure"]["recovery"]["action"] == action
+    assert not result["failure"]["replay"] and "cleanup" not in desktop.steps
+
+
+def test_native_switch_is_scoped_to_go_options(monkeypatch):
+    monkeypatch.delenv("AB_DISABLE_RUNTIME", raising=False)
+    monkeypatch.delenv("AB_RUNTIME_DAEMON", raising=False)
+    assert not _use_runtime(["--user", "go", URL, "--native", "--window", "7", "--new-tab"])
+    assert _use_runtime(["eval", "--", "--native"])
+    assert _use_runtime(["go", "--", "--native"])
+    assert _use_runtime(["go", URL, "--new-tab"])
+
+
+@pytest.mark.parametrize("url", ["https://EXAMPLE.test", "https://example.test:443/", "HTTPS://EXAMPLE.TEST:0443"])
+def test_new_tab_accepts_browser_normalization(desktop, url):
+    result = desktop.run("go", url, *ROUTE, "--new-tab")
+    assert result["data"]["opened"] and desktop.steps == ["open"]
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("HTTP://EXAMPLE.test:80?X=One%2FTwo#A", "http://example.test/?X=One%2FTwo#A"),
+        (
+            "https://EXAMPLE.test:8443/Path?next=http://Alt.Test/#F",
+            "https://example.test:8443/Path?next=http://Alt.Test/#F",
+        ),
+        ("http://[::1]:80/", "http://[::1]/"),
+        ("https://[::1]:444?#", "https://[::1]:444/?#"),
+    ],
+)
+def test_only_new_tabs_normalize_the_http_authority(user_browser, monkeypatch, url, expected):
+    calls = []
+
+    def events(action, **params):
+        calls.append((action, params["url"]))
+        return {"windowId": 7, "tabId": 71, "front": True, "opened": action == "open"}
+
+    monkeypatch.setattr(native, "_events", events)
+    user_browser.run("go", url, *ROUTE, "--new-tab")
+    user_browser.run("go", url, *ROUTE, "--active", "--tab", "71")
+    assert calls == [("open", expected), ("focus", url)]
+
+
+@pytest.mark.parametrize("observed", [{"windowId": 8, "tabId": 77}, {"windowId": 7, "tabId": True}, "wrong"])
+def test_never_offer_an_unverified_new_tab(desktop, observed):
+    desktop.replies["open"] = UserError("new_tab_url_changed", "chrome_windows", observedTab=observed)
+    result = desktop.run("go", URL, *ROUTE, "--new-tab", code=1)
+    assert "tabId" not in result["data"] and "desktop" not in result["data"]
+    assert not result["failure"]["replay"] and desktop.steps == ["open"]
+
+
+def test_restarted_chrome_cannot_reuse_previous_window_for_recovery(desktop):
+    desktop.replies["open"] = UserError("chrome_restarted", "chrome_windows")
+    result = desktop.run("go", URL, *ROUTE, "--new-tab", code=1)
+    assert result["failure"]["recovery"] == {
+        "command": "br doctor --user --native",
+        "action": "rediscover_chrome_windows",
+    }
+    assert "tabId" not in result["data"] and not result["failure"]["replay"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS JavaScript for Automation")
+@pytest.mark.parametrize("scenario", ["redirect", "after_focus", "ambiguous", "replaced"])
+def test_opening_changed_page_returns_only_a_unique_window_scoped_hint(user_browser, tmp_path, monkeypatch, scenario):
+    # Shadow the OS APIs. Exercise the full CLI -> osascript -> error envelope path.
+    fixture = r"""
+    function run(argv) {
+      const situation = 'SCENARIO';
+      const delay=()=>{}, ObjC={import:()=>{}}, $={NSRunningApplication:{
+        runningApplicationsWithBundleIdentifier:()=>({count:1, firstObject:{
+          processIdentifier:123,launchDate:{timeIntervalSince1970:2},terminated:false
+        }})
+      }};
+      const destination='https://other.test/private?secret=hidden';
+      let added=[], activated=false, writes=0, observed=0;
+      const tabs=()=>[];
+      tabs.id=()=>{
+        if (situation==='replaced' && added.length && ++observed>1) added=['76'];
+        return ['71',...added];
+      };
+      tabs.byId=id=>({id:()=>id,url:()=>situation==='after_focus' && !activated ?
+        'https://example.test/' : destination});
+      tabs.push=()=>{
+        if (++writes!==1) throw Error('replayed');
+        added=situation==='ambiguous' ? ['75','76'] : ['75'];
+      };
+      const w={id:()=> '7',mode:()=> 'normal',minimized:()=>false,tabs,activeTab:{id:()=> '75'}};
+      const windows=()=>[w];
+      windows[0]=w;
+      windows.byId=id=>id==='7'?w:undefined;
+      const Application=()=>({windows,running:()=>true,Tab:x=>x,frontmost:()=>activated,activate(){
+        if(situation!=='after_focus') throw Error('unexpected activation');
+        activated=true;
+      }});
+      const dispatch=(()=>{ /* DRIVER */ return run; })();
+      return dispatch(argv);
+    }
+    """
+    driver = tmp_path / "fixture.js"
+    driver.write_text(fixture.replace("SCENARIO", scenario).replace("/* DRIVER */", native._DRIVER.read_text()))
+    monkeypatch.setattr(native, "_DRIVER", driver)
+    result = user_browser.run("go", URL, *ROUTE, "--new-tab", "--allow-domains", "example.test", code=1)
+    failure, data = result["failure"], result["data"]
+    assert not failure["replay"] and "desktop" not in data and "other.test" not in json.dumps(result)
+    assert shlex.split(failure["recovery"]["command"]) == ["br", "tabs", *ROUTE, "--allow-domains=example.test"]
+    if scenario in {"ambiguous", "replaced"}:
+        assert failure["error_class"] == "ambiguous_tab" and "tabId" not in data
+    else:
+        assert failure["error_class"] == "new_tab_url_changed"
+        assert data["windowId"] == 7 and data["tabId"] == 75
+        assert failure["recovery"]["action"] == "verify_new_tab"
 
 
 def test_go_focus_or_explicit_new_tab_never_navigates_an_existing_tab(desktop):
@@ -229,6 +370,7 @@ def test_go_focus_or_explicit_new_tab_never_navigates_an_existing_tab(desktop):
         ["go", URL, *ROUTE, "--new-tab", "--context", "new"],
         ["go", "javascript:1", *ROUTE, "--new-tab"],
         ["go", "https://user@example.test", *ROUTE, "--new-tab"],
+        ["go", "https://example.test:99999/", *ROUTE, "--new-tab"],
     ],
 )
 def test_native_rejects_mixed_or_ambiguous_routes_before_any_call(desktop, args):

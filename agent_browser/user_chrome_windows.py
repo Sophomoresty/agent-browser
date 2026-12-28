@@ -123,7 +123,7 @@ def _apple_events(*args: str, script: str = _CHROME) -> dict:
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise UserError("chrome_window_unconfirmed", "chrome_windows") from exc
     if data.get("error"):
-        details = {k: data[k] for k in ("prepared", "openedWindowIds") if data.get(k)}
+        details = {k: data[k] for k in ("prepared", "openedWindowIds", "observedTab") if data.get(k)}
         raise UserError(data["error"], "chrome_windows", **details)
     return data
 

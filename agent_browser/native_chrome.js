@@ -95,34 +95,48 @@ function nativeAction(chrome, request, instance) {
   }
   if (!sameWindow() || w.minimized()) return changed;
   let target = tabId;
+  const before = new Set(action === 'open' ? ids(w) : []);
+  const additions = () => ids(w).filter(id => !before.has(id));
+  // A single new ID is useful for reconciliation. Only an exact URL match allows handoff.
+  const stop = error => {
+    if (action !== 'open' || !target || !sameWindow()) return {error};
+    const added = additions();
+    if (!added.length) return {error:'new_tab_unconfirmed'};
+    if (added.length !== 1 || added[0] !== target) return {error:'ambiguous_tab'};
+    if (Number(exactTab(target).id()) !== target) return {error:'new_tab_unconfirmed'};
+    if (exactTab(target).url() !== url) error = 'new_tab_url_changed';
+    return {error,observedTab:{windowId,tabId:target}};
+  };
   if (action === 'open') {
-    const before = ids(w);
     w.tabs.push(chrome.Tab({url}));
     for (let n = 0; n < 30; n++) {
-      if (!sameWindow() || w.minimized()) return changed;
-      const added = ids(w).filter(id => !before.includes(id));
-      if (added.length > 1) return {error:'ambiguous_tab'};
-      if (added.length === 1 && sameTab(added[0])) {
+      if (!sameWindow() || w.minimized()) return stop('chrome_window_changed');
+      const added = additions();
+      if (added.length > 1 || (target && added.length && added[0] !== target)) return {error:'ambiguous_tab'};
+      if (added.length === 1) {
         target = added[0];
-        break;
+        if (sameTab(target)) break;
       }
       delay(0.1);
     }
     if (!target) return {error:'new_tab_unconfirmed'};
   } else if (action !== 'focus') return {error:'invalid_action'};
-  if (!sameTab(target)) return {error:'tab_or_url_changed'};
+  if (!sameTab(target)) return stop('tab_or_url_changed');
   const index = ids(w).indexOf(target);
-  if (index < 0 || !sameTab(target) || w.minimized()) return changed;
+  if (index < 0 || !sameTab(target) || w.minimized()) return stop('chrome_window_changed');
   if (Number(w.activeTab.id()) !== target) w.activeTabIndex = index + 1;
   const selected = () => sameTab(target) && !w.minimized() && Number(w.activeTab.id()) === target;
-  if (!selected()) return changed;
+  if (!selected()) return stop('chrome_window_changed');
   if (topId() !== windowId) w.index = 1;
   chrome.activate();
   for (let n = 0; n < 20; n++) {
-    if (!selected()) return changed;
-    if (chrome.frontmost() && topId() === windowId && Number(chrome.windows[0].activeTab.id()) === target)
+    if (!selected()) return stop('chrome_window_changed');
+    if (chrome.frontmost() && topId() === windowId && Number(chrome.windows[0].activeTab.id()) === target) {
+      if (action === 'open' && additions().length !== 1) return {error:'ambiguous_tab'};
+      if (!selected()) return stop('chrome_window_changed');
       return {windowId, tabId:target, front:true, opened:action === 'open'};
+    }
     delay(0.1);
   }
-  return {error:'focus_unconfirmed'};
+  return stop('focus_unconfirmed');
 }

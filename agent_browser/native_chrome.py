@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shlex
 import subprocess
 import threading
 import time
@@ -35,6 +36,22 @@ _DRIVER = Path(__file__).with_suffix(".js")
 _CHROME = SRC_APP / "Contents/MacOS/Google Chrome"
 _DEFAULT = STATE_DIR / "native-default.json"
 _PROBE_TIMEOUT = 5
+_RECOVERY_ACTIONS = {
+    "automation_denied": "allow_chrome_automation",
+    "chrome_not_running": "open_regular_chrome_window",
+    "no_regular_window": "open_regular_chrome_window",
+    "unsupported_platform": "requires_macos",
+    "unexpected_chrome_installation": "use_standard_chrome_installation",
+    "chrome_not_installed": "use_standard_chrome_installation",
+    "ambiguous_chrome_process": "identify_single_chrome_process",
+    "chrome_restarted": "rediscover_chrome_windows",
+    "chrome_instance_unconfirmed": "verify_running_chrome",
+    "probe_missing": "locate_verification_tab",
+    "ambiguous_probe": "inspect_duplicate_verification_tabs",
+    "probe_changed": "inspect_verification_tab",
+    "cleanup_unconfirmed": "inspect_verification_tab",
+    "probe_not_received": "check_loopback_access",
+}
 
 
 class _LoopbackServer(ThreadingHTTPServer):
@@ -71,6 +88,10 @@ def validate_native(args, argv: list[str]) -> str:
     if cmd == "go":
         if not valid_url(args.url) or any(ord(c) <= 32 or ord(c) == 127 for c in args.url):
             return "expected a complete http(s) URL without credentials"
+        try:
+            _ = urlsplit(args.url).port
+        except ValueError:
+            return "invalid port in http(s) URL"
         if args.new_tab:
             if args.tab is not None or args.active:
                 return "use --new-tab alone to open a new page in this window"
@@ -207,7 +228,7 @@ def _probe(before: dict, proof: dict) -> int:
 
 def _setup(proof: dict) -> None:
     proof["profileDirectory"] = "Default"
-    _DEFAULT.parent.mkdir(parents=True, exist_ok=True)
+    _DEFAULT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with session_guard("chrome-apple-events:Default"):
         _bind_default(proof)
 
@@ -252,15 +273,23 @@ def _tabs(wid: int, domains: DomainAllowlist) -> list[dict]:
     return tabs
 
 
+def _new_tab_url(url: str) -> str:
+    """Normalize the HTTP authority but preserve the path, query and fragment verbatim."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.netloc.startswith("["):
+        host = f"[{host}]"
+    if parts.port is not None and parts.port != (443 if parts.scheme == "https" else 80):
+        host += f":{parts.port}"
+    suffix = url.partition("://")[2][len(parts.netloc) :]
+    return f"{parts.scheme}://{host}" + ("" if suffix.startswith("/") else "/") + suffix
+
+
 def _go(args, wid: int, proof: dict, domains: DomainAllowlist) -> None:
     if not domains.check(args.url)["allowed"]:
         raise UserError("policy_violation", "domain")
-    url = args.url
+    url = _new_tab_url(args.url) if args.new_tab else args.url
     target = int(args.tab) if args.tab else 0
-    if args.new_tab:
-        parts = urlsplit(url)
-        if not parts.path:
-            url = parts._replace(path="/").geturl()
     proof.update(action="open" if args.new_tab else "focus")
     if target:
         proof["tabId"] = target
@@ -276,6 +305,29 @@ def _go(args, wid: int, proof: dict, domains: DomainAllowlist) -> None:
         raise UserError("focus_unconfirmed", "verify")
     proof.update(tabId=result["tabId"], targetId=str(result["tabId"]), front=True, opened=args.new_tab)
     proof["desktop"] = {"app": "com.google.Chrome", "windowId": wid, "tabId": result["tabId"]}
+
+
+def _recovery(args, error: UserError, proof: dict) -> dict:
+    recovery: dict = {"command": _CHECK}
+    if action := _RECOVERY_ACTIONS.get(error.code):
+        recovery["action"] = action
+    elif proof.get("action") == "open":
+        observed = error.details.get("observedTab")
+        if (
+            error.code != "ambiguous_tab"
+            and isinstance(observed, dict)
+            and _identifier(observed.get("windowId"))
+            and observed["windowId"] == proof["windowId"]
+            and _identifier(observed.get("tabId"))
+        ):
+            proof["tabId"] = observed["tabId"]
+        command = ["br", "tabs", "--user", "--native", "--window", str(proof["windowId"])]
+        if args.allow_domains:
+            command.append("--allow-domains=" + args.allow_domains)
+        recovery.update(action="verify_new_tab", command=shlex.join(command))
+    if proof.get("probeIssued") and not proof.get("probeCleared"):
+        recovery["inspectProbe"] = True
+    return recovery
 
 
 def cmd_native(args) -> int:
@@ -306,14 +358,6 @@ def cmd_native(args) -> int:
             if isinstance(exc, UserError)
             else UserError("native_io_failed", "setup" if cmd == "setup" else "driver")
         )
-        recovery: dict = {"command": _CHECK}
-        if error.code == "automation_denied":
-            recovery["action"] = "allow_chrome_automation"
-        elif error.code in {"chrome_not_running", "no_regular_window"}:
-            recovery["action"] = "open_regular_chrome_window"
-        elif error.code == "unsupported_platform":
-            recovery["action"] = "requires_macos"
-        if proof.get("probeIssued") and not proof.get("probeCleared"):
-            recovery["inspectProbe"] = True
+        recovery = _recovery(args, error, proof)
         failure = {"error_class": error.code, "stage": error.stage, "recovery": recovery, "replay": False}
         return emit(make(False, cmd, error.code, data=proof, failure=failure))

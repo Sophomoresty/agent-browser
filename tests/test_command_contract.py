@@ -156,8 +156,11 @@ def test_web_failure_preserves_state(sub, user_browser):
 
 
 def test_default_reuse_does_not_unhide_existing_chrome(monkeypatch):
-    from agent_browser import bridge
+    from agent_browser import bridge, bridge_reaper
 
+    # A fake endpoint must never start a real worker on the user's managed port.
+    scheduled = []
+    monkeypatch.setattr(bridge_reaper, "schedule", lambda *ports: scheduled.append(ports))
     monkeypatch.setattr(bridge, "_windows_extension_dir", lambda: {})
     monkeypatch.setattr(bridge, "chrome_launch_diagnostics", lambda port: {"visibleMode": True})
     monkeypatch.setattr(bridge, "extension_port_unhealthy", lambda port: False)
@@ -167,6 +170,7 @@ def test_default_reuse_does_not_unhide_existing_chrome(monkeypatch):
     monkeypatch.setattr(bridge, "write_bridge_state", lambda x: None)
     monkeypatch.setattr(bridge, "set_chrome_visible", lambda *a, **kw: pytest.fail("unexpected activation"))
     assert bridge.ensure_bridge(1)["user_visible"] is False
+    assert scheduled == [(bridge.CHROME_PORT, 1)]
 
 
 def test_no_foreground_fallback_after_unconfirmed_create(monkeypatch):

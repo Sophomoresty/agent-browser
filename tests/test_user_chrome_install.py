@@ -17,6 +17,7 @@ def test_install_writes_agent_browser_bundle_and_one_native_host(tmp_path, monke
     assert first["nativeHost"] == "com.agentbrowser.user_chrome"
     assert len(first["nativeHosts"]) == 1
     manifest = json.loads((home / "extension/manifest.json").read_text())
+    assert first["extensionVersion"] == manifest["version"]
     assert manifest["name"] == "Agent Browser"
     assert (home / "runtime/bridge.py").is_file()
     assert (home / "native-host").stat().st_mode & 0o111

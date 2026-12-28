@@ -225,6 +225,7 @@ def install(home: Path | None = None) -> dict[str, Any]:
         "nativeHost": HOST_NAME,
         "nativeHosts": [str(path) for path in hosts],
         "extensionId": extension_id,
+        "extensionVersion": installation["version"],
         **({"backup": str(backup)} if backup else {}),
         "migrationApplied": migrated,
         "changed": changed or mode_changed or migrated,

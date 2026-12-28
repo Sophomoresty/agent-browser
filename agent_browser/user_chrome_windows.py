@@ -203,9 +203,16 @@ def check_windows(proof: dict, *, connect: str | None = None, desktop: bool = Fa
     recovery: dict[str, str | bool] = {"command": WINDOW_CHECK}
     try:
         pending = _inventory(proof, connect)
-        if connect and proof.get("reloadRequired") and proof["readyWindows"]:
-            # A connected worker may still be running the previous on-disk bundle.
-            proof["reloadProfileIds"] = sorted({w["profileId"] for w in proof["windows"] if w["status"] == "ready"})
+        # The files may already be up to date even if the previous setup
+        # stopped before Chrome reloaded one or more of its profiles.
+        ready_ids = {w["profileId"] for w in proof["windows"] if w["status"] == "ready"}
+        installed = proof.get("extensionVersion")
+        stale = {
+            p["id"] for p in proof["profiles"] if p["id"] in ready_ids and installed and p.get("version") != installed
+        }
+        reload_ids = ready_ids if proof.get("reloadRequired") else stale
+        if connect and reload_ids:
+            proof["reloadProfileIds"] = sorted(reload_ids)
             recovery.update(ifConnected="reload_extension", settingsUrl="chrome://extensions/")
             if not pending:
                 recovery["action"] = "reload_extension"

@@ -167,6 +167,21 @@ def test_replaced_bundle_requires_reload_even_with_an_online_worker(windows, mon
     assert fresh["failure"]["recovery"]["ifMissing"] == "load_unpacked"
 
 
+def test_repeated_setup_still_reports_connected_workers_running_old_code(windows, monkeypatch):
+    client, rows, prepared = windows
+    rows.pop()  # two live profiles, no setup UI needed
+    client.profiles[0]["version"] = "3.2.0"
+    client.profiles[-1]["version"] = "3.2.1"
+    unchanged = {**install.install(), "extensionVersion": "3.2.1", "reloadRequired": False}
+    monkeypatch.setattr(install, "install", lambda: unchanged)
+    assert client.run("setup", "--connect", "202")["ok"]
+    result = client.run("setup", "--connect", "all", code=1)
+    assert result["failure"]["error_class"] == "extension_reload_required"
+    assert not result["data"]["changed"] and result["data"]["reloadProfileIds"] == ["p"]
+    client.profiles[0]["version"] = "3.2.1"
+    assert client.run("setup", "--connect", "all")["ok"] and not prepared
+
+
 def test_unavailable_broker_still_allows_explicit_first_install(windows, monkeypatch):
     client, _, prepared = windows
 

@@ -64,11 +64,27 @@ class NativeDriver:
         return self.bridge.rpc('navigate',{**args,'url':url},timeout=timeout)
 
     def release(self,close_created=None):
-        results=[]
+        """Return receipts in profile order, or raise with receipts keyed by profile ID."""
+        receipts={}
         for profile in self.bridge.rpc('profiles')['profiles']:
             if profile['connected']:
                 args={'profileId':profile['id'],'sessionId':self.session_id}
                 if close_created is not None:args['closeCreated']=close_created
-                results.append(self.bridge.rpc('release',args))
+                receipts[profile['id']]=self.bridge.rpc('release',args)
+        # A pending submission in one profile must not strand the next one.
+        # Older extensions return counts without an explicit success flag.
+        for result in receipts.values():
+            if isinstance(result,dict) and result.get('code')=='RELEASE_PARTIAL':
+                code='RELEASE_PARTIAL'
+            elif (isinstance(result,dict) and result.get('ok',True) is True
+                  and not result.get('failures') and not result.get('remainingIds')
+                  and type(result.get('closed')) is int and type(result.get('released')) is int
+                  and 0<=result['closed']<=result['released']):
+                continue
+            else:
+                code='RELEASE_UNCONFIRMED'
+            error=self.bridge.BridgeError(code,'Inspect the release receipts and current tabs before continuing.')
+            error.receipts=receipts
+            raise error
         self.default_session_id=None
-        return results
+        return list(receipts.values())

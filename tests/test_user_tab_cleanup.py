@@ -159,8 +159,10 @@ def test_legacy_client_can_still_explicitly_handoff(monkeypatch):
         return {"released": 1, "closed": 0}
 
     monkeypatch.setattr(driver.bridge, "rpc", rpc)
-    driver.release()
-    driver.release(close_created=False)
+    driver.default_session_id = "p:8"
+    assert driver.release() == [{"released": 1, "closed": 0}]
+    assert driver.default_session_id is None
+    assert driver.release(close_created=False) == [{"released": 1, "closed": 0}]
     scope = {"sessionId": driver.session_id, "profileId": "p"}
     assert calls == [scope, {**scope, "closeCreated": False}]
 
@@ -252,6 +254,45 @@ def partial_receipt():
         "failures": [{"tabId": 8, "code": "NAVIGATION_PENDING"}],
         "remainingIds": [8],
     }
+
+
+def test_legacy_release_reports_partial_after_finishing_other_profiles(monkeypatch):
+    driver = legacy.NativeDriver()
+    driver.default_session_id = "p:8"
+    pending = partial_receipt()
+    returned = {"released": 1, "closed": 1, "releasedIds": [8], "closedIds": [8]}
+    calls = []
+
+    def rpc(method, args=None):
+        if method == "profiles":
+            return {"profiles": [{"id": name, "connected": name != "offline"} for name in ("p", "offline", "q")]}
+        assert method == "release" and args["sessionId"] == driver.session_id
+        calls.append(args["profileId"])
+        return pending if args["profileId"] == "p" else returned
+
+    monkeypatch.setattr(driver.bridge, "rpc", rpc)
+    with pytest.raises(driver.bridge.BridgeError) as error:
+        driver.release()
+    assert error.value.code == "RELEASE_PARTIAL"
+    assert error.value.receipts == {"p": pending, "q": returned}
+    assert calls == ["p", "q"] and driver.default_session_id == "p:8"
+
+
+@pytest.mark.parametrize("receipt", [None, {}, {"released": 0, "closed": 1}])
+def test_legacy_release_does_not_treat_a_missing_or_invalid_receipt_as_success(monkeypatch, receipt):
+    driver = legacy.NativeDriver()
+    driver.default_session_id = "p:8"
+    calls = []
+
+    def rpc(method, args=None):
+        calls.append(method)
+        return {"profiles": [{"id": "p", "connected": True}]} if method == "profiles" else receipt
+
+    monkeypatch.setattr(driver.bridge, "rpc", rpc)
+    with pytest.raises(driver.bridge.BridgeError) as error:
+        driver.release()
+    assert error.value.code == "RELEASE_UNCONFIRMED"
+    assert calls == ["profiles", "release"] and driver.default_session_id == "p:8"
 
 
 @pytest.mark.parametrize("fault", ["none", "foreign", "overlap", "hidden", "unknown_code", "false_success"])
